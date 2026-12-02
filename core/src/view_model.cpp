@@ -140,11 +140,12 @@ void build_overlay(const Config& config, std::size_t index, const Readings& read
 }
 
 // The sparkline (D-081): the pin's ring at `now`, with the band the overlay's bar marks happy.
-void build_overlay_history(std::size_t index, Timestamp now, const HistorySource& source,
-                           OverlayView& view) {
-  const HistoryRing* ring = source.history != nullptr ? source.history->find(index) : nullptr;
+void build_overlay_history(const OverlayView& view, Timestamp now, const HistorySource& source,
+                           HistoryView& out) {
+  const HistoryRing* ring =
+      source.history != nullptr ? source.history->find(view.pin_index) : nullptr;
   if (ring == nullptr) {
-    history_view(HistoryRing{}, now, 0, std::nullopt, view.history);
+    history_view(HistoryRing{}, now, 0, std::nullopt, out);
     return;
   }
   std::optional<std::pair<std::int16_t, std::int16_t>> band;
@@ -157,7 +158,7 @@ void build_overlay_history(std::size_t index, Timestamp now, const HistorySource
     band = std::make_pair(permille(row.assessment.band->comfort_max),
                           permille(row.assessment.band->comfort_min));
   }
-  history_view(*ring, now, source.columns, band, view.history);
+  history_view(*ring, now, source.columns, band, out);
 }
 
 }  // namespace
@@ -298,14 +299,17 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
   std::optional<std::size_t> overlay_index;
   if (ui_state.overlay_pin) overlay_index = find_pin(config, *ui_state.overlay_pin);
   if (overlay_index) {
-    if (!out.overlay) {
-      out.overlay.emplace();
-      out.overlay->history.columns.reserve(history.columns);  // reused while the overlay stays
-    }
+    if (!out.overlay) out.overlay.emplace();
     build_overlay(config, *overlay_index, readings, now, *out.overlay);
-    build_overlay_history(*overlay_index, now, history, *out.overlay);
   } else {
     out.overlay.reset();
+  }
+  // Sized once and kept, whether or not an overlay is open (the allocation contract).
+  out.overlay_history.columns.reserve(history.columns);
+  if (overlay_index) {
+    build_overlay_history(*out.overlay, now, history, out.overlay_history);
+  } else {
+    history_view(HistoryRing{}, now, 0, std::nullopt, out.overlay_history);
   }
 }
 

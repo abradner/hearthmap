@@ -166,11 +166,6 @@ struct OverlayView {
   /// (D-019). PredictedDryAt is omitted (reserved, not shown in v1). Rows for roles whose
   /// layer is disabled still appear, with their values, unjudged (D-020).
   std::vector<OverlayRow> rows;
-  /// The pin's moisture over the past week, for the sparkline (history.h, D-081): available
-  /// when build_view_model() was given a HistorySource with a ring for this pin and at least two
-  /// completed samples lie in its window; the band is the moisture row's (the bar's "happy"
-  /// range). Otherwise available is false and the UI says "No history yet".
-  HistoryView history;
 };
 
 /// The top bar's house summary as numbers (D-030, D-049); ui_lvgl's summary_text() words it
@@ -202,6 +197,13 @@ struct ViewModel {
   std::optional<OverlayView> overlay;
   /// house_summary(config, readings, now).
   HouseSummary summary;
+  /// The open overlay's pin's moisture over the past week, for its sparkline (history.h, D-081):
+  /// available when an overlay is open, build_view_model() was given a HistorySource with a ring
+  /// for that pin, and at least two completed samples lie in its window; the band is the
+  /// overlay's moisture row's (the bar's "happy" range). Otherwise available is false and the UI
+  /// says "No history yet". Kept here rather than in OverlayView so its columns' storage outlives
+  /// closing the overlay (see the allocation contract below).
+  HistoryView overlay_history;
 };
 
 /// Everything the screen shows for (config, readings, now, ui_state), written into `out`,
@@ -213,9 +215,10 @@ struct ViewModel {
 /// unit is still shown in full but may allocate. Opening an overlay may allocate once (each row's
 /// unit is reserved to kOverlayUnitCapacity then); closing it releases its rows. If
 /// ui_state.active_layer is disabled, the view model uses config.default_layer instead
-/// (ViewModel::active_layer says which). `history` fills OverlayView::history (history_view() at
-/// `now`); its columns are reserved when the overlay opens, so the contract above holds with
-/// it, including when the history becomes available or stops being so.
+/// (ViewModel::active_layer says which). `history` fills ViewModel::overlay_history
+/// (history_view() at `now`). Its columns are reserved to history.columns on the first build
+/// into `out` that has a HistorySource and kept, so the contract above holds with it from then
+/// on, through overlays opening and closing and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
 

@@ -202,7 +202,7 @@ TEST_CASE("a warmed-up overlay with a sparkline does not allocate, as it fills o
       HistoryRing(ctx.storage.data(), kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds);
   hist_frame(&ctx);  // warm up (opening may allocate): no history yet
   REQUIRE(ctx.vm.overlay.has_value());
-  CHECK_FALSE(ctx.vm.overlay->history.available);
+  CHECK_FALSE(ctx.vm.overlay_history.available);
   CHECK(allocations_during(hist_frame, &ctx) == 0);
   // Two buckets of data land: the sparkline appears, with no allocation.
   HistoryRing& ring = ctx.history.rings[basil];
@@ -210,10 +210,10 @@ TEST_CASE("a warmed-up overlay with a sparkline does not allocate, as it fills o
   ring.observe(kFlatNow + 1800, 0.5);
   ctx.now = kFlatNow + 2 * 1800;
   CHECK(allocations_during(hist_frame, &ctx) == 0);
-  CHECK(ctx.vm.overlay->history.available);
-  CHECK(ctx.vm.overlay->history.columns.size() == 592);
+  CHECK(ctx.vm.overlay_history.available);
+  CHECK(ctx.vm.overlay_history.columns.size() == 592);
   // A week later the samples have aged out: it goes again, still with no allocation.
   ctx.now = kFlatNow + 400 * 1800;
   CHECK(allocations_during(hist_frame, &ctx) == 0);
-  CHECK_FALSE(ctx.vm.overlay->history.available);
+  CHECK_FALSE(ctx.vm.overlay_history.available);
 }

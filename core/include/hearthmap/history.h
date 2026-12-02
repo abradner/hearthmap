@@ -134,9 +134,9 @@ void observe_history(const Config& config, const Readings& readings, Timestamp n
 std::size_t seed_history(const Config& config, std::size_t pin_index, Timestamp now,
                          Timestamp start, std::uint32_t span_seconds, double raw, History& history);
 
-/// What build_view_model() needs to fill OverlayView::history: the rings, and how many columns
-/// the UI's sparkline has (ui_lvgl's Screen::sparkline_columns()). No rings or 0 columns: the
-/// overlay has no history.
+/// What build_view_model() needs to fill ViewModel::overlay_history: the rings, and how many
+/// columns the UI's sparkline has (ui_lvgl's Screen::sparkline_columns()). No rings or 0 columns:
+/// the overlay has no history.
 struct HistorySource {
   const History* history = nullptr;
   std::size_t columns = 0;

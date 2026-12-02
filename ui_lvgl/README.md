@@ -84,7 +84,7 @@ and passes a `SourceStatus` (D-046, D-047).
   shows the background under walls, labels and pins); when it catches up the strips come back
   one per 30 ms, so the new image is revealed in bands.
 - **The overlay's sparkline** (D-081, `src/sparkline.h`). When the view model's
-  `OverlayView::history` is available, the history section shows a 584 x 72 opaque RGB565 image:
+  `ViewModel::overlay_history` is available, the history section shows a 584 x 72 opaque RGB565 image:
   the card colour, the plant's happy band behind (the bar's green at its 35 % opacity, blended in
   advance), and the moisture line, two rows thick, broken at gaps. It is drawn by integer code
   into a buffer from the memory port the first time and again only when the series changes, and

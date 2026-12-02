@@ -304,7 +304,7 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
   ViewModel vm;
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&h, 592});
   REQUIRE(vm.overlay.has_value());
-  const HistoryView& hv = vm.overlay->history;
+  const HistoryView& hv = vm.overlay_history;
   CHECK(hv.available);
   CHECK(hv.columns.size() == 592);
   CHECK(hv.samples == 10);
@@ -323,8 +323,8 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
         static_cast<std::int16_t>(std::lround((1.0 - row->assessment.band->comfort_min) * 1000.0)));
   // No source, or a pin with no ring: no history.
   build_view_model(config, readings, kFlatNow, ui, vm);
-  CHECK_FALSE(vm.overlay->history.available);
+  CHECK_FALSE(vm.overlay_history.available);
   UiState climate{Layer::Soil, config.pins[0].id};
   build_view_model(config, readings, kFlatNow, climate, vm, HistorySource{&h, 592});
-  CHECK_FALSE(vm.overlay->history.available);
+  CHECK_FALSE(vm.overlay_history.available);
 }
