@@ -221,6 +221,22 @@ class ReadingsSchema(unittest.TestCase):
             next(iter(d["readings"].values())).pop("last_updated")
         self.assert_invalid(m)
 
+    def test_history_accepts_numbers_and_gaps(self):  # positive control for the three below
+        d = copy.deepcopy(FIXTURE)
+        d["history"] = {"sensor.example_basil_moisture": [30, None, 31.5]}
+        self.assertEqual(list(READINGS_V.iter_errors(d)), [])
+
+    def test_history_values_must_be_an_array(self):
+        self.assert_invalid(lambda d: d.update(history={"sensor.example_basil_moisture": 30}))
+
+    def test_history_values_are_numbers_or_null(self):
+        self.assert_invalid(
+            lambda d: d.update(history={"sensor.example_basil_moisture": [30, "dry"]}))
+
+    def test_history_holds_at_most_a_week(self):
+        self.assert_invalid(
+            lambda d: d.update(history={"sensor.example_basil_moisture": [30] * 337}))
+
 
 class ValidateScript(unittest.TestCase):
     """schema/validate.py's own cross-check: a fixture naming an unbound entity fails."""
@@ -245,6 +261,15 @@ class ValidateScript(unittest.TestCase):
         fixture = copy.deepcopy(FIXTURE)
         fixture["readings"]["sensor.example_typo"] = next(iter(FIXTURE["readings"].values()))
         self.assertEqual(self.run_on(EXAMPLE, fixture), (2, 1))
+
+    def test_history_must_name_a_moisture_binding(self):
+        ok = copy.deepcopy(FIXTURE)
+        ok["history"] = {"sensor.example_basil_moisture": [30, 31]}
+        self.assertEqual(self.run_on(EXAMPLE, ok), (2, 0))  # positive control
+        for entity in ("sensor.example_typo_moisture", "sensor.example_living_temperature"):
+            bad = copy.deepcopy(FIXTURE)
+            bad["history"] = {entity: [30, 31]}
+            self.assertEqual(self.run_on(EXAMPLE, bad), (2, 1), entity)
 
     def test_config_binding_no_entities_still_cross_checks(self):
         config = copy.deepcopy(EXAMPLE)

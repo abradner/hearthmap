@@ -66,6 +66,12 @@ set(HEARTHMAP_GOLDEN_CASES
   "rotated-180|thirsty-many|--layer soil|${_rotated_dir}/flat-180.json"
   "rotated-270|thirsty-many|--layer soil|${_rotated_dir}/flat-270.json"
   "rotated-90-overlay-plant|thirsty-many|--layer soil --tap 604,526|${_rotated_dir}/flat-90.json"
+  # Basil's overlay with a seeded history (D-081): a full week, a partial one with gaps, a single
+  # sample (No history yet), and a watering jump.
+  "history-week|history-week|--layer soil --tap 580,119"
+  "history-gaps|history-gaps|--layer soil --tap 580,119"
+  "history-single|history-single|--layer soil --tap 580,119"
+  "history-watering|history-watering|--layer soil --tap 580,119"
 )
 
 set(_update_commands)

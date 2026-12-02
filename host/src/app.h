@@ -16,12 +16,14 @@
 #include "hearthmap/colour_scale.h"
 #include "hearthmap/config.h"
 #include "hearthmap/heat_field.h"
+#include "hearthmap/history.h"
 #include "hearthmap/readings.h"
 #include "hearthmap/ui/heat_image.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/ports.h"
 #include "hearthmap/ui/screen.h"
 #include "hearthmap/view_model.h"
+#include "json_config.h"
 #include "lvgl.h"
 
 namespace hearthmap::host {
@@ -47,6 +49,10 @@ class App final : public ui::EventSink {
 
   /// Rebuild the view model (and the heat image when the layer or data changed) and update.
   void refresh();
+
+  /// Seeds each plant's history ring from `history` (json_config.h, FixtureHistory) through
+  /// core's seed_history(), as the device seeds from Home Assistant's statistics, then refreshes.
+  void seed_history(const FixtureHistory& history);
 
   void set_layer(Layer layer);
   /// New readings at `now`: the view model and the heat image are rebuilt, as the panel does
@@ -77,6 +83,9 @@ class App final : public ui::EventSink {
   ui::BulkVector<Rgb565> heat_pixels_;
   lv_image_dsc_t heat_dsc_{};
   ViewModel vm_;
+  // Each plant's moisture history (D-081), its storage through the memory port as on the panel.
+  ui::BulkVector<HistoryCode> history_storage_;
+  History history_;
   std::optional<Layer> heat_layer_;
   bool heat_baked_ = false;
   std::vector<UiEvent> pending_;

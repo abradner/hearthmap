@@ -227,6 +227,20 @@ TEST_CASE("memory: the UI's bulk storage stays off the default heap through a lo
     HeadlessDisplay display(1280, 800);
     SizedPhotos photos;
     App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory);
+    // A week of moisture for every plant, so each overlay the walk opens draws a sparkline
+    // (D-081): its pixels must come from the port too.
+    {
+      FixtureHistory week;
+      for (const Pin& pin : s.config.pins) {
+        for (const EntityBinding& b : pin.entities) {
+          if (b.role != Role::Moisture) continue;
+          std::vector<std::optional<double>>& v = week[b.entity_id];
+          for (int k = 0; k < 336; ++k) v.emplace_back(20.0 + (k * 7) % 50);
+        }
+      }
+      app.seed_history(week);
+    }
+    std::size_t sparklines = 0;
     app.screen().set_frames_deferred(true);
     Accepting presenter;
     std::uint32_t t = 0;
@@ -296,6 +310,7 @@ TEST_CASE("memory: the UI's bulk storage stays off the default heap through a lo
         sprite_peak = std::max(sprite_peak, app.screen().pulse_counters().tile_bytes);
       }
       tap_pin(8 + static_cast<std::size_t>(round));
+      sparklines += app.view_model().overlay_history.available ? 1U : 0U;
       run(300);
       display.tap(20, 780);
       (void)app.process_events();
@@ -340,6 +355,7 @@ TEST_CASE("memory: the UI's bulk storage stays off the default heap through a lo
     CHECK(end <= baseline + kGrowthBudget);
     // The walk did the work the budget is about, and that work went through the port.
     CHECK(sprite_peak > 1024U * 1024U);
+    CHECK(sparklines == 3U);
     CHECK(bulk.peak > bulk_baseline + 1024U * 1024U);
   }
   ui::set_bulk_memory(nullptr);

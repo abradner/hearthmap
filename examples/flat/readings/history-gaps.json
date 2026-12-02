@@ -1,0 +1,195 @@
+{
+  "$schema": "../../../schema/readings.schema.json",
+  "description": "Basil has only the last three days of history, with two outages. Tap basil: the line starts three days in and breaks at both gaps; nothing is drawn across them.",
+  "now": "2026-01-15T09:00:00Z",
+  "readings": {
+    "sensor.example_balcony_humidity": {
+      "value": 80,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_balcony_temperature": {
+      "value": 9.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_basil_moisture": {
+      "value": 31.9,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bathroom_humidity": {
+      "value": 58,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bathroom_temperature": {
+      "value": 22.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_climate_battery": {
+      "value": 88,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_co2": {
+      "value": 750,
+      "unit": "ppm",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_humidity": {
+      "value": 52,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_temperature": {
+      "value": 19.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_voc": {
+      "value": 110,
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fern_battery": {
+      "value": 95,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fern_moisture": {
+      "value": 55,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_battery": {
+      "value": 84,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_humidity": {
+      "value": 50,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_moisture": {
+      "value": 45,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_temperature": {
+      "value": 21.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_hall_temperature": {
+      "value": 20.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_kitchen_temperature": {
+      "value": 22.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_lavender_moisture": {
+      "value": 22,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_co2": {
+      "value": 620,
+      "unit": "ppm",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_humidity": {
+      "value": 48,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_pm25": {
+      "value": 6,
+      "unit": "µg/m³",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_temperature": {
+      "value": 21.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_monstera_battery": {
+      "value": 91,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_monstera_moisture": {
+      "value": 35,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_planter_moisture": {
+      "value": 35,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_pothos_moisture_raw": {
+      "value": 2000,
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_snake_battery": {
+      "value": 77,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_snake_moisture": {
+      "value": 20,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_study_humidity": {
+      "value": 45,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_study_temperature": {
+      "value": 20.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_tomato_moisture": {
+      "value": 40,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_tomato_temperature": {
+      "value": 8.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    }
+  },
+  "history": {
+    "sensor.example_basil_moisture": [
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      38.0, 38.1, 38.1, 38.2, 38.2, 38.3, 38.3, 38.3, 38.4, 38.4, 38.4, 38.3, 38.3, 38.2, 38.2, 38.1,
+      38.0, 37.9, 37.8, 37.7, 37.6, 37.4, 37.3, 37.1, 37.0, 36.8, 36.7, 36.6, 36.4, 36.3, 36.2, 36.1,
+      36.0, 35.9, null, null, null, null, null, null, null, null, null, null, 35.8, 35.8, 35.9, 35.9,
+      36.0, 36.0, 36.1, 36.2, 36.2, 36.3, 36.3, 36.3, 36.3, 36.3, 36.3, 36.3, 36.3, 36.2, 36.2, 36.1,
+      36.0, 35.9, 35.8, 35.7, 35.5, 35.4, 35.3, 35.1, 35.0, 34.8, 34.7, 34.5, 34.4, 34.3, 34.2, 34.1,
+      34.0, 33.9, 33.8, 33.7, 33.7, 33.6, 33.6, 33.6, 33.6, 33.6, 33.7, 33.7, 33.7, 33.8, null, null,
+      null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+      34.0, 33.9, 33.8, 33.7, 33.5, 33.4, 33.3, 33.1, 33.0, 32.8, 32.7, 32.5, 32.4, 32.3, 32.1, 32.0,
+      31.9, 31.8, 31.8, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.8, 31.8, 31.9
+    ]
+  }
+}

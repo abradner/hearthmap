@@ -4,6 +4,8 @@
 // The JSON library stays inside json_config.cpp: nothing here exposes it.
 #pragma once
 
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,9 +32,15 @@ class JsonConfigSource final : public ConfigSource {
 /// which are dropped) to seconds since the epoch. nullopt when it does not parse.
 std::optional<Timestamp> parse_rfc3339(const std::string& text);
 
+/// A fixture's optional history (D-081): per entity, one raw value per bucket of core's default
+/// length (kDefaultHistoryBucketSeconds), oldest first, the last one the bucket completed just
+/// before `now`; nullopt is a gap.
+using FixtureHistory = std::map<std::string, std::vector<std::optional<double>>, std::less<>>;
+
 struct ReadingsFixture {
   Readings readings;
   Timestamp now = 0;
+  FixtureHistory history;
 };
 
 struct ReadingsLoadResult {

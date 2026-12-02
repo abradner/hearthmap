@@ -1,0 +1,195 @@
+{
+  "$schema": "../../../schema/readings.schema.json",
+  "description": "Basil's moisture over a full week (a slow dry-down with a daily ripple), seeded as the panel seeds from Home Assistant's statistics. Tap basil (580, 119) on the soil layer: the sparkline shows the whole week over basil's happy band.",
+  "now": "2026-01-15T09:00:00Z",
+  "readings": {
+    "sensor.example_balcony_humidity": {
+      "value": 80,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_balcony_temperature": {
+      "value": 9.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_basil_moisture": {
+      "value": 30.8,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bathroom_humidity": {
+      "value": 58,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bathroom_temperature": {
+      "value": 22.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_climate_battery": {
+      "value": 88,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_co2": {
+      "value": 750,
+      "unit": "ppm",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_humidity": {
+      "value": 52,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_temperature": {
+      "value": 19.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_bedroom_voc": {
+      "value": 110,
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fern_battery": {
+      "value": 95,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fern_moisture": {
+      "value": 55,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_battery": {
+      "value": 84,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_humidity": {
+      "value": 50,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_moisture": {
+      "value": 45,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_fiddle_temperature": {
+      "value": 21.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_hall_temperature": {
+      "value": 20.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_kitchen_temperature": {
+      "value": 22.0,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_lavender_moisture": {
+      "value": 22,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_co2": {
+      "value": 620,
+      "unit": "ppm",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_humidity": {
+      "value": 48,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_pm25": {
+      "value": 6,
+      "unit": "µg/m³",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_living_temperature": {
+      "value": 21.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_monstera_battery": {
+      "value": 91,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_monstera_moisture": {
+      "value": 35,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_planter_moisture": {
+      "value": 35,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_pothos_moisture_raw": {
+      "value": 2000,
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_snake_battery": {
+      "value": 77,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_snake_moisture": {
+      "value": 20,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_study_humidity": {
+      "value": 45,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_study_temperature": {
+      "value": 20.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_tomato_moisture": {
+      "value": 40,
+      "unit": "%",
+      "last_updated": "2026-01-15T08:55:00Z"
+    },
+    "sensor.example_tomato_temperature": {
+      "value": 8.5,
+      "unit": "°C",
+      "last_updated": "2026-01-15T08:55:00Z"
+    }
+  },
+  "history": {
+    "sensor.example_basil_moisture": [
+      44.0, 44.1, 44.2, 44.3, 44.4, 44.5, 44.6, 44.7, 44.7, 44.8, 44.8, 44.8, 44.7, 44.7, 44.6, 44.5,
+      44.4, 44.3, 44.2, 44.0, 43.8, 43.6, 43.5, 43.3, 43.1, 42.9, 42.7, 42.5, 42.3, 42.1, 42.0, 41.8,
+      41.7, 41.6, 41.5, 41.5, 41.4, 41.4, 41.4, 41.4, 41.4, 41.5, 41.5, 41.6, 41.7, 41.8, 41.9, 42.0,
+      42.1, 42.3, 42.4, 42.5, 42.6, 42.7, 42.8, 42.8, 42.9, 42.9, 42.9, 42.9, 42.9, 42.8, 42.8, 42.7,
+      42.6, 42.4, 42.3, 42.1, 42.0, 41.8, 41.6, 41.4, 41.2, 41.0, 40.8, 40.6, 40.5, 40.3, 40.1, 40.0,
+      39.9, 39.7, 39.7, 39.6, 39.5, 39.5, 39.5, 39.5, 39.5, 39.6, 39.7, 39.7, 39.8, 39.9, 40.0, 40.2,
+      40.3, 40.4, 40.5, 40.6, 40.7, 40.8, 40.9, 41.0, 41.0, 41.0, 41.0, 41.0, 41.0, 41.0, 40.9, 40.8,
+      40.7, 40.6, 40.4, 40.3, 40.1, 39.9, 39.7, 39.5, 39.3, 39.1, 39.0, 38.8, 38.6, 38.4, 38.3, 38.1,
+      38.0, 37.9, 37.8, 37.7, 37.7, 37.6, 37.6, 37.7, 37.7, 37.7, 37.8, 37.9, 38.0, 38.1, 38.2, 38.3,
+      38.4, 38.5, 38.6, 38.8, 38.9, 38.9, 39.0, 39.1, 39.1, 39.2, 39.2, 39.2, 39.1, 39.1, 39.0, 38.9,
+      38.8, 38.7, 38.6, 38.4, 38.2, 38.1, 37.9, 37.7, 37.5, 37.3, 37.1, 36.9, 36.7, 36.6, 36.4, 36.3,
+      36.1, 36.0, 35.9, 35.9, 35.8, 35.8, 35.8, 35.8, 35.8, 35.9, 35.9, 36.0, 36.1, 36.2, 36.3, 36.4,
+      36.5, 36.7, 36.8, 36.9, 37.0, 37.1, 37.2, 37.2, 37.3, 37.3, 37.3, 37.3, 37.3, 37.2, 37.2, 37.1,
+      37.0, 36.8, 36.7, 36.5, 36.4, 36.2, 36.0, 35.8, 35.6, 35.4, 35.2, 35.0, 34.9, 34.7, 34.5, 34.4,
+      34.3, 34.2, 34.1, 34.0, 34.0, 33.9, 33.9, 33.9, 34.0, 34.0, 34.1, 34.2, 34.2, 34.3, 34.5, 34.6,
+      34.7, 34.8, 34.9, 35.0, 35.1, 35.2, 35.3, 35.4, 35.4, 35.4, 35.5, 35.4, 35.4, 35.4, 35.3, 35.2,
+      35.1, 35.0, 34.8, 34.7, 34.5, 34.3, 34.1, 34.0, 33.8, 33.6, 33.4, 33.2, 33.0, 32.8, 32.7, 32.5,
+      32.4, 32.3, 32.2, 32.1, 32.1, 32.1, 32.1, 32.1, 32.1, 32.1, 32.2, 32.3, 32.4, 32.5, 32.6, 32.7,
+      32.8, 32.9, 33.1, 33.2, 33.3, 33.4, 33.4, 33.5, 33.6, 33.6, 33.6, 33.6, 33.6, 33.5, 33.4, 33.4,
+      33.2, 33.1, 33.0, 32.8, 32.6, 32.5, 32.3, 32.1, 31.9, 31.7, 31.5, 31.3, 31.1, 31.0, 30.8, 30.7,
+      30.5, 30.4, 30.3, 30.3, 30.2, 30.2, 30.2, 30.2, 30.2, 30.3, 30.3, 30.4, 30.5, 30.6, 30.7, 30.8
+    ]
+  }
+}

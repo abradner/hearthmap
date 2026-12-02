@@ -61,6 +61,11 @@ Format (`schema/readings.schema.json`):
 - `value`: a number, or the literal HA states `"unavailable"` / `"unknown"`.
 - `unit`: HA's `unit_of_measurement`, informational (core does not convert). Optional.
 - `last_updated`: when HA last changed or refreshed the state. RFC 3339 with an offset.
+- `history` (optional): moisture entity id → its past values, one per 30-minute bucket, oldest
+  first, the last being the bucket completed just before `now`; `null` is a gap; at most 336
+  (a week). Raw sensor units, like `value`. The host seeds each plant's history ring from it
+  through core's `seed_history()`, as the panel seeds from Home Assistant's statistics
+  (`docs/decisions.md` D-081). Its keys must be pins' moisture bindings (`schema/validate.py`).
 
 Every entity a fixture mentions must be bound by a pin in the config (`schema/validate.py`
 checks), so a typo cannot silently test nothing.
@@ -108,3 +113,11 @@ Stale pins show as stale and never pulse a room.
 **`humid-bathroom`** (humidity layer): bathroom 82% RH (danger, above 75) pulses at danger;
 bedroom 66% (warn, above 65) pulses at warn; balcony 92% is outdoor and does not pulse. The
 bathroom fern is well watered (thirst 0.154).
+
+**`history-week`, `history-gaps`, `history-single`, `history-watering`**: `all-ok`'s readings
+(basil's set to its newest bucket) plus a history for basil (calibrated 0..55; happy band 40 to
+90% moisture from the layer's defaults), for the sparkline goldens: a full week drying from 44%
+to 31% raw with a daily ripple; only the last three days, with a 5-hour and a 9-hour outage
+(the line breaks at both); one completed bucket ("No history yet"); and a dry-down to 14% raw,
+below the band, a watering back to 47% four and a half days in, and a second dry-down. They are
+written by `flat/readings/make_history_fixtures.py`.
