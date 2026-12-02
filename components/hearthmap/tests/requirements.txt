@@ -14,3 +14,7 @@ attrs==26.1.0                      # jsonschema, referencing
 jsonschema-specifications==2025.9.1  # jsonschema
 referencing==0.37.0                # jsonschema
 rpds-py==2026.9.1                  # jsonschema, referencing
+# Renders the history seed's response_template as Home Assistant does (test_cpp.py): the version
+# Home Assistant 2026.11.3 pins (and ghcr.io/esphome/esphome:2026.11.0 ships).
+Jinja2==3.1.6
+MarkupSafe==3.0.4                  # Jinja2

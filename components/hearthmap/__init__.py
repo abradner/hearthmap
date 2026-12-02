@@ -11,6 +11,9 @@ YAML:
       #           blitter (software | ppa; default software), present (false) with display_id
       #           internal_ram_floor (64kB; below it, warn and pause sprite builds; 0: off, D-064)
       #           heap_probe (counters | walk | off; default counters, D-067)
+      #           history_seed (true; ask Home Assistant's recorder for each plant's past week at
+      #           every API connection, D-081; needs the device option "Allow the device to
+      #           perform Home Assistant actions", and does nothing harmful without it)
       # bisecting aids for the hosted Wi-Fi link (D-063), off by default:
       #           diagnostics (false), pulse_sprites (animated | still | off; default animated)
       # bisecting aids for the blue flash (D-067), default as shipped:
@@ -45,6 +48,15 @@ _LOGGER = logging.getLogger(__name__)
 CODEOWNERS = ["@abradner"]
 DEPENDENCIES = ["api", "lvgl", "time"]
 
+
+def AUTO_LOAD(config: dict | None) -> list[str]:
+    """The history seed reads Home Assistant's action replies as JSON, which ESPHome's API parses
+    with its json component (D-081). A falsy config is a tooling probe for the maximal set."""
+    if not config or config.get(CONF_HISTORY_SEED, True):
+        return ["json"]
+    return []
+
+
 CONF_CONFIG = "config"
 CONF_PHOTOS = "photos"
 CONF_REFRESH_INTERVAL = "refresh_interval"
@@ -60,6 +72,7 @@ CONF_INTERNAL_RAM_FLOOR = "internal_ram_floor"
 CONF_HEAP_PROBE = "heap_probe"
 CONF_HOSTED_PACKET_POOL = "hosted_packet_pool"
 CONF_UI_STORAGE = "ui_storage"
+CONF_HISTORY_SEED = "history_seed"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -178,6 +191,8 @@ CONFIG_SCHEMA = cv.All(
             # pool at its own default (off); `system` keeps the UI's bulk storage on malloc.
             cv.Optional(CONF_HOSTED_PACKET_POOL, default=True): cv.boolean,
             cv.Optional(CONF_UI_STORAGE, default="psram"): cv.one_of(*UI_STORAGES, lower=True),
+            # Each plant's past week from Home Assistant's recorder at API connect (D-081).
+            cv.Optional(CONF_HISTORY_SEED, default=True): cv.boolean,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
@@ -318,6 +333,16 @@ async def to_code(config: dict) -> None:
         cg.add(var.set_touchscreen(await cg.get_variable(config[CONF_TOUCHSCREEN_ID])))
     # Subscribing to HA states from C++ needs the API's state-subscription code compiled in.
     cg.add_define("USE_API_HOMEASSISTANT_STATES")
+    if config[CONF_HISTORY_SEED]:
+        # The history seed sends recorder.get_statistics from C++ and reads its reply
+        # (history_seed.h). These are the defines ESPHome 2026.11.0's api component sets for a
+        # YAML homeassistant.action with capture_response (api/__init__.py): actions at all,
+        # call ids with a reply callback, and the reply's JSON (wants_response,
+        # response_template, response_data). The json component comes in through AUTO_LOAD.
+        cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
+        cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES")
+        cg.add_define("USE_API_HOMEASSISTANT_ACTION_RESPONSES_JSON")
+        cg.add_define("HEARTHMAP_HISTORY_SEED")
 
     _write_build_tree(config)
     if CORE.is_esp32 and "psram" in CORE.config:

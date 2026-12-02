@@ -16,11 +16,13 @@
 #include "esphome/core/component.h"
 #include "generated_photos.h"
 #include "heap_watch.h"
+#include "hearthmap/history.h"
 #include "hearthmap/readings.h"
 #include "hearthmap/ui/ports.h"
 #include "hearthmap/ui/screen.h"
 #include "hearthmap/view_model.h"
 #include "hearthmap_gen/generated_config.h"
+#include "history_seed.h"
 #include "hosted_diag.h"
 #include "internal_ram_guard.h"
 #include "loop_breadcrumb.h"
@@ -28,6 +30,9 @@
 #include "perf_stats.h"
 #ifdef USE_TOUCHSCREEN
 #include "esphome/components/touchscreen/touchscreen.h"
+#endif
+#ifdef HEARTHMAP_HISTORY_SEED
+#include "esphome/components/api/homeassistant_service.h"
 #endif
 
 namespace esphome::hearthmap_panel {
@@ -108,6 +113,13 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   void check_sprite_canaries_();
   void check_memory_();
   void log_perf_();
+  void start_history_();
+  void observe_history_(bool connected);
+  void seed_history_step_();
+#ifdef HEARTHMAP_HISTORY_SEED
+  void send_seed_request_(const HistorySeeder::Step& step);
+  void on_seed_reply_(uint32_t call_id, std::size_t target, const api::ActionResponse& response);
+#endif
   static void on_display_event_(lv_event_t* e);
   static void on_indev_event_(lv_event_t* e);
 
@@ -167,6 +179,23 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   uint32_t last_memory_check_ms_ = 0;
   uint32_t captures_at_ok_ = 0;  ///< sprite captures at the last sample above the floor
   bool sprites_paused_ = false;
+
+  // Each plant's moisture over the past week (D-081): the samples in one PSRAM block, the rings'
+  // bookkeeping (a few words per pin) here.
+  hm::History history_;
+  hm::HistoryCode* history_storage_ = nullptr;
+  std::size_t history_bytes_ = 0;
+  uint32_t last_observe_ms_ = 0;
+  bool observed_once_ = false;
+  struct SeedTarget {
+    std::size_t pin = 0;
+    const char* entity = nullptr;  ///< into the config, which lives as long as the component
+  };
+  std::vector<SeedTarget> seed_targets_;
+  std::unique_ptr<HistorySeeder> seeder_;
+  uint32_t seed_ok_ = 0;       ///< this round: plants seeded
+  uint32_t seed_buckets_ = 0;  ///< this round: buckets filled
+  uint32_t seed_failed_ = 0;   ///< this round: refused, empty or unreadable replies
 
   hm::Rgb565* heat_pixels_ = nullptr;  ///< rasterizer().pixel_count() pixels, from the port.
   hm::Rgb565* heat_back_ = nullptr;    ///< The second buffer frames render into.

@@ -71,3 +71,7 @@ hearthmap:
   # blitter: ppa            # large fills, blends and copies on the ESP32-P4's PPA
   # present: true           # small animated tiles straight to the panel, skipping LVGL's refresh
   # display_id: main_display
+  # Each plant's past week is read from Home Assistant's recorder at every connection, so the
+  # overlay's sparkline is full after a flash (D-081). It needs "Allow the device to perform
+  # Home Assistant actions" on in the device's options in Home Assistant; without it the panel
+  # fills the history from live readings only. `history_seed: false` turns the request off.

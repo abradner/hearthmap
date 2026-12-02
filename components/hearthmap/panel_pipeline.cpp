@@ -210,9 +210,10 @@ void PanelPipeline::start_rebuild(hm::Layer layer, std::uint32_t mono_ms) {
 }
 
 void PanelPipeline::update(const hm::Readings& readings, hm::Timestamp now,
-                           const hm::UiState& state, std::uint32_t mono_ms) {
+                           const hm::UiState& state, std::uint32_t mono_ms,
+                           const hm::HistorySource& history) {
   if (stage_ != Stage::Ready) return;
-  hm::build_view_model(config_, readings, now, state, view_);
+  hm::build_view_model(config_, readings, now, state, view_, history);
   const hm::Layer layer = view_.active_layer;
   // Samples for the shown layer, and for every enabled layer when their images are kept.
   if (background_enabled()) {

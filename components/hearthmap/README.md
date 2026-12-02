@@ -31,6 +31,7 @@ hearthmap:
   # internal_ram_floor: 64kB  below it: a warning, and pulse sprite builds pause (0: off, D-064)
   # diagnostics: false      true: a 10 s hosted Wi-Fi link report on the UART (D-063)
   # pulse_sprites: animated still or off: bisecting aids for the Wi-Fi link fault (D-063)
+  # history_seed: true      false: never ask Home Assistant for plants' past week (D-081)
 ```
 
 A full example device is `examples/flat/esphome/flat-panel.yaml`.
@@ -132,6 +133,42 @@ config is proven to be refused, and the example proven to load.
 - LVGL's image cache is off in ESPHome's build (`LV_CACHE_DEF_SIZE` 0), so pointing the heat
   image descriptor at the other buffer is enough for LVGL to draw the new pixels.
 
+## History (the overlay's sparkline, D-081)
+
+Each plant and soil pin keeps 7 days of moisture in 30-minute buckets (core's `history.h`), one
+byte a bucket, all in one PSRAM block (337 B a plant: 5,392 B for 16), drawn as a sparkline in
+the pin's overlay over its happy band. Two sources fill it:
+
+- **Live**: once a minute the component observes every plant's current reading, if it is fresh,
+  so a bucket holds the time-weighted mean of the reading. A plant needs two completed buckets
+  (about an hour) before its sparkline appears; until then the overlay says "No history yet".
+- **Seeded from Home Assistant** (`history_seed: true`, the default): 15 s after each API
+  connection the panel asks Home Assistant's recorder, one plant at a time, for the past week of
+  hourly means (`recorder.get_statistics`, with a response template that shrinks the answer to a
+  few KiB, `history_seed.h`), and fills only the buckets it has not observed itself. So the
+  sparkline is full right after a flash or a power cut, and a reconnect fills the gap an outage
+  left.
+
+**The seed needs a Home Assistant setting.** In Home Assistant, open the ESPHome integration,
+choose the panel's device, open its options (Configure) and turn on **"Allow the device to perform
+Home Assistant actions."** It is off for newly added devices. Without it Home Assistant does
+not run the request and sends no reply (it raises a repair issue on its own side), the panel logs one warning per connection
+(`history: no reply from Home Assistant to recorder.get_statistics ...`), stops asking until the
+next connection, and each plant's history fills from live readings only: empty after every
+reflash, full after a week. Nothing else changes.
+
+Know what the setting grants: Home Assistant allows a device every action or none, so with it on
+the panel's firmware could call any action, not just this one (`docs/repo-map.md`, R-005). The
+code sends only `recorder.get_statistics` for the config's own moisture entities. If that
+trade is not wanted, leave the setting off, or set `history_seed: false` to compile the request
+out altogether.
+
+Statistics exist only for sensors with a `state_class` (Home Assistant's long-term statistics); a
+plant whose moisture sensor has none gets one warning (`history: Home Assistant has no
+statistics for ...`) and fills from live readings. A refused or unreadable reply leaves that plant
+unseeded with one warning; each request waits at most 20 s. The round's result is logged at INFO
+(`history: seeded N of M plants ...`).
+
 ## How core and ui_lvgl reach the firmware
 
 ESPHome copies only the top-level files of a component directory into the build, and
@@ -189,6 +226,9 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 | Map bake (walls and labels, 3 B per map pixel, D-055) | about 1,870,000 B | PSRAM (memory port) |
 | Pulse sprites (D-053): every frame, capture and table of every pulse, within three quarters of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
+| Plant history (D-081): 337 B per plant and soil pin, one block | 5,392 B for 16 plants | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
+| History ring headers (about 48 B per pin) and the overlay's 584 sparkline columns (1,168 B, once) | 48 B per pin, plus 1,168 B once | internal (core's containers, D-064) |
+| Overlay sparkline image, 584 x 72 RGB565, taken the first time a history is shown | 85,264 B | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
 | esp-hosted SDIO packet pool, with `esp32_hosted` over SDIO (D-065) | 47,616 B | internal, DMA-capable, reserved when the link starts |
 | Photos: 5 photos x (128, 52, 44 px) RGB565 | 210,240 B | flash (rodata) |
