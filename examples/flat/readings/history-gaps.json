@@ -1,6 +1,6 @@
 {
   "$schema": "../../../schema/readings.schema.json",
-  "description": "Basil has only the last three days of history, with two outages. Tap basil: the line starts three days in and breaks at both gaps; nothing is drawn across them.",
+  "description": "Basil has only the last three days of history, with two outages. Tap basil: the line starts four days into the week (three days before now) and breaks at both gaps; nothing is drawn across them.",
   "now": "2026-01-15T09:00:00Z",
   "readings": {
     "sensor.example_balcony_humidity": {

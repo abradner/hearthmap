@@ -36,7 +36,7 @@ def watering():
     return v
 cases = {
     "history-week": ("Basil's moisture over a full week (a slow dry-down with a daily ripple), seeded as the panel seeds from Home Assistant's statistics. Tap basil (580, 119) on the soil layer: the sparkline shows the whole week over basil's happy band.", week()),
-    "history-gaps": ("Basil has only the last three days of history, with two outages. Tap basil: the line starts three days in and breaks at both gaps; nothing is drawn across them.", gaps()),
+    "history-gaps": ("Basil has only the last three days of history, with two outages. Tap basil: the line starts four days into the week (three days before now) and breaks at both gaps; nothing is drawn across them.", gaps()),
     "history-single": ("Basil has a single completed bucket of history. Tap basil: one sample is not a sparkline, so the overlay says No history yet.", single()),
     "history-watering": ("Basil dries out to 14% (below its happy band), is watered four and a half days in, and dries again. Tap basil: the line falls through the band, jumps up in one column, and falls again.", watering()),
 }
