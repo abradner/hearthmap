@@ -7,6 +7,7 @@ set(HEARTHMAP_CORE_HEADERS
   config.h
   geometry.h
   heat_field.h
+  history.h
   readings.h
   severity.h
   view_model.h
@@ -19,6 +20,7 @@ set(HEARTHMAP_CORE_SOURCES
   src/config.cpp
   src/geometry.cpp
   src/heat_field.cpp
+  src/history.cpp
   src/severity.cpp
   src/view_model.cpp
 )

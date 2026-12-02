@@ -139,6 +139,27 @@ void build_overlay(const Config& config, std::size_t index, const Readings& read
   view.rows.resize(n);
 }
 
+// The sparkline (D-081): the pin's ring at `now`, with the band the overlay's bar marks happy.
+void build_overlay_history(std::size_t index, Timestamp now, const HistorySource& source,
+                           OverlayView& view) {
+  const HistoryRing* ring = source.history != nullptr ? source.history->find(index) : nullptr;
+  if (ring == nullptr) {
+    history_view(HistoryRing{}, now, 0, std::nullopt, view.history);
+    return;
+  }
+  std::optional<std::pair<std::int16_t, std::int16_t>> band;
+  for (const OverlayRow& row : view.rows) {
+    if (row.assessment.role != Role::Moisture || !row.assessment.band) continue;
+    auto permille = [](double thirst) {
+      return static_cast<std::int16_t>(
+          std::lround(std::min(1.0, std::max(0.0, 1.0 - thirst)) * 1000.0));
+    };
+    band = std::make_pair(permille(row.assessment.band->comfort_max),
+                          permille(row.assessment.band->comfort_min));
+  }
+  history_view(*ring, now, source.columns, band, view.history);
+}
+
 }  // namespace
 
 HitResult hit_test(const Config& config, CanvasPoint point, double radius_px) {
@@ -224,7 +245,7 @@ HouseSummary house_summary(const Config& config, const Readings& readings, Times
 }
 
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
-                      const UiState& ui_state, ViewModel& out) {
+                      const UiState& ui_state, ViewModel& out, const HistorySource& history) {
   out.summary = house_summary(config, readings, now);
   out.active_layer = shown_layer(config, ui_state.active_layer);
   const bool layer_enabled = config.layer(out.active_layer).enabled;
@@ -277,8 +298,12 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
   std::optional<std::size_t> overlay_index;
   if (ui_state.overlay_pin) overlay_index = find_pin(config, *ui_state.overlay_pin);
   if (overlay_index) {
-    if (!out.overlay) out.overlay.emplace();
+    if (!out.overlay) {
+      out.overlay.emplace();
+      out.overlay->history.columns.reserve(history.columns);  // reused while the overlay stays
+    }
     build_overlay(config, *overlay_index, readings, now, *out.overlay);
+    build_overlay_history(*overlay_index, now, history, *out.overlay);
   } else {
     out.overlay.reset();
   }
