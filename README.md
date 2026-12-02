@@ -3,7 +3,10 @@
 > 🤖 AI Agents: read [AGENTS.md](AGENTS.md) instead. This README is for humans.
 
 A wall panel that shows a heatmap of a house from Home Assistant sensors: a pin per sensor,
-pulsing rooms where something is wrong, and a list of the plants that need water.
+pulsing rooms where something is wrong, and a list of the plants that need water. Tapping a plant
+shows its last week of soil moisture, which the panel remembers and reads back from Home
+Assistant's recorder when it connects (that needs the device option "Allow the device to perform
+Home Assistant actions"; see `components/hearthmap/README.md`, "History").
 
 The target is an ESP32-P4 board with a 10.1" capacitive touch screen, used in landscape at
 1280 x 800, running [ESPHome](https://esphome.io) with LVGL 9.6. The rendering logic is a tested

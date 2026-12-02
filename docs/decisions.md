@@ -349,7 +349,10 @@ Each is reversible and visible in the golden images.
 - **The HUD's empty state** reads "Nothing needs water" and hides the count.
 - **The overlay's sparkline** section says "No history yet": no source of history exists in the
   contract. The plant overlay always shows its three stats (soil temp, air humidity, battery),
-  with "none" where the pin binds no such sensor.
+  with "none" where the pin binds no such sensor. **Amended (D-081):** plant and soil pins now
+  keep a week of moisture (the panel remembers it, seeded from Home Assistant's statistics), and
+  the section draws it as a sparkline over the plant's happy band once two completed buckets
+  exist; "No history yet" remains for fewer, and for pins of other kinds, which keep none.
 - **Thirst verdicts**: danger dry "water now", warn dry "water soon", warn or danger wet (thirst
   below comfort) "too wet", ok "happy", stale "no data".
 - **Fonts**: built-in Montserrat at even sizes, so the spec's 21 px is 20 px.
@@ -1331,3 +1334,70 @@ otherwise), so a pin or vertex exactly on an edge can land a rounding error to i
 and the half-open edge rule assigns left/top and right/bottom edges differently once turned;
 validate()'s plan-frame verdict is the one that counts. **Would change if:** the panel gains
 free rotation or zoom/pan (then a view transform replaces the map area, D-001).
+
+### D-081 Plant history: the panel remembers a week, seeded from Home Assistant at connect (provisional)
+
+**Question:** the overlay's sparkline had no source (D-031). Where does a plant's recent
+moisture come from, and what does the panel hold? (Numbered after D-080; PR 36 holds
+D-069..D-072.) **Default (the owner's choice: "panel remembers, seeded from Home Assistant"):**
+(1) **Core** (`history.h`): a `HistoryRing` per plant and soil pin over storage the embedder
+owns: 336 buckets of 30 minutes (7 days) plus the bucket in progress, one byte each, the
+moisture fraction (1 - thirst, against the pin's own calibration) in steps of 1/250, 255 for no
+data; both sizes are constructor parameters (an ESP32-S3 port can pass fewer buckets or longer
+ones). **Bucket rule: the mean**, of observations made at a fixed cadence (the panel observes
+every plant once a minute from its current readings), which makes it the time-weighted mean of
+the reading as it stood: the quantity Home Assistant's statistics record, so seeded and observed
+buckets mean the same thing. "Last value" was rejected: it depends on when a bucket happened to
+close and does not match the seed. Observing on every state update was rejected: Home Assistant
+pushes a state only when it changes, so a steady plant would leave every bucket a gap. Only
+Fresh readings are observed (`assess()`); a bucket with none stays a gap, a clock stepping back
+rewrites nothing, and a silence longer than the window clears it. `build_view_model()` takes a
+`HistorySource` and fills `ViewModel::overlay_history` for the open pin: the window completed by
+`now` reduced to the UI's columns (the mean of a column's buckets, or the bucket under a
+column's centre when there are more columns than buckets), a vertical scale holding the samples
+and the band (at least 10 %, padded by a tenth), and the happy band the overlay's bar marks.
+Fewer than two completed samples: "No history yet". Its columns live in `ViewModel`, reserved
+once and kept, not in `OverlayView`, which closing the overlay frees (D-022; host.memory failed
+on 1168 B blocks while they did). (2) **UI**: a 584 x 72 opaque RGB565 image drawn by integer
+code into a buffer from the memory port (card colour, the band as the bar's green at 35 %
+blended in advance, a two-row line broken at gaps), on the 8 px grid with a cover check (D-053),
+redrawn only when the series changes: never animated. (3) **Seed**: at each native API
+connection (15 s after it, so Home Assistant has subscribed to actions), the component sends one
+`recorder.get_statistics` action per plant, one at a time (fields: `statistic_ids` the plant's
+moisture entity, `start_time` the hour at or before now - 7 days in UTC, `period: hour`,
+`types: mean`), with `wants_response` and a constant `response_template` that turns the reply
+into "hm1 <start epoch>:<mean> ..." (under 3 KiB for a week; the API takes 32 KiB on the ESP32).
+Each hourly mean seeds the hour's two buckets where they are still empty: observed data always
+wins, and a reconnect fills the gap an outage left. Each request waits at most 20 s. **Failure
+behaviour:** a refused action (an error from Home Assistant, such as a field its schema rejects) or a reply with
+no rows (the sensor has no `state_class`, so no statistics) leaves that plant unseeded and logs
+one warning naming it; an unreadable reply delivers nothing (the parser checks every token
+before it hands over any). No reply in time ends the round with one warning: Home Assistant
+answers every action it runs, so silence means it is not running them, almost always because
+the device option "Allow the device to perform Home Assistant actions" is off (Home Assistant
+then raises a repair issue and replies nothing, `esphome/manager.py`), and asking for the other
+plants would only wait as long again for each. Without the option the panel works as before:
+each ring fills from live readings, a sparkline appears within about an hour of boot, and a
+reflash starts empty. `history_seed: false` compiles the request out. Nothing blocks the loop: the request is a
+handful of constant strings, and the reply's one string is parsed in place. **Memory:** samples
+337 B per plant in one PSRAM block from the component's port (`psram_memory()`, never internal
+RAM, whatever `ui_storage` says): 5,392 B for 16 plants. Internal RAM: each pin's ring header
+(about 48 B on the ESP32) and the overlay's 584 columns (1,168 B, once). The reply's JSON is
+parsed by ESPHome into PSRAM (its json allocator and receive buffer both try PSRAM first).
+**Rejected:** panel-only memory (empty after every reflash or power cut, and a week to fill);
+Home Assistant template sensors or a statistics helper per plant (configuration on the Home
+Assistant box for every plant, outside this repo and the config file); 5-minute statistics
+(13 times the reply for a week); Home Assistant's state history (its `history` integration
+registers no action in 2026.11.3, only websocket and REST APIs, and the device can only call
+actions). **Verified:** the
+ESPHome 2026.11.0 API source (request fields, the response callback, the defines a C++ caller
+needs: `USE_API_HOMEASSISTANT_SERVICES`, `..._ACTION_RESPONSES`, `..._ACTION_RESPONSES_JSON`,
+plus the `json` component); Home Assistant 2026.11.3's source for the action (schema, response
+shape, admin service with no user on the device's call) and for the integration's handling
+(the template rendered in strict mode with the response as `response`, the result wrapped as
+`{"response": ...}`); the template rendered by Jinja2 3.1.6 in a sandbox like Home Assistant's
+(`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
+**Risk:** the device option lets the firmware call any action, not just this one (R-005).
+**Would change if:** Home Assistant offers a per-action grant or a history action; the panel
+wants finer seeded data; or the owner wants the history to survive a reboot without Home
+Assistant (then persist the rings in flash).
