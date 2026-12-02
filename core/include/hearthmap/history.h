@@ -79,13 +79,13 @@ class HistoryRing {
   /// replaces whatever seed() put there: live data wins. Non-finite `fraction`: advance only.
   void observe(Timestamp now, double fraction);
 
-  /// advance(now), then writes `fraction` into every bucket whose start lies in
-  /// [start, start + span_seconds) and that is inside the window (the present and the
-  /// buckets() before it) and still missing. A `start` that cannot reach the window is refused
-  /// before any arithmetic on it, so any int64 is safe (it may come from a reply's text). A span
-  /// shorter than a bucket fills the bucket that contains `start`, if missing (so the first such
-  /// seed reaching a bucket wins). Returns how many buckets it filled. Non-finite `fraction` or
-  /// span 0: fills nothing.
+  /// advance(now), then, for a span of at least one bucket, writes `fraction` into every bucket
+  /// whose start lies in [start, start + span_seconds) and that is inside the window (the present
+  /// and the buckets() before it) and still missing. A `start` that cannot reach the window is
+  /// refused before any arithmetic on it, so any int64 is safe (it may come from a reply's text). A
+  /// span shorter than a bucket fills only the bucket that contains `start`, if missing, even when
+  /// the span runs into the next bucket (so the first such seed reaching a bucket wins). Returns
+  /// how many buckets it filled. Non-finite `fraction` or span 0: fills nothing.
   std::size_t seed(Timestamp now, Timestamp start, std::uint32_t span_seconds, double fraction);
 
   /// The bucket `age` buckets before the present (0 = the present, in progress; 1 = the last

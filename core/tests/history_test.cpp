@@ -372,3 +372,17 @@ TEST_CASE("advance_history moves every ring on without observing anything") {
   CHECK(h.rings[basil].code_at(1) == kHistoryMissing);
   CHECK(h.rings[basil].code_at(3) == encode_moisture(30.0 / 55.0));
 }
+
+TEST_CASE("a span shorter than a bucket fills the bucket containing its start, never the next") {
+  // Four 1800 s buckets at now = 7200 (present = bucket 4). [1500, 2100) holds the start of
+  // bucket 1 (1800), but a 10-minute value describes the bucket it starts in: bucket 0.
+  std::vector<HistoryCode> st(HistoryRing::storage_size(4));
+  HistoryRing r(st.data(), 4, 1800);
+  CHECK(r.seed(7200, 1500, 600, 0.5) == 1);
+  CHECK(r.code_at(4) == encode_moisture(0.5));  // bucket 0
+  CHECK(r.code_at(3) == kHistoryMissing);       // bucket 1
+  // A span of exactly one bucket, aligned, still fills just that bucket (positive control).
+  CHECK(r.seed(7200, 3600, 1800, 0.2) == 1);
+  CHECK(r.code_at(2) == encode_moisture(0.2));
+  CHECK(r.code_at(3) == kHistoryMissing);
+}

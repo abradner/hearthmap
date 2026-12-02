@@ -92,8 +92,6 @@ std::size_t HistoryRing::seed(Timestamp now, Timestamp start, std::uint32_t span
   if (!attached() || !present_ || span_seconds == 0) return 0;
   const HistoryCode code = encode_moisture(fraction);
   if (code == kHistoryMissing) return 0;
-  // Buckets whose start lies in [start, start + span): from the first start at or after
-  // `start`; a span shorter than a bucket that holds no bucket start takes start's bucket.
   const std::int64_t s = static_cast<std::int64_t>(bucket_seconds_);
   // `start` may come from a reply's text: refuse anything that cannot reach the window before
   // doing arithmetic on it (start + span would overflow at the extremes). Bounds come from the
@@ -102,9 +100,13 @@ std::size_t HistoryRing::seed(Timestamp now, Timestamp start, std::uint32_t span
   const Timestamp window_end = (*present_ + 1) * s;  // exclusive
   if (start < window_begin - static_cast<Timestamp>(span_seconds) || start >= window_end) return 0;
   std::int64_t first = bucket_of(start, bucket_seconds_);
-  if (first * s < start) ++first;
-  std::int64_t last = bucket_of(start + static_cast<Timestamp>(span_seconds) - 1, bucket_seconds_);
-  if (first > last) first = last = bucket_of(start, bucket_seconds_);
+  std::int64_t last = first;
+  if (span_seconds >= bucket_seconds_) {
+    // A span of a bucket or more: the buckets whose start lies in it.
+    if (first * s < start) ++first;
+    last = bucket_of(start + static_cast<Timestamp>(span_seconds) - 1, bucket_seconds_);
+  }
+  // A shorter span describes the bucket it starts in, even when it runs into the next.
   const std::int64_t oldest = *present_ - static_cast<std::int64_t>(buckets_);
   first = std::max(first, oldest);
   last = std::min(last, *present_);
