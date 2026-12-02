@@ -138,6 +138,9 @@ SeedParse parse_seed_reply(std::string_view reply, F&& on_row) {
 ///   on_reply() returns false and it must be ignored.
 /// - The connection dropping ends the round; coming up again starts a new one (it fills the
 ///   gap the outage left: seeding only fills missing buckets).
+/// - ESPHome's API server forgets a reply callback only when its reply arrives, so each timed-out
+///   request leaves one registered (a few dozen bytes); ending the round at the first timeout
+///   bounds that to one per connection.
 class HistorySeeder {
  public:
   struct Timing {

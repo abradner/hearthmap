@@ -1397,6 +1397,10 @@ shape, admin service with no user on the device's call) and for the integration'
 (the template rendered in strict mode with the response as `response`, the result wrapped as
 `{"response": ...}`); the template rendered by Jinja2 3.1.6 in a sandbox like Home Assistant's
 (`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
+**Costs:** ESPHome's API server drops a reply callback only when its reply arrives
+(`api_server.cpp`, `handle_action_response`), so a request that times out leaves its callback
+registered for good: at most one per connection (the round stops at the first timeout), a few
+dozen bytes of internal RAM each; a late reply then reaches it and is ignored by call id.
 **Risk:** the device option lets the firmware call any action, not just this one (R-005).
 **Would change if:** Home Assistant offers a per-action grant or a history action; the panel
 wants finer seeded data; or the owner wants the history to survive a reboot without Home
