@@ -53,6 +53,16 @@ bool HistoryRing::advance(Timestamp now) {
     present_ = b;
     return false;
   }
+  if (b < *present_ - static_cast<std::int64_t>(buckets_)) {
+    // Stepped back past the whole window (a wrong clock corrected): everything held was recorded
+    // under the wrong time, and waiting for real time to reach the old present could take
+    // months. Start again from `now`.
+    std::fill(storage_, storage_ + storage_size(buckets_), kHistoryMissing);
+    present_ = b;
+    sum_ = 0.0;
+    count_ = 0;
+    return false;
+  }
   if (b <= *present_) return false;
   const std::int64_t gap = b - *present_;
   if (gap > static_cast<std::int64_t>(buckets_)) {
@@ -85,6 +95,12 @@ std::size_t HistoryRing::seed(Timestamp now, Timestamp start, std::uint32_t span
   // Buckets whose start lies in [start, start + span): from the first start at or after
   // `start`; a span shorter than a bucket that holds no bucket start takes start's bucket.
   const std::int64_t s = static_cast<std::int64_t>(bucket_seconds_);
+  // `start` may come from a reply's text: refuse anything that cannot reach the window before
+  // doing arithmetic on it (start + span would overflow at the extremes). Bounds come from the
+  // present, which came from the clock.
+  const Timestamp window_begin = (*present_ - static_cast<std::int64_t>(buckets_)) * s;
+  const Timestamp window_end = (*present_ + 1) * s;  // exclusive
+  if (start < window_begin - static_cast<Timestamp>(span_seconds) || start >= window_end) return 0;
   std::int64_t first = bucket_of(start, bucket_seconds_);
   if (first * s < start) ++first;
   std::int64_t last = bucket_of(start + static_cast<Timestamp>(span_seconds) - 1, bucket_seconds_);
@@ -134,6 +150,10 @@ void observe_history(const Config& config, const Readings& readings, Timestamp n
       ring->advance(now);
     }
   }
+}
+
+void advance_history(History& history, Timestamp now) {
+  for (HistoryRing& ring : history.rings) ring.advance(now);
 }
 
 std::size_t seed_history(const Config& config, std::size_t pin_index, Timestamp now,

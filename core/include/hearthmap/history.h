@@ -66,9 +66,12 @@ class HistoryRing {
   std::uint32_t bucket_seconds() const { return bucket_seconds_; }
 
   /// Makes `now`'s bucket the present one. Buckets passed over get kHistoryMissing (a gap); a
-  /// jump of more than buckets() clears everything. A `now` in a bucket before the present is
-  /// ignored (the clock stepped back): nothing is rewritten. Returns true when the present moved,
-  /// that is when at least one bucket completed.
+  /// jump of more than buckets() clears everything. A `now` up to buckets() buckets before the
+  /// present is ignored (the clock stepped back): nothing is rewritten, and observations wait
+  /// until time reaches the present again. Further back than that (a clock that was far ahead,
+  /// corrected) clears everything and makes `now`'s bucket the present, so the ring works again
+  /// at once. Returns true when the present moved forward, that is when at least one bucket
+  /// completed.
   bool advance(Timestamp now);
 
   /// advance(now), then adds `fraction` (clamped to 0..1) to the present bucket, whose value
@@ -78,9 +81,11 @@ class HistoryRing {
 
   /// advance(now), then writes `fraction` into every bucket whose start lies in
   /// [start, start + span_seconds) and that is inside the window (the present and the
-  /// buckets() before it) and still missing. A span shorter than a bucket fills the bucket that
-  /// contains `start`, if missing (so the first such seed reaching a bucket wins). Returns how
-  /// many buckets it filled. Non-finite `fraction` or span 0: fills nothing.
+  /// buckets() before it) and still missing. A `start` that cannot reach the window is refused
+  /// before any arithmetic on it, so any int64 is safe (it may come from a reply's text). A span
+  /// shorter than a bucket fills the bucket that contains `start`, if missing (so the first such
+  /// seed reaching a bucket wins). Returns how many buckets it filled. Non-finite `fraction` or
+  /// span 0: fills nothing.
   std::size_t seed(Timestamp now, Timestamp start, std::uint32_t span_seconds, double fraction);
 
   /// The bucket `age` buckets before the present (0 = the present, in progress; 1 = the last
@@ -126,6 +131,11 @@ bool keeps_history(const Pin& pin);
 /// nothing, so the bucket stays a gap unless a fresh observation lands in it.
 void observe_history(const Config& config, const Readings& readings, Timestamp now,
                      History& history);
+
+/// Advances every attached ring to `now` and observes nothing: for an embedder whose readings
+/// cannot be confirmed right now (the panel while Home Assistant is disconnected), so the time
+/// passes as gaps that a later seed can fill.
+void advance_history(History& history, Timestamp now);
 
 /// Seeds pin `pin_index`'s ring from a raw sensor value (the reading's own units) for the span
 /// [start, start + span_seconds), converted with the pin's calibration (moisture_fraction()).

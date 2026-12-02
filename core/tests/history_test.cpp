@@ -328,3 +328,47 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
   build_view_model(config, readings, kFlatNow, climate, vm, HistorySource{&h, 592});
   CHECK_FALSE(vm.overlay_history.available);
 }
+
+TEST_CASE("seeding refuses starts outside the window before any arithmetic on them") {
+  // Reply text reaches seed() as a number: the extremes must neither overflow nor fill anything.
+  Ring r(8);
+  const Timestamp now = kT0 + 8 * kBucket;
+  CHECK(r.ring.seed(now, std::numeric_limits<Timestamp>::max(), 3600, 0.5) == 0);
+  CHECK(r.ring.seed(now, std::numeric_limits<Timestamp>::min(), 3600, 0.5) == 0);
+  CHECK(r.ring.seed(now, std::numeric_limits<Timestamp>::max() - 10, 3600, 0.5) == 0);
+  CHECK(r.ring.seed(now, now - 400 * static_cast<Timestamp>(kBucket), 3600, 0.5) == 0);
+  CHECK(r.ring.seed(now, now + 2 * 3600, 3600, 0.5) == 0);
+  // Positive control: the hour that ends at the window's oldest bucket still lands.
+  CHECK(r.ring.seed(now, kT0 - kBucket, 3600, 0.5) == 1);
+  CHECK(r.ring.code_at(8) == encode_moisture(0.5));
+}
+
+TEST_CASE("a clock stepped back by more than the window resets the ring, so it works again") {
+  Ring r(4);
+  r.ring.observe(kT0, 0.5);
+  r.ring.observe(kT0 + 100 * kBucket, 0.6);  // a wrong clock, far ahead: the window is cleared
+  // The clock is corrected. Without the reset the ring would ignore everything for 100 buckets.
+  r.ring.observe(kT0 + kBucket, 0.7);
+  CHECK(*r.ring.present_bucket() == kT0 / kBucket + 1);
+  CHECK(r.ring.code_at(0) == encode_moisture(0.7));
+  for (std::size_t age = 1; age <= 4; ++age) CHECK(r.ring.code_at(age) == kHistoryMissing);
+  // A step back within the window is still ignored: nothing is rewritten.
+  r.ring.observe(kT0 + 3 * kBucket, 0.2);
+  r.ring.observe(kT0 + kBucket, 0.9);
+  CHECK(*r.ring.present_bucket() == kT0 / kBucket + 3);
+  CHECK(r.ring.code_at(0) == encode_moisture(0.2));
+}
+
+TEST_CASE("advance_history moves every ring on without observing anything") {
+  const Config config = flat_config();
+  const std::size_t basil = pin_index(config, "plant_basil");
+  History h;
+  h.rings.resize(config.pins.size());
+  std::vector<HistoryCode> storage(HistoryRing::storage_size(8));
+  h.rings[basil] = HistoryRing(storage.data(), 8, kBucket);
+  observe_history(config, flat_all_ok(), kFlatNow, h);
+  advance_history(h, kFlatNow + 3 * static_cast<Timestamp>(kBucket));
+  CHECK(h.rings[basil].code_at(0) == kHistoryMissing);
+  CHECK(h.rings[basil].code_at(1) == kHistoryMissing);
+  CHECK(h.rings[basil].code_at(3) == encode_moisture(30.0 / 55.0));
+}
