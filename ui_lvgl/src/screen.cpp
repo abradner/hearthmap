@@ -20,6 +20,7 @@
 #include "image_util.h"
 #include "map_bake.h"
 #include "pulse_layer.h"
+#include "sparkline.h"
 // The cover-check result is only writable through LVGL's private struct
 // (detail::opaque_image_cover_cb). The root of the LVGL tree is on the include path in both builds
 // (the host's CMake, and LVGL's own ESP-IDF component description).
@@ -62,6 +63,13 @@ constexpr int kHintGap = 10;  // card bottom to the "tap outside" hint
 constexpr int kBarH = 18;
 constexpr int kStatColumns = 3;
 constexpr std::size_t kMaxStats = 6;
+
+// `v` rounded up to a multiple of theme::kTileAlign (negative values too).
+std::int32_t align_up(std::int32_t v) {
+  const std::int32_t a = theme::kTileAlign;
+  const std::int32_t m = ((v % a) + a) % a;
+  return m == 0 ? v : v + a - m;
+}
 
 lv_color_t hex(std::uint32_t c) {
   return lv_color_hex(c);
@@ -306,6 +314,16 @@ struct Screen::Impl {
   lv_obj_t* overlay_bar_happy = nullptr;
   lv_obj_t* overlay_stats = nullptr;
   lv_obj_t* overlay_history = nullptr;
+  /// The sparkline (D-081): pixels and the series they show, both from the memory port, taken
+  /// the first time a history is shown and kept (one overlay is open at a time).
+  BulkBuffer<std::uint16_t> spark_px;
+  BulkBuffer<std::int16_t> spark_cols;
+  lv_image_dsc_t spark_dsc{};
+  bool spark_drawn = false;  ///< spark_px shows the series below
+  std::int16_t spark_min = 0;
+  std::int16_t spark_max = 0;
+  std::optional<std::pair<std::int16_t, std::int16_t>> spark_band;
+  const char* spark_text = nullptr;  ///< what overlay_history_none says now
   lv_obj_t* tabs_box = nullptr;
   lv_obj_t* hud_title = nullptr;
 
@@ -1041,7 +1059,7 @@ struct Screen::Impl {
       w.overlay_stat_value.push_back(v);
     }
 
-    // History (no source of history exists yet: the section says so).
+    // History: the sparkline when the view model carries one (D-081), else a line of text.
     overlay_history = make_box(card);
     lv_obj_set_size(overlay_history, kOverlayInnerW, 110);
     lv_obj_set_pos(overlay_history, kOverlayPad, kOverlayH - kOverlayPad - 110);
@@ -1052,9 +1070,87 @@ struct Screen::Impl {
     lv_obj_set_size(baseline, kOverlayInnerW, 1);
     lv_obj_set_style_bg_color(baseline, hex(theme::kTrack), 0);
     lv_obj_set_style_bg_opa(baseline, LV_OPA_COVER, 0);
-    lv_obj_t* none = make_label(overlay_history, f.px20, theme::kTextMuted);
-    lv_label_set_text(none, "No history yet");
-    lv_obj_align(none, LV_ALIGN_CENTER, 0, 14);
+    w.overlay_history_none = make_label(overlay_history, f.px20, theme::kTextMuted);
+    lv_obj_align(w.overlay_history_none, LV_ALIGN_CENTER, 0, 14);
+    set_spark_text("No history yet");
+    // The sparkline: an opaque image placed on LVGL's 8 px grid in canvas coordinates (the
+    // panel's display coordinates: the root sits at the screen's origin there), so a rounded
+    // repaint never pokes past it and LVGL draws nothing under it (D-053, D-081).
+    const std::int32_t box_x = (config.canvas.width - kOverlayW) / 2 + kOverlayPad;
+    const std::int32_t box_y =
+        (config.canvas.height - kOverlayH) / 2 + kOverlayH - kOverlayPad - 110;
+    w.overlay_sparkline = lv_image_create(overlay_history);
+    lv_obj_remove_style_all(w.overlay_sparkline);
+    lv_obj_set_clickable(w.overlay_sparkline, false);
+    lv_obj_set_pos(w.overlay_sparkline, align_up(box_x) - box_x, align_up(box_y + 26) - box_y);
+    lv_obj_set_size(w.overlay_sparkline, detail::kSparklineWidth, detail::kSparklineHeight);
+    lv_obj_add_event_cb(w.overlay_sparkline, detail::opaque_image_cover_cb, LV_EVENT_COVER_CHECK,
+                        nullptr);
+    lv_obj_set_hidden(w.overlay_sparkline, true);
+  }
+
+  void set_spark_text(const char* t) {
+    if (spark_text == t) return;
+    lv_label_set_text_static(w.overlay_history_none, t);
+    spark_text = t;
+    count();
+  }
+
+  void show_spark_image(bool shown) {
+    if (lv_obj_is_hidden(w.overlay_sparkline) == !shown) return;
+    lv_obj_set_hidden(w.overlay_sparkline, !shown);
+    lv_obj_set_hidden(w.overlay_history_none, shown);
+    count();
+  }
+
+  bool spark_same(const HistoryView& h) const {
+    if (!spark_drawn || h.scale_min != spark_min || h.scale_max != spark_max ||
+        h.band != spark_band || h.columns.size() != spark_cols.size()) {
+      return false;
+    }
+    return std::equal(h.columns.begin(), h.columns.end(), spark_cols.data());
+  }
+
+  // Drawn once when an overlay with history opens, and again only when its series changes (a
+  // bucket completes, a seed lands): never animated (D-081).
+  void update_sparkline(const ViewModel& vm) {
+    if (w.overlay_sparkline == nullptr || !vm.overlay) return;
+    const HistoryView& h = vm.overlay->history;
+    const auto n = static_cast<std::size_t>(detail::kSparklineWidth);
+    if (!h.available || h.columns.size() != n) {
+      show_spark_image(false);
+      set_spark_text("No history yet");
+      return;
+    }
+    if (spark_same(h)) {
+      show_spark_image(true);
+      return;
+    }
+    const std::size_t pixels = n * static_cast<std::size_t>(detail::kSparklineHeight);
+    if (!spark_px.resize(pixels) || !spark_cols.resize(n)) {
+      // Never "No history yet" here: there is a history, it cannot be drawn.
+      spark_px.release();
+      spark_cols.release();
+      spark_drawn = false;
+      show_spark_image(false);
+      set_spark_text("History not shown: out of memory");
+      return;
+    }
+    detail::render_sparkline(h, spark_px.data(), detail::kSparklineWidth, detail::kSparklineHeight);
+    std::copy(h.columns.begin(), h.columns.end(), spark_cols.data());
+    spark_min = h.scale_min;
+    spark_max = h.scale_max;
+    spark_band = h.band;
+    spark_drawn = true;
+    if (spark_dsc.data != reinterpret_cast<const std::uint8_t*>(spark_px.data())) {
+      detail::fill_image_dsc(
+          spark_dsc, LV_COLOR_FORMAT_RGB565, static_cast<std::uint32_t>(detail::kSparklineWidth),
+          static_cast<std::uint32_t>(detail::kSparklineHeight), 2U, spark_px.data());
+      lv_image_set_src(w.overlay_sparkline, &spark_dsc);
+    }
+    lv_obj_invalidate(w.overlay_sparkline);
+    count();
+    show_spark_image(true);
   }
 
   // ---- update ---------------------------------------------------------------------------------
@@ -1580,6 +1676,7 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_pins(vm);
   impl_->update_hud(vm);
   impl_->update_overlay(vm, now, status.restamped);
+  impl_->update_sparkline(vm);
 }
 
 void Screen::invalidate_heat() {
@@ -1677,6 +1774,10 @@ std::uint32_t Screen::pulse_canary_failures() const {
 
 std::size_t Screen::writes() const {
   return impl_->writes;
+}
+
+std::size_t Screen::sparkline_columns() {
+  return static_cast<std::size_t>(detail::kSparklineWidth);
 }
 
 const ScreenWidgets& Screen::widgets() const {

@@ -1991,3 +1991,137 @@ TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of ring
   CHECK(rig.screen->verify_pulse_frames(&why));
   INFO(why);
 }
+
+// ---- the overlay's sparkline (D-081) ------------------------------------------------------------
+
+namespace {
+
+ViewModel plant_overlay_vm(const Config& c, bool with_history) {
+  ViewModel vm = test::temperature_vm(c);
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 1000));
+  if (with_history) {
+    ov.history.available = true;
+    ov.history.samples = 300;
+    ov.history.columns.assign(Screen::sparkline_columns(), 500);
+    for (std::size_t i = 0; i < 40; ++i) ov.history.columns[i] = kSparkGap;
+    ov.history.scale_min = 300;
+    ov.history.scale_max = 700;
+    ov.history.band = std::make_pair<std::int16_t, std::int16_t>(400, 600);
+  }
+  vm.overlay = ov;
+  return vm;
+}
+
+const std::uint16_t* sparkline_pixels(lv_obj_t* img) {
+  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+  return dsc == nullptr ? nullptr : reinterpret_cast<const std::uint16_t*>(dsc->data);
+}
+
+}  // namespace
+
+TEST_CASE("fewer than two samples: the overlay says No history yet, and draws no sparkline") {
+  Rig rig;
+  rig.show(plant_overlay_vm(rig.config, false));
+  const auto& w = rig.w();
+  REQUIRE(w.overlay_sparkline != nullptr);
+  REQUIRE(w.overlay_history_none != nullptr);
+  CHECK(hidden(w.overlay_sparkline));
+  CHECK_FALSE(hidden(w.overlay_history_none));
+  CHECK(text(w.overlay_history_none) == "No history yet");
+}
+
+TEST_CASE("a plant overlay with history draws its sparkline: opaque, aligned, over the band") {
+  const std::size_t bulk_before = bulk_stats().in_use;
+  Rig rig;
+  rig.show(plant_overlay_vm(rig.config, true));
+  lv_obj_update_layout(rig.display.screen());
+  const auto& w = rig.w();
+  CHECK_FALSE(hidden(w.overlay_sparkline));
+  CHECK(hidden(w.overlay_history_none));
+  // On LVGL's 8 px grid in display coordinates, the series' width, inside the card.
+  lv_area_t a;
+  lv_obj_get_coords(w.overlay_sparkline, &a);
+  CHECK(a.x1 % theme::kTileAlign == 0);
+  CHECK(a.y1 % theme::kTileAlign == 0);
+  CHECK(lv_area_get_width(&a) == static_cast<std::int32_t>(Screen::sparkline_columns()));
+  CHECK(lv_area_get_width(&a) % theme::kTileAlign == 0);
+  CHECK(lv_area_get_height(&a) % theme::kTileAlign == 0);
+  lv_area_t card;
+  lv_obj_get_coords(w.overlay_card, &card);
+  CHECK((a.x1 >= card.x1 && a.y1 >= card.y1 && a.x2 <= card.x2 && a.y2 <= card.y2));
+  // LVGL finds it covering its own area, so a repaint inside it draws nothing underneath.
+  lv_area_t inside{a.x1 + 8, a.y1 + 8, a.x1 + 15, a.y1 + 15};
+  CHECK(lv_refr_get_top_obj(&inside, rig.display.screen()) == w.overlay_sparkline);
+  // Its pixels are in the memory port (PSRAM on the panel), not on the default heap.
+  CHECK(bulk_stats().in_use >= bulk_before + Screen::sparkline_columns() * 2U * 8U);
+  // What is drawn on the glass is the line where the series says: column 100 at 500 of 300..700.
+  rig.display.render();
+  const int row = (200 * (lv_area_get_height(&a) - 1) + 200) / 400;
+  const std::uint16_t line =
+      rig.display.framebuffer()[static_cast<std::size_t>(a.y1 + row) * 1280U +
+                                static_cast<std::size_t>(a.x1 + 100)];
+  CHECK(line == to_rgb565(Rgb888{0xE6, 0xED, 0xF3}));  // theme::kTextPrimary
+  // The gap at the start has no line: card or band only.
+  const std::uint16_t* px = sparkline_pixels(w.overlay_sparkline);
+  REQUIRE(px != nullptr);
+  for (int y = 0; y < lv_area_get_height(&a); ++y) {
+    CHECK(px[static_cast<std::size_t>(y) * Screen::sparkline_columns() + 10] !=
+          to_rgb565(Rgb888{0xE6, 0xED, 0xF3}));
+  }
+}
+
+TEST_CASE("the sparkline is redrawn only when its series changes") {
+  Rig rig;
+  ViewModel vm = plant_overlay_vm(rig.config, true);
+  rig.show(vm, 1000);
+  const auto& w = rig.w();
+  const std::uint16_t* px = sparkline_pixels(w.overlay_sparkline);
+  REQUIRE(px != nullptr);
+  const std::size_t before = rig.screen->writes();
+  // Time passing (the subtitle) and an identical series: the sparkline is not touched.
+  rig.show(vm, 1000);
+  CHECK(rig.screen->writes() == before);
+  // A bucket lands: the last column moves; one redraw, from the same buffer.
+  const std::size_t last = Screen::sparkline_columns() - 1;
+  const std::uint16_t was = px[last];
+  vm.overlay->history.columns[last] = 700;
+  rig.show(vm, 1000);
+  CHECK(rig.screen->writes() == before + 1);
+  CHECK(sparkline_pixels(w.overlay_sparkline) == px);
+  CHECK(px[last] != was);  // row 0 now carries the line
+  // The history ages out: back to the text.
+  vm.overlay->history = HistoryView{};
+  rig.show(vm, 1000);
+  CHECK(hidden(w.overlay_sparkline));
+  CHECK_FALSE(hidden(w.overlay_history_none));
+}
+
+TEST_CASE("a sparkline the memory port refuses says so instead of claiming no history") {
+  struct Refusing final : BulkMemory {
+    bool refuse = false;
+    void* allocate(std::size_t bytes, std::size_t align) override {
+      return refuse && bytes >= Screen::sparkline_columns() * 2U
+                 ? nullptr
+                 : system_bulk_memory().allocate(bytes, align);
+    }
+    void deallocate(void* p, std::size_t bytes) override {
+      system_bulk_memory().deallocate(p, bytes);
+    }
+  } mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    Rig rig;
+    mem.refuse = true;
+    rig.show(plant_overlay_vm(rig.config, true));
+    const auto& w = rig.w();
+    CHECK(hidden(w.overlay_sparkline));
+    CHECK_FALSE(hidden(w.overlay_history_none));
+    CHECK(text(w.overlay_history_none) == "History not shown: out of memory");
+    mem.refuse = false;
+  }
+  CHECK(bulk_stats().in_use == 0);
+  REQUIRE(set_bulk_memory(nullptr));
+}

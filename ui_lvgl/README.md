@@ -83,6 +83,14 @@ and passes a `SourceStatus` (D-046, D-047).
   background under it first. While the image is behind its layer every strip is hidden (the map
   shows the background under walls, labels and pins); when it catches up the strips come back
   one per 30 ms, so the new image is revealed in bands.
+- **The overlay's sparkline** (D-081, `src/sparkline.h`). When the view model's
+  `OverlayView::history` is available, the history section shows a 584 x 72 opaque RGB565 image:
+  the card colour, the plant's happy band behind (the bar's green at its 35 % opacity, blended in
+  advance), and the moisture line, two rows thick, broken at gaps. It is drawn by integer code
+  into a buffer from the memory port the first time and again only when the series changes, and
+  it is placed on the 8 px grid with a cover check, so LVGL just copies it. Pass
+  `Screen::sparkline_columns()` to core as `HistorySource::columns`. Otherwise the section says
+  "No history yet" (or "History not shown: out of memory" when the port refuses the buffer).
 - **LVGL 9.6 clipping.** `overflow_visible` alone no longer lets children draw outside their
   parent: they are clipped to the parent's extended draw area. Containers whose children stick
   out (pin value labels, badges) set one (`allow_overflow()` in `screen.cpp`); a render test
@@ -103,6 +111,7 @@ PM2.5 units read "ug/m3".
 |---|---|---|
 | Heat image (example map area 864 x 720, RGB565) | 1,244,160 | Owned by the embedder |
 | Rasterizer working set | 643,008 | Per-pixel room index (1 byte) plus small tables |
+| Overlay sparkline (584 x 72 RGB565, plus its 584 columns) | 85,264 | Memory port; taken the first time a history is shown, then kept |
 | LVGL draw buffer, full frame RGB565 | 2,048,000 | The host uses one; a device can use partial buffers (e.g. 1/10 screen = 204,800 each) |
 
 Software rotation on the device (800 x 1280 panel shown as 1280 x 800) needs its own buffer on

@@ -137,6 +137,11 @@ struct ScreenWidgets {
   std::vector<lv_obj_t*> overlay_stat_label;
   std::vector<lv_obj_t*> overlay_stat_value;
   lv_obj_t* overlay_history_title = nullptr;
+  /// The sparkline (D-081): an opaque RGB565 image, hidden unless the overlay's history is
+  /// available; then the label below is hidden.
+  lv_obj_t* overlay_sparkline = nullptr;
+  /// "No history yet" (or why the sparkline is not shown) in its place.
+  lv_obj_t* overlay_history_none = nullptr;
 };
 
 class Screen {
@@ -152,6 +157,10 @@ class Screen {
   /// Show `vm`. Only widgets whose shown state differs from the previous call are touched.
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now,
               const SourceStatus& status);
+  /// The sparkline's width in pixels: pass it as HistorySource::columns, so core reduces the
+  /// series to one value per pixel column (D-081).
+  static std::size_t sparkline_columns();
+
   /// update() with the host's SourceStatus (all false).
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now) {
     update(vm, header, now, SourceStatus{});
