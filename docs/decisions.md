@@ -1350,8 +1350,14 @@ the reading as it stood: the quantity Home Assistant's statistics record, so see
 buckets mean the same thing. "Last value" was rejected: it depends on when a bucket happened to
 close and does not match the seed. Observing on every state update was rejected: Home Assistant
 pushes a state only when it changes, so a steady plant would leave every bucket a gap. Only
-Fresh readings are observed (`assess()`); a bucket with none stays a gap, a clock stepping back
-rewrites nothing, and a silence longer than the window clears it. `build_view_model()` takes a
+Fresh readings are observed (`assess()`), and on the panel only while Home Assistant is
+connected: a reading inside its `stale_after` would otherwise stay Fresh through an outage and
+be recorded as a flat line the seed cannot repair (it fills only empty buckets), so while
+disconnected the rings only advance. A bucket with no observation stays a gap; a clock stepping
+back within the window rewrites nothing (observations wait until time reaches the present
+again, at most that long); a step back of more than the window (a clock that was far ahead,
+corrected) clears the ring so it works again at once; a forward jump or silence longer than the
+window clears it. `build_view_model()` takes a
 `HistorySource` and fills `ViewModel::overlay_history` for the open pin: the window completed by
 `now` reduced to the UI's columns (the mean of a column's buckets, or the bucket under a
 column's centre when there are more columns than buckets), a vertical scale holding the samples
@@ -1364,19 +1370,29 @@ blended in advance, a two-row line broken at gaps), on the 8 px grid with a cove
 redrawn only when the series changes: never animated. (3) **Seed**: at each native API
 connection (15 s after it, so Home Assistant has subscribed to actions), the component sends one
 `recorder.get_statistics` action per plant, one at a time (fields: `statistic_ids` the plant's
-moisture entity, `start_time` the hour at or before now - 7 days in UTC, `period: hour`,
-`types: mean`), with `wants_response` and a constant `response_template` that turns the reply
-into "hm1 <start epoch>:<mean> ..." (under 3 KiB for a week; the API takes 32 KiB on the ESP32).
+moisture entity, `start_time` the hour at or before now - 7 days in UTC, `end_time` an hour
+more than the window after it, `period: hour`, `types: mean`; `build_seed_request()`, pinned by
+a test), with `wants_response` and a constant `response_template` that turns the reply into
+"hm1 <statistic id> <start epoch>:<mean> ..." keeping only the newest 170 rows, so the reply
+stays under about 3 KiB whatever the panel's clock says (the API takes 32 KiB on the ESP32; an
+unbounded reply over that would fail the connection on every reconnect). No round starts without
+a valid clock. A reply naming another statistic, and rows outside the window, seed nothing.
+Statistics are assumed to be in the sensor's current unit, the same as its readings (Home
+Assistant converts them to the statistic's unit, which follows the sensor's; a unit changed
+since would mix scales until the old hours age out).
 Each hourly mean seeds the hour's two buckets where they are still empty: observed data always
 wins, and a reconnect fills the gap an outage left. Each request waits at most 20 s. **Failure
 behaviour:** a refused action (an error from Home Assistant, such as a field its schema rejects) or a reply with
 no rows (the sensor has no `state_class`, so no statistics) leaves that plant unseeded and logs
 one warning naming it; an unreadable reply delivers nothing (the parser checks every token
-before it hands over any). No reply in time ends the round with one warning: Home Assistant
-answers every action it runs, so silence means it is not running them, almost always because
-the device option "Allow the device to perform Home Assistant actions" is off (Home Assistant
-then raises a repair issue and replies nothing, `esphome/manager.py`), and asking for the other
-plants would only wait as long again for each. Without the option the panel works as before:
+before it hands over any; tokens are separated by single spaces exactly). No reply in time
+ends the round with one warning listing the causes: the device option "Allow the device to
+perform Home Assistant actions" is off (Home Assistant then raises a repair issue and replies
+nothing, `esphome/manager.py`), the action was sent before Home Assistant subscribed to actions
+(ESPHome drops it with its own warning), or the action failed in Home Assistant with an error
+its handler does not catch (no reply either). Asking for the other plants would likely wait as
+long again for each. A request that cannot be built (a clock beyond year 9999) is not sent and
+not waited for. Without the option the panel works as before:
 each ring fills from live readings, a sparkline appears within about an hour of boot, and a
 reflash starts empty. `history_seed: false` compiles the request out. Nothing blocks the loop: the request is a
 handful of constant strings, and the reply's one string is parsed in place. **Memory:** samples
@@ -1397,10 +1413,15 @@ shape, admin service with no user on the device's call) and for the integration'
 (the template rendered in strict mode with the response as `response`, the result wrapped as
 `{"response": ...}`); the template rendered by Jinja2 3.1.6 in a sandbox like Home Assistant's
 (`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
-**Costs:** ESPHome's API server drops a reply callback only when its reply arrives
-(`api_server.cpp`, `handle_action_response`), so a request that times out leaves its callback
-registered for good: at most one per connection (the round stops at the first timeout), a few
-dozen bytes of internal RAM each; a late reply then reaches it and is ignored by call id.
+**Costs:** ESPHome's API server drops a reply callback only when a reply with its call id
+arrives (`api_server.cpp`, `handle_action_response`): not on a timeout, a disconnect, or an
+action it dropped before Home Assistant subscribed. So the seeder keeps the call id of a request
+that got no reply and reuses it for the next round's first request instead of registering
+another callback; the callback captures only the call id. At most one callback is registered at
+any time for the life of the firmware: one entry in ESPHome's vector, a call id and a
+`std::function` (about 20 B of internal RAM on the ESP32; the 8 B capture fits the function's
+in-place storage, by the C++ library's rules, not measured). A reuse happens only after a
+reconnect, when a reply to the old request can no longer arrive.
 **Risk:** the device option lets the firmware call any action, not just this one (R-005).
 **Would change if:** Home Assistant offers a per-action grant or a history action; the panel
 wants finer seeded data; or the owner wants the history to survive a reboot without Home

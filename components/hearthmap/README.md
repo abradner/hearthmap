@@ -139,13 +139,17 @@ Each plant and soil pin keeps 7 days of moisture in 30-minute buckets (core's `h
 byte a bucket, all in one PSRAM block (337 B a plant: 5,392 B for 16), drawn as a sparkline in
 the pin's overlay over its happy band. Two sources fill it:
 
-- **Live**: once a minute the component observes every plant's current reading, if it is fresh,
-  so a bucket holds the time-weighted mean of the reading. A plant needs two completed buckets
+- **Live**: once a minute, while Home Assistant is connected, the component observes every
+  plant's current reading, if it is fresh, so a bucket holds the time-weighted mean of the
+  reading. While Home Assistant is away the buckets stay empty (a last value still inside its
+  `stale_after` would otherwise be recorded as a flat line), for the next connection's seed to
+  fill. A plant needs two completed buckets
   (about an hour) before its sparkline appears; until then the overlay says "No history yet".
 - **Seeded from Home Assistant** (`history_seed: true`, the default): 15 s after each API
   connection the panel asks Home Assistant's recorder, one plant at a time, for the past week of
   hourly means (`recorder.get_statistics`, with a response template that shrinks the answer to a
-  few KiB, `history_seed.h`), and fills only the buckets it has not observed itself. So the
+  few KiB whatever the panel's clock says, `history_seed.h`), and fills only the buckets it has
+  not observed itself. No round starts before the clock is valid. So the
   sparkline is full right after a flash or a power cut, and a reconnect fills the gap an outage
   left.
 

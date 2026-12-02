@@ -1496,10 +1496,12 @@ SEED_TEST = r"""
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #include "history_seed.h"
 #include "hearthmap/history.h"
+#include "readings_ingest.h"
 using namespace esphome::hearthmap_panel;
 namespace hm = ::hearthmap;
 static int failures = 0;
@@ -1513,15 +1515,32 @@ static std::vector<SeedRow> parse(const char* text, SeedParse* out = nullptr) {
 }
 
 int main() {
-  // --- the request's fields
-  // 2026-01-15T09:00:00Z, minus 336 half hours (7 days): 2026-01-08T09:00:00Z, already on the hour.
-  const hm::Timestamp now = 1768467600;
+  const hm::Timestamp now = 1768467600;  // 2026-01-15T09:00:00Z
+  // --- the request: exactly these fields and nothing else (R-005)
   CHECK(seed_start(now, 336, 1800) == now - 7 * 86400);
   CHECK(seed_start(now + 1799, 336, 1800) == now - 7 * 86400);  // rounded down to the hour
   CHECK(seed_start(now + 3600, 336, 1800) == now - 7 * 86400 + 3600);
+  {
+    SeedRequest req;
+    CHECK(build_seed_request("sensor.example_a_moisture", now + 60, req));
+    CHECK(std::strcmp(req.action, "recorder.get_statistics") == 0);
+    CHECK(req.response_template == kSeedResponseTemplate);
+    CHECK(req.fields.size() == 5);
+    const char* want[5][2] = {{"statistic_ids", "sensor.example_a_moisture"},
+                              {"start_time", "2026-01-08T09:00:00+00:00"},
+                              {"end_time", "2026-01-15T10:00:00+00:00"},  // window + an hour
+                              {"period", "hour"},
+                              {"types", "mean"}};
+    for (std::size_t i = 0; i < 5; ++i) {
+      CHECK(std::strcmp(req.fields[i].key, want[i][0]) == 0);
+      CHECK(std::strcmp(req.fields[i].value, want[i][1]) == 0);
+      if (std::strcmp(req.fields[i].value, want[i][1]) != 0)
+        std::printf("field %zu: %s\n", i, req.fields[i].value);
+    }
+    SeedRequest bad;  // a clock beyond what format_utc can write: no request at all
+    CHECK(!build_seed_request("sensor.example_a_moisture", 400000000000LL, bad));
+  }
   char buf[32];
-  CHECK(format_utc(now - 7 * 86400, buf, sizeof(buf)));
-  CHECK(std::strcmp(buf, "2026-01-08T09:00:00+00:00") == 0);
   CHECK(format_utc(951782400 + 86399, buf, sizeof(buf)));  // 2000-02-29, a leap day
   CHECK(std::strcmp(buf, "2000-02-29T23:59:59+00:00") == 0);
   CHECK(format_utc(0, buf, sizeof(buf)));
@@ -1531,30 +1550,40 @@ int main() {
 
   // --- the reply, shaped as kSeedResponseTemplate renders HA's response
   SeedParse p;
-  std::vector<SeedRow> rows = parse("hm1 1768456800:31.25 1768460400:30.5 1768464000:2000", &p);
+  std::vector<SeedRow> rows =
+      parse("hm1 sensor.example_a 1768456800:31.25 1768460400:30.5 1768464000:2000", &p);
   CHECK(p.ok && p.rows == 3 && rows.size() == 3);
+  CHECK(p.entity == "sensor.example_a");
   CHECK(rows[0].start == 1768456800 && std::fabs(rows[0].mean - 31.25) < 1e-12);
   CHECK(rows[2].start == 1768464000 && rows[2].mean == 2000.0);
-  rows = parse("hm1", &p);  // no statistics for the entity: well formed, empty
-  CHECK(p.ok && p.rows == 0 && rows.empty());
-  rows = parse("hm1 1768456800:1e-05 1768460400:-3.5", &p);  // Python's float spellings
+  rows = parse("hm1", &p);  // no statistics for the entity: well formed, empty, no entity
+  CHECK(p.ok && p.rows == 0 && rows.empty() && p.entity.empty());
+  rows = parse("hm1 sensor.example_a 1768456800:1e-05 1768460400:-3.5", &p);
   CHECK(p.ok && rows.size() == 2 && rows[1].mean == -3.5);
   // Malformed: nothing is delivered, not even the rows before the fault.
   for (const char* bad : {"", "hm2 1:2", "hm12 1:2", "hm1 1768456800:31.25 1768460400:dry",
                           "hm1 1768456800", "hm1 1768456800:", "hm1 :5", "hm1 17684x:5",
                           "hm1 1768456800:31.25x", "hm1 1768456800:nan", "hm1 1:inf",
                           "{\"response\": 1}", "hm1 1768456800:31.25,1768460400:30",
-                          "hm1 1768456800:2.5-1768460400:3"}) {
+                          "hm1 1768456800:2.5-1768460400:3",
+                          // single spaces, as the header says: not two, not trailing
+                          "hm1  sensor.example_a 1:2", "hm1 sensor.example_a  1:2",
+                          "hm1 sensor.example_a 1:2 ", "hm1 ",
+                          // one entity, first
+                          "hm1 sensor.example_a sensor.example_b 1:2",
+                          "hm1 sensor.example_a 1:2 sensor.example_b 3:4",
+                          // an entity id, not any text
+                          "hm1 Sensor.Example 1:2", "hm1 sensor 1:2", "hm1 sensor.a.b 1:2"}) {
     rows = parse(bad, &p);
     if (p.ok || !rows.empty() || p.error == nullptr) std::printf("accepted: '%s'\n", bad);
     CHECK(!p.ok && rows.empty() && p.error != nullptr);
   }
-  std::string many = "hm1";
+  std::string many = "hm1 sensor.example_a";
   for (int i = 0; i < 401; ++i) many += " " + std::to_string(1768456800 + 3600 * i) + ":1";
   rows = parse(many.c_str(), &p);
   CHECK(!p.ok && rows.empty());
 
-  // --- rows into core's ring: each hour fills its two half-hour buckets
+  // --- rows into core's ring: each hour fills its two half-hour buckets; extremes fill nothing
   hm::Config config;
   hm::Pin plant;
   plant.id = "plant_a";
@@ -1566,15 +1595,39 @@ int main() {
   hm::History history;
   history.rings.push_back(hm::HistoryRing(storage.data(), 336, 1800));
   std::size_t filled = 0;
-  p = parse_seed_reply("hm1 1768456800:40 1768460400:50 1768464000:60", [&](const SeedRow& r) {
+  auto seed_into = [&](const SeedRow& r) {
     filled += hm::seed_history(config, 0, now, r.start, kSeedPeriodSeconds, r.mean, history);
-  });
+  };
+  p = parse_seed_reply("hm1 sensor.example_a_moisture 1768456800:40 1768460400:50 1768464000:60",
+                       seed_into);
   CHECK(p.ok && filled == 6);
   const hm::HistoryRing& ring = history.rings[0];
   CHECK(ring.code_at(6) == hm::encode_moisture(0.4) && ring.code_at(5) == hm::encode_moisture(0.4));
   CHECK(ring.code_at(4) == hm::encode_moisture(0.5) && ring.code_at(3) == hm::encode_moisture(0.5));
   CHECK(ring.code_at(2) == hm::encode_moisture(0.6) && ring.code_at(1) == hm::encode_moisture(0.6));
   CHECK(ring.code_at(7) == hm::kHistoryMissing);
+  filled = 0;
+  p = parse_seed_reply("hm1 9223372036854775807:50 -9223372036854775808:50", seed_into);
+  CHECK(p.ok && filled == 0);
+
+  // --- live: observed while connected; while disconnected only advanced, so a seed can fill it
+  {
+    hm::Readings readings;
+    hearthmap_device::apply_state(readings, "sensor.example_a_moisture", "40", now - 60);
+    std::vector<hm::HistoryCode> st(hm::HistoryRing::storage_size(8));
+    hm::History h;
+    h.rings.push_back(hm::HistoryRing(st.data(), 8, 1800));
+    record_history(config, readings, now, true, h);
+    CHECK(h.rings[0].code_at(0) == hm::encode_moisture(0.4));
+    // The API drops; the reading is still within stale_after, so it would look fresh.
+    record_history(config, readings, now + 1800, false, h);
+    record_history(config, readings, now + 3600, false, h);
+    CHECK(h.rings[0].code_at(1) == hm::kHistoryMissing);  // the outage is a gap
+    CHECK(h.rings[0].code_at(0) == hm::kHistoryMissing);
+    // Reconnected: the seed fills the outage.
+    CHECK(hm::seed_history(config, 0, now + 3600, now + 1800, kSeedPeriodSeconds, 70, h) == 2);
+    CHECK(h.rings[0].code_at(1) == hm::encode_moisture(0.7));
+  }
 
   // --- sequencing
   HistorySeeder::Timing t;
@@ -1582,50 +1635,67 @@ int main() {
   t.timeout_ms = 20000;
   t.spacing_ms = 250;
   using K = HistorySeeder::Step::Kind;
+  const std::uint32_t first = HistorySeeder::kFirstCallId;
   HistorySeeder s(3, t);
   CHECK(s.step(500).kind == K::Idle);  // not connected
   s.set_connected(true, 1000);
   CHECK(s.in_round() && s.rounds() == 1);
-  CHECK(s.step(1000).kind == K::Idle);
   CHECK(s.step(15999).kind == K::Idle);  // HA subscribes to actions after it connects
   HistorySeeder::Step st = s.step(16000);
-  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == HistorySeeder::kFirstCallId);
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first && st.register_callback);
   CHECK(s.step(16001).kind == K::Idle);  // one at a time
-  CHECK(!s.on_reply(st.call_id + 1, 16100));  // not ours
-  CHECK(s.on_reply(st.call_id, 16200));
-  CHECK(!s.on_reply(st.call_id, 16201));  // already finished
-  CHECK(s.step(16449).kind == K::Idle);   // spacing
+  CHECK(!s.on_reply(first + 1, 16100).has_value());  // not ours
+  std::optional<std::size_t> got = s.on_reply(first, 16200);
+  CHECK(got.has_value() && *got == 0);
+  CHECK(!s.on_reply(first, 16201).has_value());  // already finished
+  CHECK(s.step(16449).kind == K::Idle);         // spacing
   st = s.step(16450);
-  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == HistorySeeder::kFirstCallId + 1);
-  // No reply: the round ends at the timeout, and a late reply is ignored.
+  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == first + 1 && st.register_callback);
+  // No reply: the round ends at the timeout. Its callback stays registered in ESPHome.
   CHECK(s.step(16450 + 19999).kind == K::Idle);
   HistorySeeder::Step to = s.step(16450 + 20000);
   CHECK(to.kind == K::TimedOut && to.target == 1);
   CHECK(!s.in_round());
   CHECK(s.step(16450 + 20001).kind == K::Idle);  // target 2 is never asked
-  CHECK(!s.on_reply(st.call_id, 40000));
-  // A reconnect starts a new round from the first target; ids keep counting.
+  // A reconnect starts a new round, whose first request reuses the callback left behind
+  // instead of registering another: at most one is ever outstanding.
   s.set_connected(true, 50000);  // still up: no new round
   CHECK(s.rounds() == 1);
   s.set_connected(false, 50001);
   s.set_connected(true, 60000);
   CHECK(s.rounds() == 2);
   st = s.step(75000);
-  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == HistorySeeder::kFirstCallId + 2);
-  // Dropping the connection mid-request ends the round; its reply is no longer awaited.
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 1 && !st.register_callback);
+  // Dropping the connection mid-request leaves it outstanding too; a stray reply to it arrives
+  // later: ignored, but ESPHome erased the entry, so the next request registers afresh.
   s.set_connected(false, 75100);
   CHECK(!s.in_round());
-  CHECK(!s.on_reply(st.call_id, 75200));
-  CHECK(s.step(99000).kind == K::Idle);
+  CHECK(!s.on_reply(first + 1, 75200).has_value());
+  s.set_connected(true, 80000);
+  st = s.step(95000);
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 2 && st.register_callback);
+  got = s.on_reply(first + 2, 95100);
+  CHECK(got.has_value() && *got == 0);
+  // stop(): the request could not be built; the round ends without waiting.
+  st = s.step(95350);
+  CHECK(st.kind == K::Send && st.target == 1 && st.register_callback);
+  s.stop();
+  CHECK(!s.in_round());
+  CHECK(s.step(200000).kind == K::Idle);
+  // The stopped request was never registered, so the next one registers rather than reuse it.
+  s.set_connected(false, 200001);
+  s.set_connected(true, 200002);
+  st = s.step(215002);
+  CHECK(st.kind == K::Send && st.target == 0 && st.register_callback);
   // A whole round: every target answered, then Done once.
   HistorySeeder d(2, t);
   d.set_connected(true, 0);
   st = d.step(15000);
   CHECK(st.kind == K::Send && st.target == 0);
-  CHECK(d.on_reply(st.call_id, 15010));
+  CHECK(d.on_reply(st.call_id, 15010).has_value());
   st = d.step(15260);
   CHECK(st.kind == K::Send && st.target == 1);
-  CHECK(d.on_reply(st.call_id, 15300));
+  CHECK(d.on_reply(st.call_id, 15300).has_value());
   CHECK(d.step(15550).kind == K::Done);
   CHECK(d.step(15551).kind == K::Idle);
   CHECK(!d.in_round());
@@ -1652,7 +1722,8 @@ def test_history_seed_request_reply_and_sequencing(tmp_path):
     (tmp_path / "seed_test.cpp").write_text(SEED_TEST)
     out = _build_and_run(
         tmp_path,
-        [str(tmp_path / "seed_test.cpp"), str(COMPONENT / "history_seed.cpp"), *core],
+        [str(tmp_path / "seed_test.cpp"), str(COMPONENT / "history_seed.cpp"),
+         str(COMPONENT / "readings_ingest.cpp"), *core],
         [COMPONENT, REPO / "core" / "include"],
     )
     assert "0 failures" in out
@@ -1693,9 +1764,17 @@ def _render_like_home_assistant(template: str, response: dict) -> object:
         return out
 
 
-# The action's response as recorder.get_statistics builds it (HA 2026.11.3,
-# recorder/services.py: "start"/"end" as ISO strings, "mean" only when not None), for a
-# fictional entity. The second hour has no mean (a sensor that was unavailable all hour).
+def _hour_rows(count: int, first_start: int) -> list[dict]:
+    """Rows as recorder.get_statistics builds them (HA 2026.11.3, recorder/services.py: "start"
+    and "end" as ISO strings, "mean" only when not None)."""
+    from datetime import datetime, timezone
+
+    return [{"start": datetime.fromtimestamp(first_start + 3600 * k, timezone.utc).isoformat(),
+             "end": datetime.fromtimestamp(first_start + 3600 * (k + 1), timezone.utc).isoformat(),
+             "mean": 30.0 + k / 8} for k in range(count)]
+
+
+# For a fictional entity; the second hour has no mean (a sensor unavailable all hour).
 SEED_RESPONSE = {
     "statistics": {
         "sensor.example_basil_moisture": [
@@ -1706,26 +1785,70 @@ SEED_RESPONSE = {
     }
 }
 
+PARSE_MAIN = r"""
+#include <cstdio>
+#include <string>
+#include "history_seed.h"
+using namespace esphome::hearthmap_panel;
+int main(int argc, char** argv) {
+  if (argc < 2) return 2;
+  std::FILE* f = std::fopen(argv[1], "rb");
+  if (f == nullptr) return 2;
+  std::string text;
+  for (int c; (c = std::fgetc(f)) != EOF;) text.push_back(static_cast<char>(c));
+  std::fclose(f);
+  int n = 0;
+  const SeedParse p = parse_seed_reply(text, [&](const SeedRow&) { ++n; });
+  std::printf("%d %d %.*s\n", p.ok ? 1 : 0, n, static_cast<int>(p.entity.size()), p.entity.data());
+  return 0;
+}
+"""
+
+
+def _parse_on_device(tmp_path: Path, text: str) -> str:
+    """The device's parser, compiled on the host, run over `text`."""
+    exe = tmp_path / "parse"
+    if not exe.exists():
+        (tmp_path / "parse.cpp").write_text(PARSE_MAIN)
+        build = subprocess.run(
+            [_cxx(), *FLAGS, f"-I{COMPONENT}", f"-I{REPO / 'core' / 'include'}",
+             str(tmp_path / "parse.cpp"), str(COMPONENT / "history_seed.cpp"),
+             str(COMPONENT / "readings_ingest.cpp"), *_core_sources(), "-o", str(exe)],
+            capture_output=True, text=True)
+        assert build.returncode == 0, build.stderr[-4000:]
+    (tmp_path / "reply.txt").write_text(text, encoding="utf-8")
+    run = subprocess.run([str(exe), str(tmp_path / "reply.txt")], capture_output=True, text=True,
+                         timeout=60)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip()
+
 
 def test_seed_response_template_renders_what_the_parser_reads(tmp_path):
     template = _seed_template()
     out = _render_like_home_assistant(template, SEED_RESPONSE)
-    assert out == "hm1 1768456800:31.25 1768464000:30.123"
+    assert out == "hm1 sensor.example_basil_moisture 1768456800:31.25 1768464000:30.123"
+    assert _parse_on_device(tmp_path, out) == "1 2 sensor.example_basil_moisture"
     # No statistics for the entity (no state_class, or never recorded): well formed and empty.
     assert _render_like_home_assistant(template, {"statistics": {}}) == "hm1"
-    # The rendered reply goes through the device's parser unchanged.
-    (tmp_path / "t.cpp").write_text(
-        r'''
-#include <cstdio>
-#include "history_seed.h"
-using namespace esphome::hearthmap_panel;
-int main() {
-  int n = 0;
-  const SeedParse p = parse_seed_reply("''' + out + r'''", [&](const SeedRow&) { ++n; });
-  std::printf("%d %d\n", p.ok ? 1 : 0, n);
-  return p.ok && n == 2 ? 0 : 1;
-}
-'''
-    )
-    _build_and_run(tmp_path, [str(tmp_path / "t.cpp"), str(COMPONENT / "history_seed.cpp")],
-                   [COMPONENT, REPO / "core" / "include"])
+    assert _parse_on_device(tmp_path, "hm1") == "1 0"
+
+
+def test_seed_response_template_keeps_only_the_newest_rows(tmp_path):
+    # A clock off by months could make Home Assistant return thousands of hours. The request has
+    # an end_time, and the template keeps only the newest kSeedTemplateRows rows, so the reply
+    # stays far below ESPHome's 32 KiB message limit whatever Home Assistant returns.
+    import re
+
+    header = (COMPONENT / "history_seed.h").read_text(encoding="utf-8")
+    keep = int(re.search(r"kSeedTemplateRows\s*=\s*(\d+)", header).group(1))
+    assert 169 <= keep <= 200  # a week of hours (168) plus the extra hour, with little spare
+    assert f"rows[-{keep}:]" in _seed_template()  # the template slices by the same number
+    first = 1767225600  # 2026-01-01T00:00:00Z
+    out = _render_like_home_assistant(
+        _seed_template(), {"statistics": {"sensor.example_basil_moisture": _hour_rows(5000, first)}})
+    tokens = out.split(" ")
+    assert tokens[:2] == ["hm1", "sensor.example_basil_moisture"]
+    assert len(tokens) - 2 == keep
+    assert tokens[2].startswith(f"{first + 3600 * (5000 - keep)}:")  # the newest ones
+    assert len(out.encode()) < 8 * 1024
+    assert _parse_on_device(tmp_path, out) == f"1 {keep} sensor.example_basil_moisture"

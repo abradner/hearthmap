@@ -796,10 +796,10 @@ void HearthmapComponent::observe_history_(bool connected) {
   if (this->observed_once_ && now_ms - this->last_observe_ms_ < kHistoryObserveMs) return;
   this->observed_once_ = true;
   this->last_observe_ms_ = now_ms;
-  const hm::Timestamp now = this->clock_->timestamp_now();
-  // The same freshness rule as the screen: confirmed while HA is connected (R8), aging otherwise.
-  hearthmap_device::restamp(this->readings_, connected, now);
-  hm::observe_history(this->pipeline_->config(), this->readings_, now, this->history_);
+  // Observed only while Home Assistant confirms the readings; while it is away the rings only
+  // advance, so the outage is a gap the next connection's seed fills (history_seed.h).
+  record_history(this->pipeline_->config(), this->readings_, this->clock_->timestamp_now(),
+                 connected, this->history_);
 }
 
 void HearthmapComponent::seed_history_step_() {
@@ -807,7 +807,9 @@ void HearthmapComponent::seed_history_step_() {
   if (!this->seeder_) return;
   const uint32_t now_ms = millis();
   const bool before = this->seeder_->in_round();
-  this->seeder_->set_connected(api::global_api_server->is_connected_with_state_subscription(),
+  // No round without a valid clock: the request's times come from it.
+  this->seeder_->set_connected(api::global_api_server->is_connected_with_state_subscription() &&
+                                   this->clock_->now().is_valid(),
                                now_ms);
   if (this->seeder_->in_round() && !before) {
     this->seed_ok_ = 0;
@@ -820,10 +822,12 @@ void HearthmapComponent::seed_history_step_() {
     case HistorySeeder::Step::Kind::Send: this->send_seed_request_(step); break;
     case HistorySeeder::Step::Kind::TimedOut:
       ESP_LOGW(TAG,
-               "history: no reply from Home Assistant to recorder.get_statistics for %s; not "
-               "asking for the other plants on this connection. The device option \"Allow the "
-               "device to perform Home Assistant actions\" must be on for the panel to read past "
-               "history; meanwhile each plant's history fills from live readings",
+               "history: no reply from Home Assistant to recorder.get_statistics for %s within "
+               "20 s; not asking for the other plants on this connection. Likely causes: the "
+               "device option \"Allow the device to perform Home Assistant actions\" is off; Home "
+               "Assistant had not yet subscribed to actions (ESPHome then logs the action as "
+               "dropped); or the action failed in Home Assistant without a reply (see its log). "
+               "Each plant's history fills from live readings meanwhile",
                this->seed_targets_[step.target].entity);
       break;
     case HistorySeeder::Step::Kind::Done:
@@ -837,51 +841,54 @@ void HearthmapComponent::seed_history_step_() {
 }
 
 #ifdef HEARTHMAP_HISTORY_SEED
-// One recorder.get_statistics action for one plant (history_seed.h). The request's strings are
-// constants, the entity id from the config and a stack buffer: nothing outlives the send, and
-// nothing large is allocated. The reply's JSON is parsed by ESPHome's API into a document in
-// PSRAM (json_util.cpp's SpiRamAllocator, PSRAM first) from a receive buffer that is PSRAM
-// first too (APIBuffer's RAMAllocator); parse_seed_reply() reads its one string in place.
+// One recorder.get_statistics action for one plant. Its content is build_seed_request()'s
+// (history_seed.h, tested on the host): this only copies it into ESPHome's message. Nothing
+// large is allocated. The reply's JSON is parsed by ESPHome's API into a document in PSRAM
+// (json_util.cpp's SpiRamAllocator, PSRAM first) from a receive buffer that is PSRAM first too
+// (APIBuffer's RAMAllocator); parse_seed_reply() reads its one string in place.
 void HearthmapComponent::send_seed_request_(const HistorySeeder::Step& step) {
   const SeedTarget& target = this->seed_targets_[step.target];
-  char start[32];
-  const hm::Timestamp now = this->clock_->timestamp_now();
-  if (!format_utc(seed_start(now, hm::kDefaultHistoryBuckets, hm::kDefaultHistoryBucketSeconds),
-                  start, sizeof(start))) {
-    return;  // a clock outside 1970..9999: the request times out and the round ends
+  SeedRequest built;
+  if (!build_seed_request(target.entity, this->clock_->timestamp_now(), built)) {
+    // Nothing is sent, so nothing is awaited.
+    this->seeder_->stop();
+    ESP_LOGW(TAG,
+             "history: the clock's time cannot be written as a date; not asking Home Assistant");
+    return;
   }
   auto ref = [](const char* s) { return ProgmemStringRef(s, strlen(s)); };
   api::HomeassistantActionRequest req;
-  req.service = ref(kSeedAction);
+  req.service = ref(built.action);
   req.is_event = false;
-  req.data.init(4);
-  const char* const fields[4][2] = {{"statistic_ids", target.entity},
-                                    {"start_time", start},
-                                    {"period", kSeedPeriod},
-                                    {"types", kSeedTypes}};
-  for (const auto& kv : fields) {
+  req.data.init(built.fields.size());
+  for (const SeedRequest::Field& kv : built.fields) {
     auto& f = req.data.emplace_back();
-    f.key = ref(kv[0]);
-    f.value = ref(kv[1]);
+    f.key = ref(kv.key);
+    f.value = ref(kv.value);
   }
   req.call_id = step.call_id;
   req.wants_response = true;
-  req.response_template = StringRef(kSeedResponseTemplate, strlen(kSeedResponseTemplate));
-  const uint32_t call_id = step.call_id;
-  const std::size_t index = step.target;
-  api::global_api_server->register_action_response_callback(
-      call_id, [this, call_id, index](const api::ActionResponse& response) {
-        this->on_seed_reply_(call_id, index, response);
-      });
-  ESP_LOGD(TAG, "history: asking Home Assistant for %s since %s", target.entity, start);
+  req.response_template = StringRef(built.response_template, strlen(built.response_template));
+  if (step.register_callback) {
+    // Captures only the call id (the target is the seeder's to know), and is registered only
+    // when no earlier one is still waiting: at most one is ever outstanding (history_seed.h).
+    const uint32_t call_id = step.call_id;
+    api::global_api_server->register_action_response_callback(
+        call_id, [this, call_id](const api::ActionResponse& response) {
+          this->on_seed_reply_(call_id, response);
+        });
+  }
+  ESP_LOGD(TAG, "history: asking Home Assistant for %s from %s to %s", target.entity, built.start,
+           built.end);
   api::global_api_server->send_homeassistant_action(req);
 }
 
-void HearthmapComponent::on_seed_reply_(uint32_t call_id, std::size_t target,
-                                        const api::ActionResponse& response) {
+void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionResponse& response) {
+  if (!this->seeder_) return;
   // A reply after its timeout, or after the connection dropped, is not awaited any more.
-  if (!this->seeder_ || !this->seeder_->on_reply(call_id, millis())) return;
-  const char* entity = this->seed_targets_[target].entity;
+  const std::optional<std::size_t> target = this->seeder_->on_reply(call_id, millis());
+  if (!target) return;
+  const char* entity = this->seed_targets_[*target].entity;
   if (!response.is_success()) {
     ++this->seed_failed_;
     const StringRef& err = response.get_error_message();
@@ -896,8 +903,16 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, std::size_t target,
     return;
   }
   const hm::Config& config = this->pipeline_->config();
-  const std::size_t pin = this->seed_targets_[target].pin;
+  const std::size_t pin = this->seed_targets_[*target].pin;
   const hm::Timestamp now = this->clock_->timestamp_now();
+  // Checked before any row is used: a reply naming another statistic seeds nothing.
+  const SeedParse check = parse_seed_reply(text, [](const SeedRow&) {});
+  if (check.ok && !check.entity.empty() && check.entity != std::string_view(entity)) {
+    ++this->seed_failed_;
+    ESP_LOGW(TAG, "history: a reply for %.*s arrived while asking for %s; ignored",
+             static_cast<int>(check.entity.size()), check.entity.data(), entity);
+    return;
+  }
   std::size_t buckets = 0;
   const SeedParse p = parse_seed_reply(text, [&](const SeedRow& row) {
     buckets +=

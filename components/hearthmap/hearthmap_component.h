@@ -118,7 +118,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   void seed_history_step_();
 #ifdef HEARTHMAP_HISTORY_SEED
   void send_seed_request_(const HistorySeeder::Step& step);
-  void on_seed_reply_(uint32_t call_id, std::size_t target, const api::ActionResponse& response);
+  void on_seed_reply_(uint32_t call_id, const api::ActionResponse& response);
 #endif
   static void on_display_event_(lv_event_t* e);
   static void on_indev_event_(lv_event_t* e);

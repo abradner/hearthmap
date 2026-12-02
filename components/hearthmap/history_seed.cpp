@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "readings_ingest.h"
+
 namespace esphome::hearthmap_panel {
 
 namespace hm = ::hearthmap;
@@ -38,6 +40,34 @@ bool format_utc(hm::Timestamp t, char* out, std::size_t size) {
   return n == 25;
 }
 
+bool build_seed_request(const char* entity, hm::Timestamp now, SeedRequest& out) {
+  const hm::Timestamp start =
+      seed_start(now, hm::kDefaultHistoryBuckets, hm::kDefaultHistoryBucketSeconds);
+  const hm::Timestamp end = start +
+                            static_cast<hm::Timestamp>(hm::kDefaultHistoryBuckets) *
+                                static_cast<hm::Timestamp>(hm::kDefaultHistoryBucketSeconds) +
+                            static_cast<hm::Timestamp>(kSeedPeriodSeconds);
+  if (entity == nullptr || !format_utc(start, out.start, sizeof(out.start)) ||
+      !format_utc(end, out.end, sizeof(out.end))) {
+    return false;
+  }
+  out.fields = {SeedRequest::Field{"statistic_ids", entity},
+                SeedRequest::Field{"start_time", out.start},
+                SeedRequest::Field{"end_time", out.end}, SeedRequest::Field{"period", kSeedPeriod},
+                SeedRequest::Field{"types", kSeedTypes}};
+  return true;
+}
+
+void record_history(const hm::Config& config, hm::Readings& readings, hm::Timestamp now,
+                    bool connected, hm::History& history) {
+  if (!connected) {
+    hm::advance_history(history, now);
+    return;
+  }
+  hearthmap_device::restamp(readings, true, now);
+  hm::observe_history(config, readings, now, history);
+}
+
 namespace detail {
 
 bool seed_header(std::string_view& rest) {
@@ -47,28 +77,41 @@ bool seed_header(std::string_view& rest) {
   return rest.empty() || rest.front() == ' ';
 }
 
-SeedToken next_seed_row(std::string_view& rest, SeedRow& row) {
-  std::size_t i = 0;
-  while (i < rest.size() && rest[i] == ' ') ++i;
-  if (i == rest.size()) {
-    rest = {};
-    return SeedToken::End;
+SeedToken next_seed_token(std::string_view& rest, SeedRow& row, std::string_view& entity) {
+  if (rest.empty()) return SeedToken::End;
+  if (rest.front() != ' ') return SeedToken::Bad;  // straight after a number: "31.25x", "5,6"
+  rest.remove_prefix(1);
+  const std::size_t len = rest.find(' ');
+  const std::string_view token = rest.substr(0, len);
+  if (token.empty()) return SeedToken::Bad;  // two spaces, or a trailing one
+  rest.remove_prefix(token.size());
+  const std::size_t colon = token.find(':');
+  if (colon == std::string_view::npos) {
+    // A statistic id here is an entity id: "<domain>.<object>", lower-case letters, digits and
+    // underscores.
+    bool dot = false;
+    for (const char c : token) {
+      const bool word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+      if (c == '.' && !dot) {
+        dot = true;
+      } else if (!word) {
+        return SeedToken::Bad;
+      }
+    }
+    if (!dot || token.front() == '.' || token.back() == '.') return SeedToken::Bad;
+    entity = token;
+    return SeedToken::Entity;
   }
-  // Tokens are separated by spaces: text straight after a number ("31.25x", "5,6") is refused
-  // here, at the start of the next token.
-  if (i == 0) return SeedToken::Bad;
-  const char* p = rest.data() + i;
-  const char* end = rest.data() + rest.size();
+  const char* p = token.data();
+  const char* end = token.data() + token.size();
   long long start = 0;
   auto r = std::from_chars(p, end, start);
-  if (r.ec != std::errc() || r.ptr == end || *r.ptr != ':') return SeedToken::Bad;
-  p = r.ptr + 1;
+  if (r.ec != std::errc() || r.ptr != token.data() + colon) return SeedToken::Bad;
   double mean = 0.0;
-  auto v = std::from_chars(p, end, mean);
-  if (v.ec != std::errc() || !std::isfinite(mean)) return SeedToken::Bad;
+  auto v = std::from_chars(r.ptr + 1, end, mean);
+  if (v.ec != std::errc() || v.ptr != end || !std::isfinite(mean)) return SeedToken::Bad;
   row.start = static_cast<hm::Timestamp>(start);
   row.mean = mean;
-  rest.remove_prefix(static_cast<std::size_t>(v.ptr - rest.data()));
   return SeedToken::Row;
 }
 
@@ -109,19 +152,29 @@ HistorySeeder::Step HistorySeeder::step(std::uint32_t now_ms) {
   }
   in_flight_ = true;
   flight_target_ = next_++;
-  flight_id_ = next_id_++;
+  flight_registered_ = !outstanding_.has_value();
+  if (flight_registered_) outstanding_ = next_id_++;
+  flight_id_ = *outstanding_;
   sent_ms_ = now_ms;
   s.kind = Step::Kind::Send;
   s.target = flight_target_;
   s.call_id = flight_id_;
+  s.register_callback = flight_registered_;
   return s;
 }
 
-bool HistorySeeder::on_reply(std::uint32_t call_id, std::uint32_t now_ms) {
-  if (!round_ || !in_flight_ || call_id != flight_id_) return false;
+std::optional<std::size_t> HistorySeeder::on_reply(std::uint32_t call_id, std::uint32_t now_ms) {
+  if (outstanding_ == call_id) outstanding_.reset();  // ESPHome dropped its callback
+  if (!round_ || !in_flight_ || call_id != flight_id_) return std::nullopt;
   in_flight_ = false;
   next_at_ms_ = now_ms + timing_.spacing_ms;
-  return true;
+  return flight_target_;
+}
+
+void HistorySeeder::stop() {
+  if (in_flight_ && flight_registered_) outstanding_.reset();  // it was never registered
+  in_flight_ = false;
+  round_ = false;
 }
 
 }  // namespace esphome::hearthmap_panel
