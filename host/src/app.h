@@ -60,6 +60,7 @@ class App final : public ui::EventSink {
   void set_readings(Readings readings, Timestamp now);
   const UiState& ui_state() const { return state_; }
   const ViewModel& view_model() const { return vm_; }
+  const History& history() const { return history_; }
   const ui::Screen& screen() const { return *screen_; }
   ui::Screen& screen() { return *screen_; }
   std::size_t heat_image_bytes() const { return heat_pixels_.size() * sizeof(Rgb565); }
@@ -86,6 +87,7 @@ class App final : public ui::EventSink {
   // Each plant's moisture history (D-081), its storage through the memory port as on the panel.
   ui::BulkVector<HistoryCode> history_storage_;
   History history_;
+  std::optional<Timestamp> observed_minute_;  ///< the clock minute last observed into history_
   std::optional<Layer> heat_layer_;
   bool heat_baked_ = false;
   std::vector<UiEvent> pending_;

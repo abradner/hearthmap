@@ -79,8 +79,16 @@ void App::render_heat(Layer layer) {
 }
 
 void App::refresh() {
-  // As the device does once a minute: the readings at `now` go into each plant's ring.
-  observe_history(config_, readings_, now_, history_);
+  // As the device does: the readings go into each plant's ring once per minute of the clock.
+  // Other refreshes in the same minute (taps, tab changes) only advance, so a reading is not
+  // weighted again in its bucket's mean.
+  const Timestamp minute = now_ / 60 - (now_ % 60 < 0 ? 1 : 0);
+  if (observed_minute_ != minute) {
+    observe_history(config_, readings_, now_, history_);
+    observed_minute_ = minute;
+  } else {
+    advance_history(history_, now_);
+  }
   build_view_model(config_, readings_, now_, state_, vm_,
                    HistorySource{&history_, ui::Screen::sparkline_columns()});
   if (heat_layer_ != vm_.active_layer) render_heat(vm_.active_layer);
