@@ -262,11 +262,16 @@ class ValidateScript(unittest.TestCase):
         fixture["readings"]["sensor.example_typo"] = next(iter(FIXTURE["readings"].values()))
         self.assertEqual(self.run_on(EXAMPLE, fixture), (2, 1))
 
-    def test_history_must_name_a_moisture_binding(self):
-        ok = copy.deepcopy(FIXTURE)
-        ok["history"] = {"sensor.example_basil_moisture": [30, 31]}
-        self.assertEqual(self.run_on(EXAMPLE, ok), (2, 0))  # positive control
-        for entity in ("sensor.example_typo_moisture", "sensor.example_living_temperature"):
+    def test_history_must_name_a_kept_series(self):
+        # Kept (D-081): plants' moisture, temperature and humidity pins' temperature and humidity.
+        for entity in ("sensor.example_basil_moisture", "sensor.example_living_temperature",
+                       "sensor.example_living_humidity", "sensor.example_bathroom_temperature"):
+            ok = copy.deepcopy(FIXTURE)
+            ok["history"] = {entity: [30, 31]}
+            self.assertEqual(self.run_on(EXAMPLE, ok), (2, 0), entity)  # positive controls
+        # Not kept: a typo, an air-quality role, a plant's display-only temperature.
+        for entity in ("sensor.example_typo_moisture", "sensor.example_living_co2",
+                       "sensor.example_fiddle_temperature"):
             bad = copy.deepcopy(FIXTURE)
             bad["history"] = {entity: [30, 31]}
             self.assertEqual(self.run_on(EXAMPLE, bad), (2, 1), entity)

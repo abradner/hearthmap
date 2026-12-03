@@ -252,8 +252,10 @@ TEST_CASE("readings fixtures: an optional history, one raw value or null per buc
 }
 
 TEST_CASE("every example fixture parses") {
-  for (const char* name : {"all-ok", "thirsty-many", "stale-sensors", "humid-bathroom",
-                           "history-week", "history-gaps", "history-single", "history-watering"}) {
+  for (const char* name :
+       {"all-ok", "thirsty-many", "stale-sensors", "humid-bathroom", "history-week", "history-gaps",
+        "history-single", "history-watering", "history-climate-week", "history-climate-gaps",
+        "history-climate-flat", "history-climate-single"}) {
     const auto r = parse_readings(
         slurp(std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/readings/" + name + ".json"));
     CHECK_MESSAGE(r.fixture.has_value(), name << ": " << r.error);

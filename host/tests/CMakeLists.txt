@@ -75,6 +75,14 @@ set(HEARTHMAP_GOLDEN_CASES
   "history-gaps|history-gaps|--layer soil --tap 580,119"
   "history-single|history-single|--layer soil --tap 580,119"
   "history-watering|history-watering|--layer soil --tap 580,119"
+  # The living room's climate pin (220, 292) with a seeded history: temperature large and
+  # humidity small on the temperature layer, swapped on the humidity layer; gaps; flat lines;
+  # one sample (No history yet in both).
+  "history-climate-week|history-climate-week|--tap 220,292"
+  "history-climate-week-humidity|history-climate-week|--layer humidity --tap 220,292"
+  "history-climate-gaps|history-climate-gaps|--tap 220,292"
+  "history-climate-flat|history-climate-flat|--tap 220,292"
+  "history-climate-single|history-climate-single|--tap 220,292"
 )
 
 set(_update_commands)
