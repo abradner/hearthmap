@@ -235,6 +235,9 @@ class PulseLayer {
     bool dirty = true;    ///< needs a capture and new frames
     bool hidden = false;  ///< step aside until new frames exist
   };
+  /// A pulse reaching a tile, and its table. The table is allocated when the tile's set is
+  /// planned and freed once composing ends (collect_job()); the entry itself stays, naming the
+  /// pulse the playing set was built with (D-071's unchanged()).
   struct RingRef {
     std::size_t ring = 0;
     BulkBuffer<std::uint16_t> distance;
@@ -287,8 +290,9 @@ class PulseLayer {
   /// that and the main loop touches none of it; it reads only sizes, for accounting. Anything
   /// that would have dropped the set being built (a change under the tile, a release, a pause, a
   /// coarser rate) now bumps the tile's `gen` and cancels the lane. When the job is back, its
-  /// captures and lists are swapped back into the tile, and the set is adopted only if it ran to
-  /// the end and the tile's `gen` is still the one it was built for; otherwise it is freed.
+  /// captures and lists are swapped back into the tile, the tables are freed (the lists stay:
+  /// at most one tile holds tables at a time), and the set is adopted only if it ran to the end
+  /// and the tile's `gen` is still the one it was built for; otherwise it is freed.
   /// Nothing the job reads besides is ever written after construction (the ring and keyline
   /// tables, every opacity table, phases, ring centres, room segments).
   struct Job final : WorkJob {
@@ -355,7 +359,8 @@ class PulseLayer {
   void fit_cells_under(const lv_area_t& area);
   /// Admits `room` if everything fits at the coarsest rate with it; otherwise leaves it waiting.
   bool try_admit_room(std::size_t room);
-  /// Peak bytes at rate step `rate3` (kRateLadder3), allocated pulses only.
+  /// Peak bytes at rate step `rate3` (kRateLadder3), allocated pulses only: every tile's
+  /// captures and frames, plus one tile's replacement set and tables (the largest pair).
   std::size_t need_at(std::uint32_t rate3, bool with_rooms) const;
   bool fits_at_coarsest(bool with_rooms) const;
   /// Gives up a room's memory (it stays on, waiting); its cells no other room holds are freed.
@@ -372,6 +377,21 @@ class PulseLayer {
   /// (filled later, by the job). False when the memory port refused a table.
   bool plan_ring(std::size_t i);
   bool plan_cell(const Cell& c);
+  /// Some stroke of `room` (with its keyline) reaches `area`: what plan_ring() / plan_cell() ask
+  /// before giving the room a table.
+  static bool reaches(const Room& room, const lv_area_t& area);
+  /// Fills one table for the tile at (x0, y0) of w x h. Reads only the table and what is fixed at
+  /// construction, so it runs on the worker (Job::step()).
+  void fill_table(RingRef& ref, std::int32_t x0, std::int32_t y0, std::int32_t w,
+                  std::int32_t h) const;
+  void fill_table(RoomRef& ref, std::int32_t x0, std::int32_t y0, std::int32_t w,
+                  std::int32_t h) const;
+  /// Gives back the tile's tables and keeps its lists (unchanged() reads which pulses and colours
+  /// they name). Main loop only, and never while a job holds the lists.
+  void free_tables(Tile& t);
+  /// Allocates and fills the tile's tables again from its lists: verify_shown()'s reference
+  /// frames only. False when the port refused one (the caller frees what was granted).
+  bool refill_tables(Tile& t);
   void reset_job();
   /// Frame k (of `frame_ms` each) of a tile's cycle. Reads only `in` and tables fixed at
   /// construction, so it runs on the worker (D-069).
