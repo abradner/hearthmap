@@ -2659,3 +2659,33 @@ TEST_CASE("weekday letters sit in the middle of the day they name") {
   CHECK(centre >= 148);
   CHECK(centre <= 152);
 }
+
+TEST_CASE("a graph with history, then a pin without: no text of the first is left showing") {
+  // A plant with a week of history, then a climate pin with none (a different layout: the
+  // graphs move). Its range, scale, axis and weekday letters must all go, not keep the plant's.
+  Rig rig;
+  rig.show(plant_overlay_vm(rig.config, true));
+  const auto& w = rig.w();
+  REQUIRE(text(w.overlay_history_range) == "low 40%  high 70%");
+  std::size_t letters = 0;
+  for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
+  REQUIRE(letters > 0);
+  ViewModel none = climate_overlay_vm(rig.config, 6);  // two stat rows: another layout
+  none.overlay_history[0].available = false;
+  none.overlay_history[0].columns.clear();
+  none.overlay_history[1] = HistoryView{};
+  rig.show(none);
+  CHECK(hidden(w.overlay_sparkline));
+  CHECK_FALSE(hidden(w.overlay_history_none));
+  CHECK((hidden(w.overlay_history_range) || text(w.overlay_history_range).empty()));
+  CHECK(hidden(w.overlay_history_scale_hi));
+  CHECK(hidden(w.overlay_history_start));
+  CHECK(hidden(w.overlay_history_now));
+  for (lv_obj_t* d : w.overlay_history_days) CHECK(hidden(d));
+  // And back: the plant's graph and its labels return in full.
+  rig.show(plant_overlay_vm(rig.config, true));
+  CHECK(text(w.overlay_history_range) == "low 40%  high 70%");
+  letters = 0;
+  for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
+  CHECK(letters > 0);
+}

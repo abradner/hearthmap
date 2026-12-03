@@ -332,8 +332,10 @@ struct Screen::Impl {
     lv_obj_t* range = nullptr;
     lv_obj_t* scale_hi = nullptr;
     lv_obj_t* scale_lo = nullptr;
-    std::string scale_hi_text;
-    std::string scale_lo_text;
+    // What each label shows; nullopt: unknown (after a re-placement), so the next write always
+    // lands. An empty string is a real state (a cleared label), never the "unknown" marker.
+    std::optional<std::string> scale_hi_text;
+    std::optional<std::string> scale_lo_text;
     lv_obj_t* image = nullptr;
     lv_obj_t* none = nullptr;
     int max_h = 0;  ///< the buffer's rows
@@ -345,14 +347,17 @@ struct Screen::Impl {
     bool drawn = false;  ///< px shows `shown` at height h
     HistoryView shown;   ///< everything but the columns (those are in `cols`)
     const char* none_text = nullptr;
-    std::string title_text;
-    std::string range_text;
+    std::optional<std::string> title_text;
+    std::optional<std::string> range_text;
     std::optional<bool> visible;  ///< title shown at all
   };
   Graph graph_a;
   Graph graph_b;
-  std::string now_text;
-  std::array<std::int16_t, kHistoryMaxDayTicks> day_x{};  ///< shown letters' columns, -1: none
+  std::optional<std::string> now_text;
+  /// Shown letters' x; -1: hidden; kDayUnknown: not known (after a re-placement), so the next
+  /// update writes it whichever it is.
+  static constexpr std::int16_t kDayUnknown = -2;
+  std::array<std::int16_t, kHistoryMaxDayTicks> day_x{};
   std::array<std::uint8_t, kHistoryMaxDayTicks> day_wd{};
   std::optional<bool> axis_shown;
   std::optional<std::tuple<bool, int, bool>> graph_layout;  ///< (pot, stat rows, second shown)
@@ -1124,7 +1129,7 @@ struct Screen::Impl {
       lv_obj_t* d = make_label(card, f.px20, theme::kTextMuted);
       lv_obj_set_hidden(d, true);
       w.overlay_history_days.push_back(d);
-      day_x[k] = -1;
+      day_x[k] = kDayUnknown;
     }
     set_graph_text(graph_a, "No history yet");
     place_graphs(true, 1, false);
@@ -1174,8 +1179,8 @@ struct Screen::Impl {
     const int b_y = align_up(card_y + kGraph2TitleY + kGraphTitleH) - card_y;
     place_graph(graph_b, image_x, kGraph2TitleY, b_y, detail::kGraphSmallHeight);
     // Letters follow the image's x; a re-placement makes them all be rewritten.
-    for (auto& x : day_x) x = -1;
-    now_text.clear();
+    for (auto& x : day_x) x = kDayUnknown;
+    now_text.reset();
   }
 
   void place_graph(Graph& g, int image_x, int title_y, int image_y, int h) {
@@ -1186,8 +1191,8 @@ struct Screen::Impl {
     lv_obj_set_y(
         g.scale_lo,
         image_y + h + 2 - static_cast<std::int32_t>(lv_font_get_line_height(deps.fonts.px20)));
-    g.scale_hi_text.clear();
-    g.scale_lo_text.clear();
+    g.scale_hi_text.reset();
+    g.scale_lo_text.reset();
     lv_obj_set_pos(g.image, image_x, image_y);
     if (h != g.h) {
       g.h = h;
@@ -1198,7 +1203,7 @@ struct Screen::Impl {
     lv_obj_align_to(g.none, g.image, LV_ALIGN_CENTER, 0, 0);
     // The range is right-aligned on the title's line (set_range_text moves it by its width).
     lv_obj_set_y(g.range, title_y);
-    g.range_text.clear();
+    g.range_text.reset();
   }
 
   void set_graph_text(Graph& g, const char* t) {
@@ -1209,7 +1214,7 @@ struct Screen::Impl {
     count();
   }
 
-  void set_label(lv_obj_t* label, std::string& shown, const std::string& text) {
+  void set_label(lv_obj_t* label, std::optional<std::string>& shown, const std::string& text) {
     if (shown == text) return;
     shown = text;
     lv_label_set_text(label, text.c_str());
