@@ -198,6 +198,22 @@ void HearthmapComponent::setup() {
       }
     }
   }
+  // The present path (D-082): pieces are admitted to a table once checked, and a player pushes
+  // their frames by the clock, on a task on the other core when there is one (presenter_task.h).
+  // Only the lock and the table now: the player needs the Screen's sizes, and the task the
+  // player.
+  if (this->presenting_) {
+    const bool threaded = this->presenter_task_enabled_ && portNUM_PROCESSORS > 1;
+    if (threaded) {
+      auto mutex = std::make_unique<BusMutex>();
+      if (mutex->ok()) {
+        this->bus_mutex_ = mutex.get();
+        this->bus_lock_ = std::move(mutex);
+      }
+    }
+    if (!this->bus_lock_) this->bus_lock_ = std::make_unique<hm::ui::NoBusLock>();
+    this->present_table_ = std::make_unique<hm::ui::PresentTable>(*this->bus_lock_);
+  }
   hearthmap_device::PanelPipeline::Builder builder;
   builder.steps = this->source_.build_steps();
   builder.step = [this](hm::Config& c, std::size_t k) { this->source_.build_step(c, k); };
@@ -410,8 +426,10 @@ bool HearthmapComponent::start_screen_() {
   deps.pulse_memory_bytes = std::max<std::size_t>(256U * 1024U, spare / 4U * 3U);
   ESP_LOGI(TAG, "boot: %u KiB for pulse sprites",
            static_cast<unsigned>(deps.pulse_memory_bytes / 1024U));
+  deps.present_table = this->present_table_.get();
   this->screen_ = std::make_unique<hm::ui::Screen>(
       this->lvgl_->get_screen_active(), this->pipeline_->config(), &this->heat_dsc_, deps);
+  this->start_player_();
   // With a presenter, pulse frames are shown from loop(), straight to the panel where they can be
   // (D-058); otherwise LVGL's timer invalidates them as before.
   this->screen_->set_frames_deferred(this->presenting_);
@@ -430,6 +448,40 @@ bool HearthmapComponent::start_screen_() {
            static_cast<int>(raster.height()), static_cast<unsigned>(raster.pixel_count() * 2U),
            static_cast<unsigned>(raster.working_bytes()));
   return true;
+}
+
+void HearthmapComponent::start_player_() {
+  if (!this->present_table_) return;
+  // The Screen sized the table; the player copies it (both from the memory port).
+  this->player_ = std::make_unique<hm::ui::FramePlayer>(*this->present_table_, *this->presenter_);
+  if (!this->player_->ok() || this->present_table_->slots() == 0) {
+    ESP_LOGW(TAG, "present: no memory for the frame player; frames are invalidated (D-082)");
+    this->player_.reset();
+    this->presenting_ = false;  // set_frames_deferred(false) below: nothing stays admitted
+    return;
+  }
+  if (this->bus_mutex_ == nullptr) {
+    this->present_by_ = "main";
+    return;
+  }
+  // The task's stack is internal RAM, taken only if the floor plus its margin stays free (a
+  // counter read, D-067), as the worker's is (D-069).
+  const std::size_t internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  auto task = std::make_unique<PresenterTask>(*this->player_);
+  const int other = xPortGetCoreID() == 0 ? 1 : 0;
+  if (this->ram_guard_.affords(internal, PresenterTask::kStackBytes) && task->start(other)) {
+    this->display_presenter_->set_owner_task(task->handle());
+    this->presenter_task_ = std::move(task);
+    this->present_by_ = other == 0 ? "presenter core 0" : "presenter core 1";
+    this->presenter_task_->go();
+  } else {
+    // Inline after all: the player runs from loop(), and LVGL's flushes need no lock.
+    ESP_LOGW(TAG,
+             "present: presenter task not started (internal RAM or FreeRTOS); frames are "
+             "pushed from loop() (D-082)");
+    this->bus_mutex_ = nullptr;
+    this->present_by_ = "main (presenter task not started)";
+  }
 }
 
 void HearthmapComponent::invalidate_band_() {
@@ -483,6 +535,13 @@ void HearthmapComponent::frame_slice_() {
   {
     const CrumbScope crumb(Crumb::HmFrames, millis());
     this->screen_->show_due_frames(*this->presenter_, &this->shown_frames_);
+    if (this->player_ && !this->presenter_task_) {
+      // No presenter task (one core, `presenter_task: false`, or it could not start): the same
+      // player, inline, right after this pass's admissions (D-082). Counted as frames on main.
+      const uint32_t t0 = micros();
+      this->player_->tick(millis());
+      this->shown_frames_.elapsed_us += micros() - t0;
+    }
   }
   const uint32_t view_t0 = micros();
   this->invalidate_band_();
@@ -632,9 +691,12 @@ void HearthmapComponent::on_display_event_(lv_event_t* e) {
       break;
     case LV_EVENT_FLUSH_START:
       mark_crumb(Crumb::LvglFlush, millis());
+      // One writer on the display bus: a presenter push in flight finishes first (D-082).
+      if (self->presenter_task_ && self->bus_mutex_ != nullptr) self->bus_mutex_->lock();
       self->perf_.flush_start(now_us);
       break;
     case LV_EVENT_FLUSH_FINISH: {
+      if (self->presenter_task_ && self->bus_mutex_ != nullptr) self->bus_mutex_->unlock();
       mark_crumb(Crumb::LvglRefresh, millis());
       const auto* area = static_cast<const lv_area_t*>(lv_event_get_param(e));
       self->perf_.flush_finish(now_us, area != nullptr ? lv_area_get_size(area) : 0);
@@ -735,6 +797,8 @@ void HearthmapComponent::log_perf_() {
   pr.checks = this->shown_frames_.checks;
   pr.check_us = this->shown_frames_.check_us;
   pr.frames_us = this->shown_frames_.elapsed_us;
+  const uint32_t admitted = this->shown_frames_.admitted;
+  const uint32_t batches = this->shown_frames_.batches;
   if (this->screen_) {
     const hm::ui::PulseCounters c = this->screen_->pulse_counters();
     w.sprite_frames = c.frames - this->last_sprite_frames_;
@@ -806,15 +870,31 @@ void HearthmapComponent::log_perf_() {
   // Every push timed, and what the main loop did that no line accounts for: a fourth line,
   // since the first is already near the logger's 512 bytes.
   pr.window_ms = w.window_ms;
-  pr.by = "main";
+  pr.by = this->present_by_;
   if (this->display_presenter_ != nullptr) {
+    // Written by the pushing task: read under the bus lock when that is another task.
+    if (this->presenter_task_) this->bus_lock_->lock();
     const DisplayPresenter::PushStats ps = this->display_presenter_->take_stats();
+    if (this->presenter_task_) this->bus_lock_->unlock();
     pr.pushes = ps.pushes;
     pr.px = ps.px;
     pr.rotate_us = ps.rotate_us;
     pr.draw_us = ps.draw_us;
     pr.max_us = ps.max_us;
   }
+  if (this->player_) {
+    const hm::ui::FramePlayer::Stats st = this->player_->stats();
+    pr.player = true;
+    pr.player_ticks = st.ticks - this->last_player_.ticks;
+    pr.player_frames = st.frames - this->last_player_.frames;
+    pr.player_skipped = st.skipped - this->last_player_.skipped;
+    pr.player_refused = st.refused - this->last_player_.refused;
+    pr.player_restarts = st.restarts - this->last_player_.restarts;
+    this->last_player_ = st;
+  }
+  pr.admitted = admitted;
+  pr.batches = batches;
+  pr.task_stack_free = this->presenter_task_ ? this->presenter_task_->stack_free() : 0U;
   pr.unaccounted_us =
       hearthmap_device::PerfStats::unaccounted_us(w, pr.frames_us, this->last_log_us_);
   hearthmap_device::PerfStats::format_present(pr, line, sizeof(line));
@@ -859,6 +939,9 @@ void HearthmapComponent::dump_config() {
                                         : "malloc, as before D-064 (bisecting aid)",
                 static_cast<unsigned>(this->ram_guard_.floor() / 1024U));
   ESP_LOGCONFIG(TAG, "  Worker: %s (heat rebuilds and sprite frames, D-069)", this->worker_name_);
+  if (this->present_table_) {
+    ESP_LOGCONFIG(TAG, "  Present: pushed by %s (frame player, D-082)", this->present_by_);
+  }
   ESP_LOGCONFIG(TAG, "  Heap probe: %s (D-067)",
                 this->heap_probe_ == HeapProbe::Counters ? "counters"
                 : this->heap_probe_ == HeapProbe::Walk   ? "walk, once a second (bisecting aid)"

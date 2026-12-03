@@ -45,6 +45,16 @@ struct PerfPresent {
   std::uint64_t check_us = 0;        ///< in present_check()
   std::uint64_t frames_us = 0;       ///< in Screen::show_due_frames() on the main loop, all of it
   std::uint32_t unaccounted_us = 0;  ///< see PerfStats::unaccounted_us()
+  // The frame player (D-082), when present is on: appended after `unaccounted`.
+  bool player = false;
+  std::uint32_t player_ticks = 0;
+  std::uint32_t player_frames = 0;   ///< piece frames pushed
+  std::uint32_t player_skipped = 0;  ///< frames the clock passed between two pushes of a piece
+  std::uint32_t player_refused = 0;  ///< pushes the presenter refused (0 unless something is wrong)
+  std::uint32_t player_restarts = 0;  ///< pushes abandoned for a table change mid-tick
+  std::uint32_t admitted = 0;         ///< pieces checked and admitted to the table
+  std::uint32_t batches = 0;          ///< batches planned, at the window's end
+  std::uint32_t task_stack_free = 0;  ///< the presenter task's stack never used (0: no task)
 };
 
 /// One window's totals. Times in microseconds unless the name says ms.
@@ -158,7 +168,8 @@ class PerfStats {
   static std::size_t format_work(const PerfWork& w, char* out, std::size_t size);
   /// The present line: `perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us,
   /// 11204 kpx, rotate 257 ms, draw 208 ms | checks 2736, 3900 ms | frames on main 4400 ms |
-  /// unaccounted 120 ms`.
+  /// unaccounted 120 ms`, then with the player: `| player 625 ticks, 2900 frames, 12 skipped,
+  /// 0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B`.
   static std::size_t format_present(const PerfPresent& p, char* out, std::size_t size);
   /// The main loop's time in the window that none of the lines accounts for: the window less
   /// the component's own work (view, heat), LVGL's refreshes, choosing sprite frames, showing

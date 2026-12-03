@@ -28,6 +28,7 @@ hearthmap:
   # blitter: software       or ppa: large fills, blends and copies on the ESP32-P4's PPA (D-057)
   # present: false          true (with display_id): animated tiles skip LVGL's refresh (D-058)
   # display_id: ...         the display LVGL draws to (needed by present)
+  # presenter_task: true    with present: frames pushed by a task on the other core (D-082)
   # internal_ram_floor: 64kB  below it: a warning, and pulse sprite builds pause (0: off, D-064)
   # diagnostics: false      true: a 10 s hosted Wi-Fi link report on the UART (D-063)
   # pulse_sprites: animated still or off: bisecting aids for the Wi-Fi link fault (D-063)
@@ -190,6 +191,8 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 | Pulse sprites (D-053): every frame, capture and table of every pulse, within three quarters of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
+| Presenter task stack (`present: true` on two cores, D-082) | 8,192 B | internal, taken only above the RAM floor plus margin |
+| Present table and the player's copy of it (`present: true`, D-082): a few dozen bytes per tile piece | about 20 KiB at 30 pulsing pins | PSRAM (memory port) |
 | esp-hosted SDIO packet pool, with `esp32_hosted` over SDIO (D-065) | 47,616 B | internal, DMA-capable, reserved when the link starts |
 | Photos: 5 photos x (128, 52, 44 px) RGB565 | 210,240 B | flash (rodata) |
 | `HeatField` x 2 (48 x 40 x 8 B), `RoomMask`, 4 colour tables (core's own vectors) | about 37,000 B | heap (PSRAM above 16 KiB per block, D-037) |
@@ -254,6 +257,11 @@ Measured on the panel with `tools/bench` (its README has every number):
   the CPU and handed to the display, 0.17 ms for 64 x 64 against about 1 ms for an LVGL refresh,
   whenever `present_check()` allows; otherwise the tile is invalidated as before (D-058). Every
   pulse frame goes this way when it is on: ring tiles and the outline grid's cells (D-053).
+  Since D-082 a tile piece is checked once and admitted to a present table; a frame player then
+  pushes each admitted piece's frame chosen from the clock (neighbours that change together in
+  one push of up to 128 x 128), from a task on the other core (`presenter_task: true`, the
+  default) or from `loop()` (`false`, or a single-core chip). Any LVGL invalidation touching a
+  piece revokes it, and LVGL's flushes and the player share one lock on the display bus.
 - Not used, with reasons: LVGL's own PPA draw unit and ESP-IDF 6 (D-060), PIE SIMD (D-057).
 
 `dump_config` logs `hearthmap blitter: <kind>, present: <state>, stall monitor: <state>`.
@@ -424,6 +432,12 @@ perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, 11204 kpx, 
 - `unaccounted`: the window less what the lines account for on the main loop (`hm view`, `hm
   heat`, LVGL's refreshes, `frames`, `frames on main` and the previous window's logging): other
   components, ESPHome's own loop and its idle wait.
+- With the frame player (D-082), appended: `player N ticks, F frames, S skipped, R refused, X
+  restarts` (piece frames pushed, frames the clock passed between two pushes of a piece, pushes
+  the presenter refused, pushes abandoned because the table changed mid-tick), then `admitted A,
+  batches B, stack free N B` (pieces checked and admitted in the window, batches planned, and
+  the presenter task's stack never touched; 0 without the task). `checks` then counts admissions
+  and refusals, not frames.
 
 First reading (c182d6b, real config of the panel-sized shape, temperature layer, nobody
 touching): `loop 13/s, gap max 86 ms | lvgl 64 refr, 3902 ms (76%), max 67 ms, flush 989 ms in

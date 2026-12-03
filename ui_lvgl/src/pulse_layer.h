@@ -177,8 +177,9 @@ class PulseLayer {
     /// a piece on the bottom row of the last frame runs up to its x offset (< w) past the frames.
     BulkBuffer<std::uint16_t> px;
     std::size_t pad = 0;
-    std::uint16_t* frames() { return px.data() + kGuardWords; }
-    const std::uint16_t* frames() const { return px.data() + kGuardWords; }
+    // nullptr for a set holding nothing (an offset applied to a null pointer is undefined).
+    std::uint16_t* frames() { return px.empty() ? nullptr : px.data() + kGuardWords; }
+    const std::uint16_t* frames() const { return px.empty() ? nullptr : px.data() + kGuardWords; }
     std::size_t frame_words() const {
       return px.size() < 2 * kGuardWords + pad ? 0 : px.size() - 2 * kGuardWords - pad;
     }

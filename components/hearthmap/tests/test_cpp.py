@@ -307,6 +307,29 @@ int main() {
                             "11204 kpx, rotate 257 ms, draw 208 ms | checks 2740, 3900 ms "
                             "| frames on main 4400 ms | unaccounted 120 ms") != nullptr);
     CHECK(q < 400);
+    CHECK(std::strstr(line, "player") == nullptr);  // no player: nothing appended
+    // With the frame player (D-082): its counters appended, the line still inside the logger.
+    pr.player = true;
+    pr.player_ticks = 625;
+    pr.player_frames = 2900;
+    pr.player_skipped = 12;
+    pr.player_refused = 0;
+    pr.player_restarts = 1;
+    pr.admitted = 40;
+    pr.batches = 9;
+    pr.task_stack_free = 5120;
+    pr.by = "presenter core 1";
+    const std::size_t q2 = PerfStats::format_present(pr, line, sizeof(line));
+    std::printf("%s\n", line);
+    CHECK(q2 == std::strlen(line));
+    CHECK(std::strstr(line, "perf present: by presenter core 1, 2736 pushes") != nullptr);
+    CHECK(std::strstr(line, "| unaccounted 120 ms | player 625 ticks, 2900 frames, 12 skipped, "
+                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B") != nullptr);
+    CHECK(q2 < 470);
+    char mid[200];
+    CHECK(PerfStats::format_present(pr, mid, sizeof(mid)) == sizeof(mid) - 1);  // truncated, terminated
+    pr.player = false;
+    pr.by = "main";
     pr.pushes = 0;  // no division by zero
     PerfStats::format_present(pr, line, sizeof(line));
     CHECK(std::strstr(line, "0 pushes, 465 ms, mean 0 us") != nullptr);
@@ -1523,6 +1546,30 @@ int main() {
   to_native(ref.data(), src.data(), w, x, y, w, h, 1, nw, nh);
   if (out != ref) { std::printf("FAIL stride\n"); ++failures; }
   if (to_native(out.data(), src.data(), w, x, y, w, h, 2, nw, nh).w != 0) { std::printf("FAIL 180\n"); ++failures; }
+  // A batch (D-082): three parts that tile the block, each from its own buffer at its own
+  // stride, rotate to exactly the block rotated whole, at every handled rotation.
+  for (int turns : {0, 1, 3}) {
+    std::vector<uint16_t> whole(w * h), parts(w * h, 0);
+    NativeBlock wb = to_native(whole.data(), src.data(), w, x, y, w, h, turns, nw, nh);
+    NativeBlock pb = native_block(x, y, w, h, turns, nw, nh);
+    if (wb.x != pb.x || wb.y != pb.y || wb.w != pb.w || wb.h != pb.h) { std::printf("FAIL block %d\n", turns); ++failures; }
+    // Left 5 columns; the right 8 columns split at row 3; each copied out with its own stride.
+    struct P { int ox, oy, pw, ph; } ps[] = {{0, 0, 5, h}, {5, 0, 8, 3}, {5, 3, 8, h - 3}};
+    for (const P& p : ps) {
+      std::vector<uint16_t> own((p.pw + 2) * p.ph, 0xEEEE);
+      for (int r = 0; r < p.ph; ++r)
+        for (int c = 0; c < p.pw; ++c) own[r * (p.pw + 2) + c] = src[(p.oy + r) * w + p.ox + c];
+      if (!to_native_part(parts.data(), w, h, own.data(), p.pw + 2, p.ox, p.oy, p.pw, p.ph, turns)) {
+        std::printf("FAIL part refused %d\n", turns); ++failures;
+      }
+    }
+    if (parts != whole) { std::printf("FAIL parts differ from whole at %d turns\n", turns); ++failures; }
+  }
+  {
+    std::vector<uint16_t> buf(w * h);
+    if (to_native_part(buf.data(), w, h, src.data(), w, 9, 0, 5, h, 1)) { std::printf("FAIL outside\n"); ++failures; }
+    if (to_native_part(buf.data(), w, h, src.data(), w, 0, 0, w, h, 2)) { std::printf("FAIL part 180\n"); ++failures; }
+  }
   std::printf("%d failures\n", failures);
   return failures;
 }

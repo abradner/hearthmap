@@ -26,6 +26,7 @@
 #include "loop_breadcrumb.h"
 #include "panel_pipeline.h"
 #include "perf_stats.h"
+#include "presenter_task.h"
 #include "task_worker.h"
 #ifdef USE_TOUCHSCREEN
 #include "esphome/components/touchscreen/touchscreen.h"
@@ -79,6 +80,10 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// `worker: false`: heat rebuilds and sprite frames run inline in loop() slices, as before
   /// D-069 (a bisecting aid). With it (the default) they run on a task on the other core.
   void set_worker_enabled(bool enabled) { worker_enabled_ = enabled; }
+  /// `presenter_task: false`: with `present: true`, pulse frames are pushed from loop() by the
+  /// same player, as on a single-core chip (a bisecting aid, D-082). With it (the default) they
+  /// are pushed from a task on the other core.
+  void set_presenter_task_enabled(bool enabled) { presenter_task_enabled_ = enabled; }
 
   /// Every large pixel move goes through this (docs/decisions.md D-054, D-057). Valid after
   /// setup().
@@ -100,6 +105,8 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 
   void boot_slice_();
   bool start_screen_();
+  /// The frame player over the Screen's present table, on its task when it can run (D-082).
+  void start_player_();
   void subscribe_();
   void frame_slice_();
   void refresh_view_(uint32_t start_ms, bool connected);
@@ -127,6 +134,17 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   std::unique_ptr<hm::ui::Presenter> presenter_;
   const char* presenter_name_ = "off";
   DisplayPresenter* display_presenter_ = nullptr;  ///< presenter_ when it is one: its push times
+  // The present path (D-082). Declared before screen_, so destroyed after it (the Screen revokes
+  // every piece before freeing a set); the task last of them, so it stops before the player and
+  // table it uses go. The lock first: everything else takes it.
+  std::unique_ptr<hm::ui::BusLock> bus_lock_;
+  BusMutex* bus_mutex_ = nullptr;  ///< bus_lock_ when threaded: LVGL's flushes take it too
+  std::unique_ptr<hm::ui::PresentTable> present_table_;
+  std::unique_ptr<hm::ui::FramePlayer> player_;
+  std::unique_ptr<PresenterTask> presenter_task_;
+  bool presenter_task_enabled_ = true;
+  const char* present_by_ = "main";
+  hm::ui::FramePlayer::Stats last_player_{};
   uint32_t watchdog_ms_ = 5000;
   bool stall_monitor_ = false;
   Crumb crumb_before_refresh_ = Crumb::Elsewhere;

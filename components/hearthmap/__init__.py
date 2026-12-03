@@ -19,6 +19,9 @@ YAML:
       # same jobs inline in loop() slices, a bisecting aid for the threading only (the jobs
       # themselves, kept sets, tile pieces and the step structure are the same either way):
       #           worker (true)
+      # with present: true, pulse frames pushed by a task on the other core (D-082), default
+      # true; false pushes them from loop() by the same player, as a single-core chip does:
+      #           presenter_task (true)
 
 Build-time work lives in hearthmap_codegen.py (pure Python, unit-tested); this file is only the
 ESPHome surface. See README.md for how core and ui_lvgl reach the build.
@@ -65,6 +68,7 @@ CONF_HEAP_PROBE = "heap_probe"
 CONF_HOSTED_PACKET_POOL = "hosted_packet_pool"
 CONF_UI_STORAGE = "ui_storage"
 CONF_WORKER = "worker"
+CONF_PRESENTER_TASK = "presenter_task"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -187,6 +191,10 @@ CONFIG_SCHEMA = cv.All(
             # the same jobs inline in loop() slices. It bisects the threading only: what the
             # jobs do (kept sets D-071, tile pieces D-070, their steps) is the same either way.
             cv.Optional(CONF_WORKER, default=True): cv.boolean,
+            # With `present: true`: pulse frames pushed by a task on the other core, which the
+            # main loop never waits on (D-082); `false` pushes them from loop() by the same
+            # frame player, as a single-core chip does (a bisecting aid).
+            cv.Optional(CONF_PRESENTER_TASK, default=True): cv.boolean,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
@@ -319,6 +327,8 @@ async def to_code(config: dict) -> None:
         cg.add(var.set_ui_storage_psram(False))
     if not config[CONF_WORKER]:
         cg.add(var.set_worker_enabled(False))
+    if not config[CONF_PRESENTER_TASK]:
+        cg.add(var.set_presenter_task_enabled(False))
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")
         if CORE.using_toolchain_esp_idf:

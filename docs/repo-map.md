@@ -74,6 +74,18 @@ private configuration repository, never from this one (`AGENTS.md` §7).
    need to know. The embedder's `SourceStatus` (offline, re-stamped, heat image behind) is
    plumbing state, not UI state, and core never sees it (D-046).
 
+4. **Pulse frame to the panel (D-058, D-082).** Worker task: composes a tile's frame set ->
+   main loop: adopts it (`PulseLayer::finish_job()`), LVGL's pulse timer lists the tile's pieces
+   due -> `Screen::show_due_frames()`: a piece not yet admitted is checked once
+   (`present_check()`) and admitted to the `PresentTable` -> presenter task: `FramePlayer::tick()`
+   picks each admitted piece's frame from the clock and pushes it (`DisplayPresenter`,
+   `draw_pixels_at`). Three tasks share one display bus and the table. Invariants: one writer
+   on the bus at a time (the `BusLock`: every table write, every push, and LVGL's flush between
+   `FLUSH_START` and `FLUSH_FINISH`); a piece is revoked before anything about it moves or its
+   frames are freed, and by any LVGL invalidation touching it; the player re-checks the table's
+   generation under the lock before each push. Anything new that draws to the display outside
+   LVGL's flush (a second presenter, a display lambda) must take the same lock (R-005).
+
 ## Risk register
 
 | ID | Risk | Where it lives | Mitigation / status |
@@ -82,3 +94,4 @@ private configuration repository, never from this one (`AGENTS.md` §7).
 | R-002 | The editor persists or leaks an HA token | `editor/` (PR 6) | Token never enters the store, autosave, config or messages (`editor/src/lib/haClient.ts`). Enforced by `editor/test/haClient.test.ts` (a planted token is absent from errors, console, localStorage and the export) and the e2e smoke test (absent from localStorage, the status line and the browser console after a failed fetch) |
 | R-003 | A photo id or other config string reaches a file path or generated code unescaped | `components/hearthmap` | Schema restricts photo ids to `^[a-z0-9][a-z0-9_-]{0,47}$` and ids to `^[a-z][a-z0-9_]{0,47}$`, and the build-time checker enforces the same patterns. Codegen escapes every config string it writes into C++ (`hearthmap_codegen.py`); enforced by `components/hearthmap/tests/test_codegen.py` (string escapes, a lone surrogate in a name refused, the config file name never reaching a comment, escaped member paths) and `test_cpp.py` (names with an embedded NUL survive generation and compile) |
 | R-004 | Stale or missing data shown as current | `core` severity and view model; the device's re-stamping | Freshness is assessed before severity, and stale never feeds the heat field or HUD (D-005, D-009, D-012), enforced by `core/tests/severity_test.cpp` and `core/tests/view_model_test.cpp` (stale bindings have no pin value, never pulse a room, never enter the HUD or the heat samples). **Gap on the device (D-046):** values are re-stamped while Home Assistant is connected, so `stale_after_s` applies only while disconnected, and a probe that stops reporting without Home Assistant marking it `unavailable` looks fresh (issue 11). What the screen claims is kept honest instead: no "seen" time is shown for re-stamped values, and "Offline" is shown while disconnected (`ui_lvgl/tests/screen_test.cpp`) |
+| R-005 | Two writers on the display bus at once, or a push from a frame set already freed: torn or wrong pixels, or a read of freed memory, on the panel only | `components/hearthmap/presenter_task.*`, `ui_lvgl` `frame_player.*`, `PulseLayer::unpublish()` (D-082) | One `BusLock` around every table write, push and LVGL flush; revocation before every move or free; the player's generation re-check before each push. Enforced on the host by `ui_lvgl/tests/frame_player_test.cpp` (a real second thread, poisoned old sets, ThreadSanitizer in CI) and `host/tests/present_table_test.cpp` (the panel equals LVGL's render, through a tap's overlay). Not enforced: anything outside hearthmap that draws to the display (a YAML display lambda, `update_interval` on the display) bypasses the lock; the example draws only through LVGL. The device code has not run on hardware yet |

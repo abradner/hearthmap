@@ -851,6 +851,11 @@ admission and the rate divisor now use one estimate of the peak (captures, a tab
 reaching each tile, every set, and room for one replacement set), and when memory forces a
 coarser rate the old, larger sets are given up first (the tiles step aside until recomposed). A
 screen test recomposes at four budgets and checks the bytes held never pass the budget.
+**Amended by D-082:** with a presenter in use, `show_due_frames()` admits a tile piece to a
+present table once checked, and a frame player pushes its frames by the clock from then on
+(from a presenter task on two cores); later frames only move the descriptor until the piece is
+revoked. The pulse layer revokes a tile's pieces before it moves, re-cuts, hides, re-points or
+frees them.
 
 ### D-054 The renderer is built to port: one pixel interface, budgets from memory, regions from one table (provisional)
 
@@ -984,6 +989,12 @@ same pixels, so a stale frame never returns. The component's `DisplayPresenter` 
 frame buffer, scanned continuously: a 64-px tile write overlaps the scan on about 6 % of updates,
 showing one half-old half-new frame for one refresh; LVGL's own flushes carry the same risk.
 **Not checked:** an ancestor's post-draw parts (scrollbars, outlines drawn after children).
+**Amended by D-082:** `present_check()` walks the whole object tree, and running it before every
+push was most of each present's cost on the panel. With a present table a piece is checked once
+and admitted; a frame player pushes it by the clock (on a presenter task on two cores) until an
+LVGL invalidation or the pulse layer revokes it. The presenter's own-task check now names its
+owner task (the presenter task when there is one), and "a stale frame never returns" holds to
+within one frame for one frame time (D-082, Trades).
 **Rejected:** rotating straight into the DSI frame buffer (measured slower, 0.83 ms at 64 px,
 because of per-row cache maintenance, and it needs the panel's private handle); one flush per
 refresh for many areas (needs LVGL's direct mode and a different ESPHome flush). **Would change
@@ -1401,6 +1412,8 @@ the loop rate rising towards its idle 62/s; `stack free` well above 0. What woul
 loop rate unchanged (the cost was elsewhere), `cancelled` close to `jobs` (work thrown away
 faster than it lands), or blue flashes or Wi-Fi drops appearing with `worker: true` and not
 with `false` (PSRAM bandwidth taken by the second core).
+**Since D-082** the worker's core also runs the presenter task (priority 2, above the worker),
+which pushes pulse frames; the worker's own rule is unchanged.
 
 ### D-070 A pulse tile overlapped by a later one shows through pieces of itself (provisional)
 
@@ -1540,3 +1553,91 @@ otherwise), so a pin or vertex exactly on an edge can land a rounding error to i
 and the half-open edge rule assigns left/top and right/bottom edges differently once turned;
 validate()'s plan-frame verdict is the one that counts. **Would change if:** the panel gains
 free rotation or zoom/pan (then a view transform replaces the map area, D-001).
+
+### D-082 Pulse frames are checked once, pushed by the clock from a presenter task, under one bus lock (provisional)
+
+(Numbered past D-081, which the plant-history work uses.)
+**What happened:** with 30 plant pins on the panel, 12-18 of them pulsing, the main loop turned
+18-20 times a second (31-33 with fewer pulses) while the perf line accounted for under 100 ms
+of work per 5 s window, and `present` ran at 547-728 pushes a second. The loop period divided
+by the pushes per loop came to about 1.3-1.8 ms a push, against the 0.17 ms the bench measured
+for rotating and drawing a 64 px tile (tools/bench/README.md, "Tiles"). Read from the code:
+before every push, `present_check()` (D-058) walked every LVGL object on the screen (765 in the
+host's panel-like scene, more on the panel; the objects live in PSRAM there) to find anything
+drawn after the tile; 14 us a push even on the host. And none of `show_due_frames()` was timed.
+Stage A of this work (the `perf present:` line, components/hearthmap/README.md) times every
+push in its parts, every check, and the main loop's unaccounted time, so this reading can be
+checked on the panel. **Default:** three roles. (1) The worker (D-069) computes heat images and
+sprite frame sets, as before. (2) A **frame player** (`ui_lvgl/include/hearthmap/ui/frame_player.h`,
+portable) pushes animation frames: each admitted tile piece's frame is chosen from the clock
+(the pulse layer's own formula), so a late tick skips frames and never slows the animation. On
+the panel it runs on a FreeRTOS task (`components/hearthmap/presenter_task.h`, `presenter_task:
+true`, the default with `present: true`): pinned to the core the main loop does not use,
+priority 2 (above the worker's 1, so a heat job delays a frame by at most a scheduler tick;
+below the Wi-Fi co-processor's tasks), ticking every 8 ms, sleeping between ticks so that core's
+idle task runs, with an 8 KiB internal-RAM stack taken only above the RAM floor plus margin
+(`stack free` on the perf line is its measurement; 8 KiB is read from the call chain, not
+measured). (3) The main loop keeps ESPHome, the Home Assistant API, touch and LVGL; it never
+waits on a push. **Checked once:** a piece's first deferred frame runs `present_check()` and
+the presenter's `accepts()`; if both pass the piece is admitted to a `PresentTable` and its later
+frames only move LVGL's descriptor. It stays admitted until something could change what the
+check saw: any LVGL invalidation touching it (a display event callback, registered after the
+embedder's rounder), or the pulse layer moving, re-cutting, hiding, re-pointing or freeing it
+(`PulseLayer::unpublish()`, called before each of those). A revoked piece is checked again at
+its next frame. **The bus lock:** exactly one writer on the display bus. Every table write and
+every push take one `BusLock` (a FreeRTOS mutex on the panel); the component takes it in LVGL's
+`FLUSH_START` display event and gives it back in `FLUSH_FINISH` (LVGL 9.6 sends both around each
+synchronous `flush_cb`). The player holds it for one push (one piece or one batch, at most a
+128 x 128 block: about 0.5 ms on the panel), never for a tick, so a tap's redraw waits at most
+one push. **Hand-over:** the player copies the table under the lock at a tick's start and checks
+under the lock, before each push, that the table's generation is unchanged; so once a write
+returns nothing it replaced is read again, and the writer may free it (a frame set is revoked,
+then freed). A tick that finds the table changed copies it again (at most three times; then the
+next tick). **Batches (stage B):** pieces that change frame together (same frame time), whose
+union is exactly their bounding box, go out as one push (`plan_batches()`, `present_parts()`;
+the panel's presenter rotates each part into its place in one buffer and draws once), within
+the presenter's block (128 x 128) and at most `kMaxBatchWasteNum` (2) times their own pixels;
+a row of same-height neighbours (ring pieces cut against each other, D-070; outline cells along
+a wall) is the case. **Single core:** the same player runs from `loop()` right after each pass's
+admissions, with a lock that does nothing (`presenter_task: false`, a single-core chip, or a task
+that could not start); the host tests drive both. **Trades:** a repaint LVGL does for reasons of
+its own (an area it joined past what was invalidated) draws the frame the pulse clock chose at
+its last tick, at most one frame from the player's, until the player's next push (D-058 said a
+stale frame never returns; now: at most one frame, for at most one frame time); pieces covered
+by an open overlay are checked every frame while it stays open, as before (they are refused, so
+never admitted); the first frame of a newly admitted piece reaches the panel at the player's next
+tick (within 8 ms) rather than in the same pass. **Rejected:** LVGL off the main loop (ESPHome
+runs LVGL there and LVGL is not thread-safe: every widget update would need the lock);
+pushing from the worker (frames would wait behind heat jobs, and the worker's hand-off rule
+gives it nothing the main loop changes meanwhile, which the table is); batches with holes filled
+from what lies between the pieces (the only correct source is an LVGL render of the gap, which
+can hold pins and labels: a software render on the main loop at every re-admission, to save one
+call on the other core: the opposite of the aim; `plan_batches()` can plan them, and the Screen
+keeps none); a larger push buffer for longer batches (the buffer is internal RAM, the Wi-Fi
+link's, D-064; a PSRAM buffer was estimated slower than separate pushes at 50k px, from the
+bench's rotate and draw rates). **Guard:** `ui_lvgl/tests/frame_player_test.cpp` (the clock's
+choice, skipped frames, revocation, batches as one push, a table change between copy and push
+stopping that push: removing the generation re-check fails it; on a real second thread with a
+mutex, every push reads a live whole frame while the main loop republishes and poisons old
+sets, under ThreadSanitizer in CI as a `worker:*` case: clean); `host/tests/present_table_test.cpp`
+on `plant_rows()` (30 plants, 18 pulsing, two rows of 8): 90 checks for 1188 piece frames in
+6 s; 54 pushes per tick alone, 24.5 batched; the panel (the display's framebuffer, written by
+LVGL's refreshes and the presenters in order) equals LVGL's own full render at the end, alone,
+batched, and with a tap's overlay opened over the top row (without the invalidation revoke:
+141,846 px of ring frames on the overlay; with the frame clock one frame off: 68,004 px);
+`ui_lvgl/tests/screen_test.cpp`: "an admitted piece's frames are never freed while it is
+admitted" (a memory port that checks every free against the table, through rebuilt sets, toggled
+pulses and memory pressure: without the revoke before a set swap, 38 violations; without the
+revoke before a release and the invalidation hook together, 546; either alone is covered by the
+other) and "worker: pulse frames pushed from a presenter thread while sets are built and freed"
+(three threads: worker, main loop, player; ThreadSanitizer and AddressSanitizer clean);
+`test_cpp.py` (batch rotation equals the block rotated whole at 0, 90 and 270; the perf line).
+**Not verified on the panel:** all of it; the device code (presenter task, bus mutex, flush
+hooks, batch push) has not run on hardware. What would show it working: `perf present: by
+presenter core 1`, `checks` in the tens per window rather than per frame, `frames on main` and
+the loop rate back near idle (60/s), `refused 0`, `stack free` well above 0. What would refute
+it: `checks` still near `pushes` (pieces revoked every frame: then name the invalidation), the
+loop rate unchanged with `frames on main` small (the cost was elsewhere: read `unaccounted`), or
+tearing or stripes appearing with `presenter_task: true` and not with `false`. **Would change
+if:** LVGL becomes thread-safe in ESPHome (then LVGL itself could flush from the task), or the
+panel shows the lock held long (then smaller batches).

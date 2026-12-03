@@ -1,16 +1,20 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fixtures.h"
 #include "headless.h"
 #include "hearthmap/ui/fonts.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/heat_image.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/screen.h"
@@ -88,11 +92,17 @@ struct Rig {
   std::uint32_t pulse_min_divisor = 1;
   Worker* worker = nullptr;
   std::uint32_t (*micros)() = nullptr;
+  PresentTable* table = nullptr;
 
   Rig() { init(); }
   explicit Rig(Config c) : config(std::move(c)) { init(); }
-  Rig(Config c, std::size_t memory, std::uint32_t min_divisor, Worker* w = nullptr)
-      : config(std::move(c)), pulse_memory(memory), pulse_min_divisor(min_divisor), worker(w) {
+  Rig(Config c, std::size_t memory, std::uint32_t min_divisor, Worker* w = nullptr,
+      PresentTable* t = nullptr)
+      : config(std::move(c)),
+        pulse_memory(memory),
+        pulse_min_divisor(min_divisor),
+        worker(w),
+        table(t) {
     init();
   }
   void init() {
@@ -111,6 +121,7 @@ struct Rig {
     deps.pulse_min_divisor = pulse_min_divisor;
     deps.worker = worker;
     deps.micros = micros;
+    deps.present_table = table;
     screen = std::make_unique<Screen>(display.screen(), config, &heat_dsc, deps);
   }
   const ScreenWidgets& w() const { return screen->widgets(); }
@@ -1623,6 +1634,88 @@ TEST_CASE("worker: every shown pulse frame is whole when sets are built on a sec
 
 namespace {
 
+struct MutexBusLock final : BusLock {
+  std::mutex m;
+  void lock() override { m.lock(); }
+  void unlock() override { m.unlock(); }
+};
+
+/// Reads every pixel of every push (from the presenter thread) and counts frames never composed.
+struct ThreadReadingPresenter final : Presenter {
+  std::atomic<std::uint64_t> calls{0}, uncomposed{0};
+  bool present(int, int, const View565& tile) override {
+    std::uint64_t bad = 0;
+    for (int y = 0; y < tile.h; ++y) {
+      for (int x = 0; x < tile.w; ++x) {
+        bad += tile.px[static_cast<std::size_t>(y * tile.stride + x)] == 0xF81FU ? 1U : 0U;
+      }
+    }
+    uncomposed.store(uncomposed.load() + bad);
+    calls.store(calls.load() + 1);
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("worker: pulse frames pushed from a presenter thread while sets are built and freed") {
+  // D-082's three roles on the host: sets composed on a worker thread, the main loop changing
+  // the scene and admitting pieces, and a frame player pushing from a third thread under a real
+  // mutex. Every push must read a whole composed frame of a live set; ThreadSanitizer runs it.
+  MutexBusLock lock;
+  PresentTable table(lock);
+  ThreadWorker worker;
+  Rig rig(test::small_config(), 64U * 1024U * 1024U, 1, &worker, &table);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  vm.rooms[0].pulse = Severity::Danger;
+  vm.rooms[1].pulse = Severity::Danger;
+  vm.rooms[2].pulse = Severity::Warn;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  ThreadReadingPresenter presenter;
+  FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint32_t> clock{0};
+  std::thread presenter_task([&] {
+    while (!stop.load()) {
+      player.tick(clock.load());
+      std::this_thread::yield();
+    }
+  });
+  const char* why = "";
+  bool ok = true;
+  std::uint32_t t = 0;
+  for (std::size_t k = 0; t < 12000 && ok; ++k) {
+    t += 16;
+    rig.display.set_time_ms(t);
+    clock.store(t);
+    if (k % 50 == 10) rig.new_heat();  // every set rebuilt, the old ones freed
+    if (k % 50 == 25) {
+      vm.pins[1].active_severity =
+          vm.pins[1].active_severity == Severity::Danger ? Severity::Ok : Severity::Danger;
+      vm.rooms[2].pulse = vm.rooms[2].pulse == Severity::Ok ? Severity::Warn : Severity::Ok;
+      rig.screen->update(vm, rig.header, 1000);
+    }
+    rig.display.run_timers();
+    for (int i = 0; i < 20000 && rig.screen->prepare_step(); ++i) std::this_thread::yield();
+    rig.screen->show_due_frames(presenter);
+    ok = rig.screen->verify_pulse_frames(&why) && rig.screen->pulse_canary_failures() == 0;
+    if (k % 3 == 0) rig.display.render();
+  }
+  stop.store(true);
+  presenter_task.join();
+  INFO("first problem: " << std::string(why) << " at " << t << " ms");
+  CHECK(ok);
+  MESSAGE("player pushes " << presenter.calls.load() << ", restarts " << player.stats().restarts);
+  CHECK(presenter.calls.load() > 100);
+  CHECK(presenter.uncomposed.load() == 0);
+}
+
+namespace {
+
 /// A threaded worker whose "thread" is the test: jobs run only when run_all() is called, so the
 /// test decides exactly what the main loop does while a job is out.
 class ManualWorker final : public Worker {
@@ -1914,6 +2007,84 @@ struct SwitchedMemory final : BulkMemory {
 };
 
 }  // namespace
+
+namespace {
+
+/// The system heap, checking at every free that no piece admitted to `table` points into the
+/// block being freed (D-082: a piece is revoked before its frames go).
+struct TableGuardMemory final : BulkMemory {
+  PresentTable* table = nullptr;
+  std::size_t violations = 0;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    return system_bulk_memory().allocate(bytes, align);
+  }
+  void deallocate(void* p, std::size_t bytes) override {
+    if (table != nullptr && p != nullptr) {
+      const auto* lo = static_cast<const std::uint8_t*>(p);
+      for (std::size_t s = 0; s < table->slots(); ++s) {
+        if (!table->published(s)) continue;
+        const auto* at = reinterpret_cast<const std::uint8_t*>(table->piece(s).px);
+        if (at >= lo && at < lo + bytes) ++violations;
+      }
+    }
+    system_bulk_memory().deallocate(p, bytes);
+  }
+};
+
+void walk_admitted(std::size_t memory) {
+  CAPTURE(memory);
+  TableGuardMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), memory, 1, nullptr, &table);
+    mem.table = &table;
+    ViewModel vm = test::temperature_vm(rig.config);
+    vm.pins[0].active_value = 33.0;
+    vm.pins[0].active_severity = Severity::Danger;
+    vm.rooms[0].pulse = Severity::Danger;
+    vm.rooms[1].pulse = Severity::Danger;
+    vm.rooms[2].pulse = Severity::Warn;
+    rig.show(vm);
+    rig.screen->set_frames_deferred(true);
+    CountingPresenter presenter;  // accepts every block: pieces are admitted
+    Screen::ShownFrames tally;
+    std::uint32_t t = 0;
+    for (std::size_t k = 0; t < 20000; ++k) {
+      t += 16;
+      rig.display.set_time_ms(t);
+      if (k % 50 == 10) rig.new_heat();
+      if (k % 50 == 20) {
+        vm.rooms[1].pulse = vm.rooms[1].pulse == Severity::Ok ? Severity::Danger : Severity::Ok;
+        rig.screen->update(vm, rig.header, 1000);
+      }
+      if (k % 50 == 30 || k % 50 == 40) {
+        Severity& s = vm.pins[k % 50 == 30 ? 1 : 0].active_severity;
+        s = s == Severity::Danger ? Severity::Ok : Severity::Danger;
+        rig.screen->update(vm, rig.header, 1000);
+      }
+      rig.display.run_timers();
+      for (int i = 0; i < 40; ++i) (void)rig.screen->prepare_step();
+      rig.screen->show_due_frames(presenter, &tally);
+      if (k % 3 == 0) rig.display.render();
+    }
+    MESSAGE("admitted " << tally.admitted << ", sets built "
+                        << rig.screen->pulse_counters().sets_built);
+    CHECK(tally.admitted > 20);
+    CHECK(rig.screen->pulse_counters().sets_built > 20);
+    CHECK(mem.violations == 0);
+    mem.table = nullptr;
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+}  // namespace
+
+TEST_CASE("an admitted piece's frames are never freed while it is admitted") {
+  walk_admitted(64U * 1024U * 1024U);
+  walk_admitted(1536U * 1024U);  // memory pressure: rates change, sets are given up
+}
 
 TEST_CASE("sprite buffers the memory port refuses stop the animation, never break a frame") {
   SwitchedMemory mem;

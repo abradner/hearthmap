@@ -196,7 +196,20 @@ std::size_t PerfStats::format_present(const PerfPresent& p, char* out, std::size
     out[0] = '\0';
     return 0;
   }
-  return static_cast<std::size_t>(n) < size ? static_cast<std::size_t>(n) : size - 1;
+  std::size_t len = static_cast<std::size_t>(n) < size ? static_cast<std::size_t>(n) : size - 1;
+  if (p.player && len + 1 < size) {
+    const int m =
+        std::snprintf(out + len, size - len,
+                      " | player %" PRIu32 " ticks, %" PRIu32 " frames, %" PRIu32
+                      " skipped, %" PRIu32 " refused, %" PRIu32 " restarts | admitted %" PRIu32
+                      ", batches %" PRIu32 ", stack free %" PRIu32 " B",
+                      p.player_ticks, p.player_frames, p.player_skipped, p.player_refused,
+                      p.player_restarts, p.admitted, p.batches, p.task_stack_free);
+    if (m > 0)
+      len +=
+          static_cast<std::size_t>(m) < size - len ? static_cast<std::size_t>(m) : size - len - 1;
+  }
+  return len;
 }
 
 std::uint32_t PerfStats::unaccounted_us(const PerfWindow& w, std::uint64_t frames_us,
