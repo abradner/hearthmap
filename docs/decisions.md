@@ -1672,4 +1672,17 @@ line 3 px (2 in the small graph), dots on the window's low and high, and the new
 ringed dot; labels give the low and high, "-7d", the weekday letters that clear the ends and
 "now". Still opaque RGB565 from the memory port, drawn only when the graph changes, on the 8 px
 grid with a cover check (D-053). Rejected: growing the card (it would reach the top bar or past
-the map's bottom), two equal stacked climate graphs (above).
+the map's bottom), two equal stacked climate graphs (above). (5) **Budget for the owner's house**
+(30 plants, 8 climate pins binding temperature and humidity: 46 series). PSRAM: 46 x 337 B =
+15,502 B of samples in one block (`host.memory` checks the port carries exactly that), plus the
+two graph images (227,328 B and 66,304 B, taken when first shown). Internal RAM, once at boot:
+the series records, one block of exactly one record per series (72 B each on the ESP32-P4,
+measured with the toolchain's headers: 3,312 B; `host.memory` checks one record per series and
+no growth slack), the two graphs' 576 columns (2 x 1,152 B), and the seed targets (12 B each,
+552 B): about 6.3 KiB. Seed duration: 46 requests one at a time, each a round trip to Home
+Assistant (a week of hourly statistics for one entity; tens to a few hundred milliseconds,
+estimated, not measured) plus 250 ms spacing, after the 15 s start delay: about 30 to 40 s per
+connection in the usual case, 46 x 20 s at worst if every reply took the full timeout without
+one ever being missed (a missed reply ends the round). An entity with no statistics (unknown to
+the recorder, or no `state_class`) gets an empty answer, counted as answered, and the round goes
+on to the next: only silence ends a round.

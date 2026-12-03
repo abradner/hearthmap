@@ -159,6 +159,7 @@ std::size_t history_roles(const Pin& pin, std::array<Role, 2>& out);
 
 /// `out` (cleared first) gets one detached series per kept (pin, role): every moisture series
 /// first, in pin order, then every climate series, in pin order, temperature before humidity.
+/// Its capacity is exactly the series count (one allocation, no growth slack).
 /// The panel stores and seeds them in this order, so plants come first.
 void history_series(const Config& config, std::vector<HistorySeries>& out);
 

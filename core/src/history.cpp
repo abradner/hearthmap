@@ -199,6 +199,12 @@ std::size_t history_roles(const Pin& pin, std::array<Role, 2>& out) {
 void history_series(const Config& config, std::vector<HistorySeries>& out) {
   out.clear();
   std::array<Role, 2> roles{};
+  // Exactly one record per series: the vector is sized once at boot and kept (internal RAM on
+  // the panel, so no growth slack).
+  std::size_t total = 0;
+  for (const Pin& pin : config.pins) total += history_roles(pin, roles);
+  if (out.capacity() != total) std::vector<HistorySeries>().swap(out);
+  out.reserve(total);
   for (const bool moisture : {true, false}) {
     for (std::size_t i = 0; i < config.pins.size(); ++i) {
       const std::size_t n = history_roles(config.pins[i], roles);
