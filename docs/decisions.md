@@ -1830,7 +1830,9 @@ bench's rotate and draw rates). **Guard:** `ui_lvgl/tests/frame_player_test.cpp`
 choice, skipped frames, revocation, batches as one push, a table change between copy and push
 stopping that push: removing the generation re-check fails it; on a real second thread with a
 mutex, every push reads a live whole frame while the main loop republishes and poisons old
-sets, under ThreadSanitizer in CI as a `worker:*` case: clean); `host/tests/present_table_test.cpp`
+sets, under ThreadSanitizer in CI as a `worker:*` case: clean; a gate on the bus lock forces
+1,500 replacements between two pushes of one tick and the test asserts 1,500 restarts: without
+the generation re-check, 0 restarts and 3,570 poisoned pixels pushed); `host/tests/present_table_test.cpp`
 on `plant_rows()` (30 plants, 18 pulsing, two rows of 8): 90 checks for 1188 piece frames in
 6 s; 54 pushes per tick alone, 24.5 batched; the panel (the display's framebuffer, written by
 LVGL's refreshes and the presenters in order) equals LVGL's own full render at the end, alone,
