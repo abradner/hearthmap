@@ -1686,3 +1686,23 @@ connection in the usual case, 46 x 20 s at worst if every reply took the full ti
 one ever being missed (a missed reply ends the round). An entity with no statistics (unknown to
 the recorder, or no `state_class`) gets an empty answer, counted as answered, and the round goes
 on to the next: only silence ends a round.
+**Amended (round 3, the owner's rulings).** (1) **Two bytes per bucket, every series**
+(supersedes "one byte" above, and the 251-step ranges in (1) of round 2): at 192 px the
+one-byte steps drew visible stairs (0.25 °C was 12 px on a 4 °C scale), and one shape for every
+series is simpler than two. Missing is 0xFFFF. Ranges, in steps finer than any sensor reports:
+moisture 0..1 of the calibrated span in 0.001 (0.1 %); humidity 0..100 % in 0.1 %; temperature
+-40 to 85 °C in 0.01 °C (12,500 codes), and with a Fahrenheit config -40 to 185 °F in 0.01 °F
+(22,500 codes). Graph values are now hundredths of the display unit (moisture 0..10000), so the
+drawing keeps the stored resolution. Home Assistant's hourly means still fill two buckets each
+and are drawn as they are, not interpolated. Memory for 46 series: 46 x 337 x 2 = 31,004 B of
+PSRAM; a series record is 80 B on the ESP32-P4 (3,680 B internal). (2) **Moisture graphs
+auto-range like climate:** the scale fits the window's samples with a minimum span of 20 % and a
+tenth of headroom each side, within 0..100 %; the happy band is shaded only where it falls in
+range, its dry and wet edges drawn only when in range. Before, the band was always kept in view,
+so a plant sitting inside it showed its slope squeezed into the middle; now drying slopes and
+watering jumps use the full height. Because the scale moves, each graph's top and bottom values
+are labelled at its left (20 px), in a gutter that takes the plot from 576 to 520 columns: the
+images are 536 px wide (main 536 x 192, second 536 x 56), 34 px from the card's right edge.
+Internal RAM once at boot for 46 series is then about 6.2 KiB (records 3,680 B, the two graphs'
+columns 2 x 1,040 B, seed targets 552 B); the images are 205,824 B and 60,032 B of PSRAM when
+first shown.

@@ -137,7 +137,7 @@ config is proven to be refused, and the example proven to load.
 
 Each plant and soil pin keeps 7 days of moisture, and each temperature or humidity pin 7 days of
 temperature and of humidity (where it binds them), in 30-minute buckets (core's `history.h`), one
-byte a bucket, all in one PSRAM block (337 B a series: 15,502 B for 46). The pin's overlay draws
+two bytes a bucket, all in one PSRAM block (674 B a series: 31,004 B for 46). The pin's overlay draws
 them as graphs: a plant's moisture over its happy band; a climate pin's quantity for the layer
 being looked at, large, and its other quantity small below. Two sources fill them:
 
@@ -235,9 +235,9 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 | Map bake (walls and labels, 3 B per map pixel, D-055) | about 1,870,000 B | PSRAM (memory port) |
 | Pulse sprites (D-053): every frame, capture and table of every pulse, within three quarters of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
-| History samples (D-081): 337 B per series (each plant's moisture, each climate pin's temperature and humidity), one block | 15,502 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
-| History bookkeeping: one 72 B record per series, the two graphs' 576 columns (2 x 1,152 B), 12 B per seed target | about 6.3 KiB for 46 series, once at boot | internal (core's containers, D-064) |
-| Overlay graph images, 592 x 192 and 592 x 56 RGB565 | 227,328 B + 66,304 B, when first shown | PSRAM (memory port) |
+| History samples (D-081): 674 B per series (337 two-byte buckets; each plant's moisture, each climate pin's temperature and humidity), one block | 31,004 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
+| History bookkeeping: one 80 B record per series, the two graphs' 520 columns (2 x 1,040 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |
+| Overlay graph images, 536 x 192 and 536 x 56 RGB565 | 205,824 B + 60,032 B, when first shown | PSRAM (memory port) |
 | Overlay sparkline image, 584 x 72 RGB565, taken the first time a history is shown | 85,264 B | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
 | esp-hosted SDIO packet pool, with `esp32_hosted` over SDIO (D-065) | 47,616 B | internal, DMA-capable, reserved when the link starts |

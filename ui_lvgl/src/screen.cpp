@@ -330,6 +330,10 @@ struct Screen::Impl {
   struct Graph {
     lv_obj_t* title = nullptr;
     lv_obj_t* range = nullptr;
+    lv_obj_t* scale_hi = nullptr;
+    lv_obj_t* scale_lo = nullptr;
+    std::string scale_hi_text;
+    std::string scale_lo_text;
     lv_obj_t* image = nullptr;
     lv_obj_t* none = nullptr;
     int max_h = 0;  ///< the buffer's rows
@@ -1103,6 +1107,10 @@ struct Screen::Impl {
     graph_b.style.latest_radius = 3;
     w.overlay_history_title = graph_a.title;
     w.overlay_history_range = graph_a.range;
+    w.overlay_history_scale_hi = graph_a.scale_hi;
+    w.overlay_history_scale_lo = graph_a.scale_lo;
+    w.overlay_history2_scale_hi = graph_b.scale_hi;
+    w.overlay_history2_scale_lo = graph_b.scale_lo;
     w.overlay_sparkline = graph_a.image;
     w.overlay_history_none = graph_a.none;
     w.overlay_history2_title = graph_b.title;
@@ -1128,6 +1136,8 @@ struct Screen::Impl {
     g.h = max_h;
     g.title = make_label(card, f.px20, theme::kTextSecondary);
     g.range = make_label(card, f.px20, theme::kTextSecondary);
+    g.scale_hi = make_label(card, f.px20, theme::kTextMuted);
+    g.scale_lo = make_label(card, f.px20, theme::kTextMuted);
     g.none = make_label(card, f.px20, theme::kTextMuted);
     g.image = lv_image_create(card);
     lv_obj_remove_style_all(g.image);
@@ -1147,7 +1157,9 @@ struct Screen::Impl {
     const auto key = std::make_tuple(pot, stat_rows, second);
     if (graph_layout == key) return;
     graph_layout = key;
-    const int image_x = align_up(card_x + (kOverlayW - detail::kGraphWidth) / 2) - card_x;
+    // 34 px from the card's right edge; the left of the card holds the scale labels.
+    const int image_x =
+        align_up(card_x + kOverlayW - detail::kGraphRightGap - detail::kGraphWidth) - card_x;
     const int stats_end = (pot ? kStatsPotY : kStatsPlainY) + stat_rows * kStatRowH;
     const int title_y = stats_end + 8;
     const int a_y = align_up(card_y + title_y + kGraphTitleH) - card_y;
@@ -1167,7 +1179,15 @@ struct Screen::Impl {
   }
 
   void place_graph(Graph& g, int image_x, int title_y, int image_y, int h) {
-    lv_obj_set_pos(g.title, image_x + detail::kGraphMargin, title_y);
+    lv_obj_set_pos(g.title, kOverlayPad, title_y);
+    // The scale labels' rows: top at the plot's top, bottom ending at its bottom (their x
+    // follows their text: set_scale_labels).
+    lv_obj_set_y(g.scale_hi, image_y - 2);
+    lv_obj_set_y(
+        g.scale_lo,
+        image_y + h + 2 - static_cast<std::int32_t>(lv_font_get_line_height(deps.fonts.px20)));
+    g.scale_hi_text.clear();
+    g.scale_lo_text.clear();
     lv_obj_set_pos(g.image, image_x, image_y);
     if (h != g.h) {
       g.h = h;
@@ -1278,9 +1298,30 @@ struct Screen::Impl {
     return true;
   }
 
-  static std::string history_value(Role role, int tenths) {
-    if (role == Role::Moisture) return std::to_string((tenths + 5) / 10) + "%";
-    return format_value(role, tenths / 10.0);
+  // A graph value (hundredths of the display unit) as the overlay prints it.
+  static std::string history_value(Role role, int hundredths) {
+    if (role == Role::Moisture) return std::to_string((hundredths + 50) / 100) + "%";
+    return format_value(role, hundredths / 100.0);
+  }
+
+  // The scale's top and bottom values, right-aligned just left of the plot.
+  void set_scale_labels(Graph& g, const HistoryView* h) {
+    show_obj(g.scale_hi, h != nullptr);
+    show_obj(g.scale_lo, h != nullptr);
+    if (h == nullptr) return;
+    const std::int32_t right = lv_obj_get_x(g.image) - 6;
+    const std::string hi = history_value(h->role, h->scale_max);
+    const std::string lo = history_value(h->role, h->scale_min);
+    if (hi != g.scale_hi_text) {
+      set_label(g.scale_hi, g.scale_hi_text, hi);
+      lv_obj_update_layout(g.scale_hi);
+      lv_obj_set_x(g.scale_hi, right - lv_obj_get_width(g.scale_hi));
+    }
+    if (lo != g.scale_lo_text) {
+      set_label(g.scale_lo, g.scale_lo_text, lo);
+      lv_obj_update_layout(g.scale_lo);
+      lv_obj_set_x(g.scale_lo, right - lv_obj_get_width(g.scale_lo));
+    }
   }
 
   void update_graphs(const ViewModel& vm) {
@@ -1308,6 +1349,7 @@ struct Screen::Impl {
       range = "low " + history_value(a.role, a.low) + "  high " + history_value(a.role, a.high);
     set_label(graph_a.range, graph_a.range_text, range);
     right_align(graph_a.range, graph_a);
+    set_scale_labels(graph_a, shown_a ? &a : nullptr);
     show_obj(w.overlay_history_start, shown_a);
     show_obj(w.overlay_history_now, shown_a);
     if (shown_a) {
@@ -1323,6 +1365,7 @@ struct Screen::Impl {
     show_obj(graph_b.title, b.kept);
     show_obj(graph_b.range, b.kept);
     if (!b.kept) {
+      set_scale_labels(graph_b, nullptr);
       show_obj(graph_b.image, false);
       show_obj(graph_b.none, false);
       return;
@@ -1336,6 +1379,7 @@ struct Screen::Impl {
     }
     set_label(graph_b.range, graph_b.range_text, range_b);
     right_align(graph_b.range, graph_b);
+    set_scale_labels(graph_b, shown_b ? &b : nullptr);
   }
 
   // A weekday letter under each day, centred between its midnight and the next (the tick

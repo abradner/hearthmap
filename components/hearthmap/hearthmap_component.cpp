@@ -819,7 +819,8 @@ constexpr uint32_t kHistoryObserveMs = 60000;
 }  // namespace
 
 // One ring per kept series (each plant's moisture, then each climate pin's temperature and
-// humidity: core's history_series()), 337 bytes each, in one block from PSRAM, never internal
+// humidity: core's history_series()), 674 bytes each (337 two-byte buckets), in one block from
+// PSRAM, never internal
 // RAM: an earlier build exhausted internal RAM with many sub-16 KiB buffers and killed the hosted
 // Wi-Fi link (D-063, D-064). psram_memory() refuses rather than fall back, whatever `ui_storage`
 // says. Without the block the panel runs on with no history (the overlay says "No history yet").
@@ -829,8 +830,8 @@ void HearthmapComponent::start_history_() {
   hm::history_series(config, this->history_.series);
   const std::size_t rings = this->history_.series.size();
   if (rings == 0) return;
-  const std::size_t ring_bytes = hm::HistoryRing::storage_size(hm::kDefaultHistoryBuckets);
-  const std::size_t bytes = rings * ring_bytes;
+  const std::size_t ring_codes = hm::HistoryRing::storage_size(hm::kDefaultHistoryBuckets);
+  const std::size_t bytes = rings * ring_codes * sizeof(hm::HistoryCode);
   this->history_storage_ = static_cast<hm::HistoryCode*>(psram_memory().allocate(bytes, 4));
   if (this->history_storage_ == nullptr) {
     ESP_LOGW(TAG, "history: no PSRAM for %u bytes (%u series); the overlay will show no history",
@@ -842,7 +843,7 @@ void HearthmapComponent::start_history_() {
   std::size_t plants = 0;
   for (std::size_t i = 0; i < rings; ++i) {
     hm::HistorySeries& s = this->history_.series[i];
-    s.ring = hm::HistoryRing(this->history_storage_ + i * ring_bytes, hm::kDefaultHistoryBuckets,
+    s.ring = hm::HistoryRing(this->history_storage_ + i * ring_codes, hm::kDefaultHistoryBuckets,
                              hm::kDefaultHistoryBucketSeconds,
                              hm::history_encoding(s.role, config.temperature_unit));
     plants += s.role == hm::Role::Moisture ? 1U : 0U;

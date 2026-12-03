@@ -2394,8 +2394,8 @@ HistoryView graph(Role role, int value, int lo, int hi) {
   for (std::size_t i = 0; i < 40; ++i) h.columns[i] = kSparkGap;
   h.scale_min = static_cast<std::int16_t>(lo);
   h.scale_max = static_cast<std::int16_t>(hi);
-  h.low = static_cast<std::int16_t>(value - 100);
-  h.high = static_cast<std::int16_t>(value + 200);
+  h.low = static_cast<std::int16_t>(value - 1000);
+  h.high = static_cast<std::int16_t>(value + 2000);
   h.low_column = 100;
   h.high_column = 200;
   h.latest = static_cast<std::int16_t>(value);
@@ -2416,8 +2416,8 @@ ViewModel plant_overlay_vm(const Config& c, bool with_history) {
       test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 1000));
   vm.overlay = ov;
   if (with_history) {
-    vm.overlay_history[0] = graph(Role::Moisture, 500, 300, 900);
-    vm.overlay_history[0].band = std::make_pair<std::int16_t, std::int16_t>(400, 600);
+    vm.overlay_history[0] = graph(Role::Moisture, 5000, 3000, 9000);
+    vm.overlay_history[0].band = std::make_pair<std::int16_t, std::int16_t>(4000, 6000);
   } else {
     vm.overlay_history[0].kept = true;  // a plant with too little history
   }
@@ -2436,8 +2436,8 @@ ViewModel climate_overlay_vm(const Config& c, int stats) {
     ov.rows.push_back(test::row(test::fresh(Role::Battery, 90, Severity::Ok), "%", 900));
   }
   vm.overlay = ov;
-  vm.overlay_history[0] = graph(Role::Temperature, 215, 180, 250);
-  vm.overlay_history[1] = graph(Role::Humidity, 500, 300, 700);
+  vm.overlay_history[0] = graph(Role::Temperature, 2150, 1800, 2500);
+  vm.overlay_history[1] = graph(Role::Humidity, 5000, 3000, 7000);
   return vm;
 }
 
@@ -2478,17 +2478,27 @@ TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque,
   const lv_area_t a = coords(w.overlay_sparkline);
   const lv_area_t card = coords(w.overlay_card);
   CHECK(lv_area_get_height(&a) >= 180);
-  CHECK(lv_area_get_width(&a) == 592);
-  // As far from the card's left edge as from its right, on LVGL's 8 px grid.
-  CHECK(a.x1 - card.x1 == card.x2 - a.x2);
+  // Nearly the card's width: 34 px from its right edge, the scale labels in a gutter on the left.
+  CHECK(lv_area_get_width(&a) >= 536);
+  CHECK(card.x2 - a.x2 == 34);
   CHECK(a.x1 % theme::kTileAlign == 0);
+  // The scale: its top and bottom values at the plot's left, inside the card.
+  CHECK(text(w.overlay_history_scale_hi) == "90%");
+  CHECK(text(w.overlay_history_scale_lo) == "30%");
+  const lv_area_t hi = coords(w.overlay_history_scale_hi);
+  const lv_area_t lo = coords(w.overlay_history_scale_lo);
+  CHECK(hi.x2 < a.x1);
+  CHECK(lo.x2 < a.x1);
+  CHECK(hi.x1 > card.x1 + 16);
+  CHECK(std::abs(hi.y1 - a.y1) <= 4);
+  CHECK(std::abs(lo.y2 - a.y2) <= 4);
   CHECK(a.y1 % theme::kTileAlign == 0);
   CHECK(lv_area_get_height(&a) % theme::kTileAlign == 0);
   CHECK((a.y2 <= card.y2 - 24));
   // Inside it, nothing underneath is drawn.
   lv_area_t inside{a.x1 + 8, a.y1 + 8, a.x1 + 15, a.y1 + 15};
   CHECK(lv_refr_get_top_obj(&inside, rig.display.screen()) == w.overlay_sparkline);
-  CHECK(bulk_stats().in_use >= bulk_before + 592U * 180U * 2U);
+  CHECK(bulk_stats().in_use >= bulk_before + 536U * 180U * 2U);
   // The text around it: title, low and high, the time axis.
   CHECK(text(w.overlay_history_title) == "Soil moisture, 7 days");
   CHECK(text(w.overlay_history_range) == "low 40%  high 70%");
@@ -2503,7 +2513,7 @@ TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque,
   CHECK(coords(w.overlay_history_range).y2 < a.y1);
   // The newest value is on the glass, at the right edge.
   rig.display.render();
-  const int row = (400 * (lv_area_get_height(&a) - 1) + 300) / 600 + 1;  // 500 of 300..900
+  const int row = (4000 * (lv_area_get_height(&a) - 1) + 3000) / 6000 + 1;  // 50 of 30..90 %
   const std::uint16_t latest =
       rig.display.framebuffer()[static_cast<std::size_t>(a.y1 + row) * 1280U +
                                 static_cast<std::size_t>(a.x2 - 9)];
@@ -2544,6 +2554,11 @@ TEST_CASE("a climate pin shows its layer's quantity large and the other below, s
   CHECK(text(w.overlay_history_now) == "now 21.5\xC2\xB0");
   CHECK(text(w.overlay_history2_title) == "Humidity");
   CHECK(text(w.overlay_history2_range) == "low 40%  high 70%  now 50%");
+  CHECK(text(w.overlay_history_scale_hi) == "25.0\xC2\xB0");
+  CHECK(text(w.overlay_history_scale_lo) == "18.0\xC2\xB0");
+  CHECK(text(w.overlay_history2_scale_hi) == "70%");
+  CHECK(text(w.overlay_history2_scale_lo) == "30%");
+  CHECK(coords(w.overlay_history2_scale_lo).y1 > coords(w.overlay_history2_scale_hi).y2);
   // Six stats take two rows: the main graph gives way, still taller than the second.
   rig.show(climate_overlay_vm(rig.config, 6));
   lv_obj_update_layout(rig.display.screen());
@@ -2581,15 +2596,15 @@ TEST_CASE("a graph is redrawn only when it changes") {
   CHECK(rig.screen->writes() == before);
   // A bucket lands: one column moves; one redraw, from the same buffer, no label rewritten.
   const std::size_t c = 300;
-  const std::size_t x = static_cast<std::size_t>(8 + c);
-  const std::uint16_t was = px[x];  // row 0
-  vm.overlay_history[0].columns[c] = 900;
+  const std::size_t x = static_cast<std::size_t>(8 + c);  // kGraphMargin + c
+  const std::uint16_t was = px[x];                        // row 0
+  vm.overlay_history[0].columns[c] = 9000;
   rig.show(vm, 1000);
   CHECK(rig.screen->writes() == before + 1);
   CHECK(graph_pixels(w.overlay_sparkline) == px);
   CHECK(px[x] != was);  // row 0 now carries the line
   // The newest value changes its label too.
-  vm.overlay_history[0].latest = 550;
+  vm.overlay_history[0].latest = 5500;
   rig.show(vm, 1000);
   CHECK(text(w.overlay_history_now) == "now 55%");
   // The history ages out: back to the text.
@@ -2599,6 +2614,8 @@ TEST_CASE("a graph is redrawn only when it changes") {
   CHECK(hidden(w.overlay_sparkline));
   CHECK_FALSE(hidden(w.overlay_history_none));
   CHECK(hidden(w.overlay_history_start));
+  CHECK(hidden(w.overlay_history_scale_hi));
+  CHECK(hidden(w.overlay_history_scale_lo));
 }
 
 TEST_CASE("a graph the memory port refuses says so instead of claiming no history") {

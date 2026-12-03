@@ -438,8 +438,8 @@ TEST_CASE("memory: the house's 46 history rings live in the port; their bookkeep
           history_encoding(history.series[i].role, config.temperature_unit));
     }
     REQUIRE(history.series.size() == 46);
-    // The samples: 337 bytes a ring, in the port (PSRAM on the panel), nothing else there.
-    CHECK(bulk.in_use - bulk_before == 46U * 337U);
+    // The samples: 337 two-byte buckets a ring, in the port (PSRAM on the panel), nothing else.
+    CHECK(bulk.in_use - bulk_before == 46U * 337U * 2U);
     // The bookkeeping: one block on the default heap, exactly one series record per ring.
     const std::size_t heap_delta = heap.in_use.load() - heap_before;
     CHECK(history.series.capacity() == 46);

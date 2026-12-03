@@ -17,9 +17,11 @@ namespace hearthmap::ui::detail {
 /// kGraphColumns - 1, so the newest-value marker at the last column is not cut off. Every size
 /// is a multiple of theme::kTileAlign, and the Screen places the images at aligned display
 /// positions, so LVGL's 8 px rounding of a repaint never pokes past them (D-053).
-inline constexpr int kGraphWidth = 592;
+inline constexpr int kGraphWidth = 536;
 inline constexpr int kGraphMargin = 8;
-inline constexpr int kGraphColumns = kGraphWidth - 2 * kGraphMargin;  // 576
+inline constexpr int kGraphColumns = kGraphWidth - 2 * kGraphMargin;  // 520
+/// The image's gap to the card's right edge; the card's left side holds the scale labels.
+inline constexpr int kGraphRightGap = 34;
 /// The main graph's tallest (a plant's, or a climate pin's with up to three stats), and the
 /// second graph's height.
 inline constexpr int kGraphMaxHeight = 192;

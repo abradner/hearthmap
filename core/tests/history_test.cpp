@@ -59,19 +59,21 @@ HistoryViewSpec spec(std::size_t columns,
 
 }  // namespace
 
-TEST_CASE("encode_moisture: clamped, rounded to 1/250, non-finite is missing") {
+TEST_CASE("encode_moisture: clamped, rounded to 0.1 %, non-finite is missing") {
   CHECK(encode_moisture(0.0) == 0);
-  CHECK(encode_moisture(1.0) == kHistoryFull);
+  CHECK(encode_moisture(1.0) == 1000);
   CHECK(encode_moisture(-0.5) == 0);
-  CHECK(encode_moisture(7.0) == kHistoryFull);
-  CHECK(encode_moisture(0.5) == 125);
-  CHECK(encode_moisture(0.501) == 125);  // 125.25 rounds down
-  CHECK(encode_moisture(0.503) == 126);  // 125.75 rounds up
+  CHECK(encode_moisture(7.0) == 1000);
+  CHECK(encode_moisture(0.5) == 500);
+  CHECK(encode_moisture(0.5004) == 500);  // rounds down
+  CHECK(encode_moisture(0.5006) == 501);  // rounds up
   CHECK(encode_moisture(std::numeric_limits<double>::quiet_NaN()) == kHistoryMissing);
   CHECK(encode_moisture(std::numeric_limits<double>::infinity()) == kHistoryMissing);
   CHECK(moisture_permille(0) == 0);
-  CHECK(moisture_permille(125) == 500);
-  CHECK(moisture_permille(kHistoryFull) == 1000);
+  CHECK(moisture_permille(500) == 500);
+  CHECK(moisture_permille(1000) == 1000);
+  CHECK(sizeof(HistoryCode) == 2);  // two bytes a bucket (D-081)
+  CHECK(kHistoryMissing == 0xFFFF);
 }
 
 TEST_CASE("a ring attaches only to usable storage and starts empty") {
@@ -249,7 +251,7 @@ TEST_CASE("history_view: more columns than buckets take the bucket under their c
   history_view(r.ring, kT0 + 4 * kBucket, spec(8), v);
   REQUIRE(v.available);
   REQUIRE(v.columns.size() == 8);
-  const std::vector<std::int16_t> want{0, 0, kSparkGap, kSparkGap, 500, 500, 1000, 1000};
+  const std::vector<std::int16_t> want{0, 0, kSparkGap, kSparkGap, 5000, 5000, 10000, 10000};
   CHECK(v.columns == want);
   CHECK(v.samples == 3);
 }
@@ -264,44 +266,45 @@ TEST_CASE("history_view: fewer columns than buckets average the buckets they cov
   HistoryView v;
   history_view(r.ring, kT0 + 6 * kBucket, spec(3), v);
   REQUIRE(v.available);
-  const std::vector<std::int16_t> want{300, kSparkGap, 600};
+  const std::vector<std::int16_t> want{3000, kSparkGap, 6000};
   CHECK(v.columns == want);
 }
 
-TEST_CASE("history_view: the scale holds the samples and the band, padded, at least 10 %") {
+TEST_CASE("moisture graphs auto-range: the samples, at least 20 %, padded; never the band") {
   Ring r(4);
   r.ring.observe(kT0, 0.40);
-  r.ring.observe(kT0 + kBucket, 0.60);
+  r.ring.observe(kT0 + kBucket, 0.70);
   r.ring.advance(kT0 + 4 * kBucket);
   HistoryView v;
-  // Samples 400..600: span 200, padded by 20 each side.
+  // Samples 40..70 %: span 30 %, padded by 3 % each side (hundredths of a percent).
   history_view(r.ring, kT0 + 4 * kBucket, spec(4), v);
-  CHECK(v.scale_min == 380);
-  CHECK(v.scale_max == 620);
+  CHECK(v.scale_min == 3700);
+  CHECK(v.scale_max == 7300);
   CHECK_FALSE(v.band.has_value());
-  // A band below the samples widens the range: 300..600, span 300, pad 30.
+  // A happy band reaching below the samples does not pull the scale down: a plant inside its
+  // band still shows its slope at full height. The band is passed through for the UI to clip.
   history_view(r.ring, kT0 + 4 * kBucket,
-               spec(4, std::make_pair<std::int16_t, std::int16_t>(300, 450)), v);
-  CHECK(v.scale_min == 270);
-  CHECK(v.scale_max == 630);
+               spec(4, std::make_pair<std::int16_t, std::int16_t>(2000, 9000)), v);
+  CHECK(v.scale_min == 3700);
+  CHECK(v.scale_max == 7300);
   REQUIRE(v.band.has_value());
-  CHECK(v.band->first == 300);
-  CHECK(v.band->second == 450);
-  // A flat line: widened to 100 around its middle, then padded by 10.
+  CHECK(v.band->first == 2000);
+  CHECK(v.band->second == 9000);
+  // A flat line: widened to 20 % around its middle, then padded by 2 %.
   Ring f(4);
   f.ring.observe(kT0, 0.5);
   f.ring.observe(kT0 + kBucket, 0.5);
   f.ring.advance(kT0 + 2 * kBucket);
   history_view(f.ring, kT0 + 2 * kBucket, spec(4), v);
-  CHECK(v.scale_min == 440);
-  CHECK(v.scale_max == 560);
-  // At the edges the range stays inside 0..1000.
+  CHECK(v.scale_min == 3800);
+  CHECK(v.scale_max == 6200);
+  // At the edges the range stays inside 0..100 %.
   Ring w(4);
   w.ring.observe(kT0, 1.0);
   w.ring.observe(kT0 + kBucket, 0.98);
   w.ring.advance(kT0 + 2 * kBucket);
   history_view(w.ring, kT0 + 2 * kBucket, spec(4), v);
-  CHECK(v.scale_max == 1000);
+  CHECK(v.scale_max == 10000);
   CHECK(v.scale_min >= 0);
   CHECK(v.scale_max - v.scale_min >= history_min_span(Role::Moisture, TemperatureUnit::Celsius));
 }
@@ -327,7 +330,7 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
   CHECK(hv.columns.size() == 592);
   CHECK(hv.samples == 10);
   CHECK(hv.columns.front() == kSparkGap);  // a week ago: nothing
-  CHECK(hv.columns.back() == 900);         // the last completed bucket
+  CHECK(hv.columns.back() == 9000);        // the last completed bucket, hundredths of a percent
   // The band is the one the overlay's bar marks happy: 1 - comfort edges of the assessment.
   REQUIRE(hv.band.has_value());
   const auto row =
@@ -335,10 +338,10 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
                    [](const OverlayRow& r) { return r.assessment.role == Role::Moisture; });
   REQUIRE(row != vm.overlay->rows.end());
   REQUIRE(row->assessment.band.has_value());
-  CHECK(hv.band->first ==
-        static_cast<std::int16_t>(std::lround((1.0 - row->assessment.band->comfort_max) * 1000.0)));
-  CHECK(hv.band->second ==
-        static_cast<std::int16_t>(std::lround((1.0 - row->assessment.band->comfort_min) * 1000.0)));
+  CHECK(hv.band->first == static_cast<std::int16_t>(
+                              std::lround((1.0 - row->assessment.band->comfort_max) * 10000.0)));
+  CHECK(hv.band->second == static_cast<std::int16_t>(
+                               std::lround((1.0 - row->assessment.band->comfort_min) * 10000.0)));
   // No source, or a pin that keeps no series: no history.
   build_view_model(config, readings, kFlatNow, ui, vm);
   CHECK_FALSE(vm.overlay_history[0].available);
@@ -406,24 +409,27 @@ TEST_CASE("a span shorter than a bucket fills the bucket containing its start, n
 
 // ---- climate series (D-081, round 2) ---------------------------------------------------------
 
-TEST_CASE("each quantity has a fixed range of 251 steps") {
+TEST_CASE("each quantity has a fixed range, in steps finer than its sensors report") {
   const HistoryEncoding c = history_encoding(Role::Temperature, TemperatureUnit::Celsius);
-  CHECK(c.encode(-10.0) == 0);
-  CHECK(c.encode(52.5) == kHistoryFull);
-  CHECK(c.encode(21.0) == 124);  // 31 / 0.25
-  CHECK(c.encode(-40.0) == 0);   // clamped
-  CHECK(c.encode(80.0) == kHistoryFull);
-  CHECK(c.decode(124) == doctest::Approx(21.0));
+  CHECK(c.encode(-40.0) == 0);
+  CHECK(c.encode(85.0) == 12500);
+  CHECK(c.encode(21.0) == 6100);
+  CHECK(c.encode(21.37) == 6137);  // 0.01 °C
+  CHECK(c.encode(-60.0) == 0);     // clamped
+  CHECK(c.encode(120.0) == 12500);
+  CHECK(c.decode(6137) == doctest::Approx(21.37));
   const HistoryEncoding f = history_encoding(Role::Temperature, TemperatureUnit::Fahrenheit);
-  CHECK(f.encode(14.0) == 0);
-  CHECK(f.encode(126.5) == kHistoryFull);
-  CHECK(f.decode(124) == doctest::Approx(69.8));
+  CHECK(f.encode(-40.0) == 0);
+  CHECK(f.encode(185.0) == 22500);
+  CHECK(f.decode(10980) == doctest::Approx(69.8));
   const HistoryEncoding h = history_encoding(Role::Humidity, TemperatureUnit::Celsius);
   CHECK(h.encode(0.0) == 0);
-  CHECK(h.encode(100.0) == kHistoryFull);
-  CHECK(h.encode(52.0) == 130);
+  CHECK(h.encode(100.0) == 1000);
+  CHECK(h.encode(52.3) == 523);
   CHECK(h.encode(std::nan("")) == kHistoryMissing);
-  CHECK(history_encoding(Role::Moisture, TemperatureUnit::Celsius).encode(0.5) == 125);
+  CHECK(history_encoding(Role::Moisture, TemperatureUnit::Celsius).encode(0.5) == 500);
+  // No code reaches the missing marker.
+  CHECK(f.max_code < kHistoryMissing);
 }
 
 TEST_CASE("series: plants first, then climate pins' temperature and humidity, in pin order") {
@@ -477,25 +483,25 @@ TEST_CASE("climate graphs: tenths of the unit, auto-ranged with a minimum span, 
   r.ring.observe(kT0, 21.0);
   r.ring.observe(kT0 + kBucket, 21.5);
   HistoryView v;
-  HistoryViewSpec sp = spec(4, std::make_pair<std::int16_t, std::int16_t>(200, 240));
+  HistoryViewSpec sp = spec(4, std::make_pair<std::int16_t, std::int16_t>(2000, 2400));
   sp.role = Role::Temperature;
   history_view(r.ring, kT0 + 2 * kBucket, sp, v);
   REQUIRE(v.available);
   CHECK(v.kept);
   CHECK(v.role == Role::Temperature);
-  CHECK(v.columns[2] == 210);
-  CHECK(v.columns[3] == 215);
+  CHECK(v.columns[2] == 2100);
+  CHECK(v.columns[3] == 2150);
   // 21.0..21.5 is widened to 4 degrees around its middle (19.25..23.25), then padded by 0.4.
-  CHECK(v.scale_min == 188);
-  CHECK(v.scale_max == 236);
+  CHECK(v.scale_min == 1885);
+  CHECK(v.scale_max == 2365);
   // The comfort band is not pulled into the scale; the UI shades what falls inside.
   REQUIRE(v.band.has_value());
-  CHECK(v.band->second == 240);
-  CHECK(v.low == 210);
-  CHECK(v.high == 215);
+  CHECK(v.band->second == 2400);
+  CHECK(v.low == 2100);
+  CHECK(v.high == 2150);
   CHECK(v.low_column == 2);
   CHECK(v.high_column == 3);
-  CHECK(v.latest == 215);
+  CHECK(v.latest == 2150);
   CHECK(v.latest_column == 3);
   // Humidity: at least 20 %.
   Ring h(4, kBucket, history_encoding(Role::Humidity, TemperatureUnit::Celsius));
@@ -504,9 +510,9 @@ TEST_CASE("climate graphs: tenths of the unit, auto-ranged with a minimum span, 
   HistoryViewSpec hs = spec(4);
   hs.role = Role::Humidity;
   history_view(h.ring, kT0 + 2 * kBucket, hs, v);
-  CHECK(v.scale_max - v.scale_min == 240);  // 200 widened, padded by 20 each side
-  CHECK(history_min_span(Role::Temperature, TemperatureUnit::Fahrenheit) == 72);
-  CHECK(history_min_span(Role::Moisture, TemperatureUnit::Celsius) == 100);
+  CHECK(v.scale_max - v.scale_min == 2400);  // 20 % widened, padded by 2 % each side
+  CHECK(history_min_span(Role::Temperature, TemperatureUnit::Fahrenheit) == 720);
+  CHECK(history_min_span(Role::Moisture, TemperatureUnit::Celsius) == 2000);
 }
 
 TEST_CASE("graphs mark the window's extremes and its newest sample") {
@@ -518,11 +524,11 @@ TEST_CASE("graphs mark the window's extremes and its newest sample") {
   HistoryView v;
   history_view(r.ring, kT0 + 6 * kBucket, spec(12), v);
   REQUIRE(v.available);
-  CHECK(v.low == 200);
-  CHECK(v.high == 900);
+  CHECK(v.low == 2000);
+  CHECK(v.high == 9000);
   CHECK(v.low_column == 2);  // bucket 1 under columns 2 and 3: the first
   CHECK(v.high_column == 4);
-  CHECK(v.latest == 600);
+  CHECK(v.latest == 6000);
   CHECK(v.latest_column == 8);
   CHECK(v.columns[10] == kSparkGap);
 }
@@ -588,7 +594,7 @@ TEST_CASE("a climate overlay's first graph follows the active layer; the second 
   REQUIRE(vm.overlay_history[0].band.has_value());
   const Band& b = config.layer(Layer::Temperature).band;
   CHECK(vm.overlay_history[0].band->first ==
-        static_cast<std::int16_t>(std::lround(b.comfort_min * 10)));
+        static_cast<std::int16_t>(std::lround(b.comfort_min * 100)));
   CHECK(vm.overlay_history[0].band->second ==
-        static_cast<std::int16_t>(std::lround(b.comfort_max * 10)));
+        static_cast<std::int16_t>(std::lround(b.comfort_max * 100)));
 }

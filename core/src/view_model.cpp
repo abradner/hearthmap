@@ -185,15 +185,15 @@ void build_overlay_history(const Config& config, const OverlayView& view, Layer 
       if (row.assessment.role != roles[g] || !row.assessment.band) continue;
       const Band& b = *row.assessment.band;
       if (roles[g] == Role::Moisture) {
-        auto permille = [](double thirst) {
+        auto moist = [](double thirst) {  // hundredths of a percent
           return static_cast<std::int16_t>(
-              std::lround(std::min(1.0, std::max(0.0, 1.0 - thirst)) * 1000.0));
+              std::lround(std::min(1.0, std::max(0.0, 1.0 - thirst)) * 10000.0));
         };
-        spec.band = std::make_pair(permille(b.comfort_max), permille(b.comfort_min));
+        spec.band = std::make_pair(moist(b.comfort_max), moist(b.comfort_min));
       } else if (!outdoor) {
         auto t = [](double v) {
           return static_cast<std::int16_t>(
-              std::lround(std::min(3000.0, std::max(-3000.0, v)) * 10.0));
+              std::lround(std::min(300.0, std::max(-300.0, v)) * 100.0));
         };
         spec.band = std::make_pair(t(b.comfort_min), t(b.comfort_max));
       }

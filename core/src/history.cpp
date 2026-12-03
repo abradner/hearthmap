@@ -24,16 +24,16 @@ std::int64_t bucket_of(Timestamp t, std::uint32_t seconds) {
 HistoryCode HistoryEncoding::encode(double value) const {
   if (!std::isfinite(value) || !(step > 0.0)) return kHistoryMissing;
   const double c = std::round((value - origin) / step);
-  return static_cast<HistoryCode>(std::min<double>(kHistoryFull, std::max(0.0, c)));
+  return static_cast<HistoryCode>(std::min<double>(max_code, std::max(0.0, c)));
 }
 
 HistoryEncoding history_encoding(Role role, TemperatureUnit unit) {
   switch (role) {
     case Role::Temperature:
-      return unit == TemperatureUnit::Fahrenheit ? HistoryEncoding{14.0, 0.45}
-                                                 : HistoryEncoding{-10.0, 0.25};
-    case Role::Humidity: return HistoryEncoding{0.0, 0.4};
-    default: return HistoryEncoding{0.0, 1.0 / kHistoryFull};
+      return unit == TemperatureUnit::Fahrenheit ? HistoryEncoding{-40.0, 0.01, 22500}
+                                                 : HistoryEncoding{-40.0, 0.01, 12500};
+    case Role::Humidity: return HistoryEncoding{0.0, 0.1, 1000};
+    default: return HistoryEncoding{0.0, 0.001, 1000};
   }
 }
 
@@ -93,7 +93,7 @@ void HistoryRing::observe(Timestamp now, double value) {
   if (!attached() || !std::isfinite(value) || !present_) return;
   if (bucket_of(now, bucket_seconds_) != *present_) return;  // an earlier bucket: ignored
   const double lo = encoding_.origin;
-  const double hi = encoding_.decode(kHistoryFull);
+  const double hi = encoding_.decode(encoding_.max_code);
   sum_ += std::min(hi, std::max(lo, value));
   ++count_;
   slot(*present_) = encoding_.encode(sum_ / count_);
@@ -172,14 +172,14 @@ bool binds(const Pin& pin, Role role) {
 }
 
 // Tenths of the display unit (HistoryView).
-int tenths(Role role, double value) {
-  return static_cast<int>(std::lround(value * (role == Role::Moisture ? 1000.0 : 10.0)));
+int hundredths(Role role, double value) {
+  return static_cast<int>(std::lround(value * (role == Role::Moisture ? 10000.0 : 100.0)));
 }
 
-// The encoding's range in tenths of the display unit.
-std::pair<int, int> range_tenths(Role role, TemperatureUnit unit) {
+// The encoding's range in hundredths of the display unit.
+std::pair<int, int> range_hundredths(Role role, TemperatureUnit unit) {
   const HistoryEncoding e = history_encoding(role, unit);
-  return {tenths(role, e.origin), tenths(role, e.decode(kHistoryFull))};
+  return {hundredths(role, e.origin), hundredths(role, e.decode(e.max_code))};
 }
 
 }  // namespace
@@ -254,9 +254,9 @@ std::size_t seed_history(const Config& config, std::size_t pin_index, Role role,
 
 int history_min_span(Role role, TemperatureUnit unit) {
   switch (role) {
-    case Role::Temperature: return unit == TemperatureUnit::Fahrenheit ? 72 : 40;
-    case Role::Humidity: return 200;
-    default: return 100;
+    case Role::Temperature: return unit == TemperatureUnit::Fahrenheit ? 720 : 400;
+    case Role::Humidity: return 2000;
+    default: return 2000;
   }
 }
 
@@ -269,7 +269,7 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
   out.samples = 0;
   out.band = spec.band;
   out.day_ticks = 0;
-  const auto [range_lo, range_hi] = range_tenths(spec.role, spec.unit);
+  const auto [range_lo, range_hi] = range_hundredths(spec.role, spec.unit);
   out.scale_min = static_cast<std::int16_t>(range_lo);
   out.scale_max = static_cast<std::int16_t>(range_hi);
   out.low = out.high = out.latest = 0;
@@ -308,7 +308,7 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
     if (age < 0) return std::nullopt;
     const HistoryCode code = ring.code_at(static_cast<std::size_t>(age));
     if (code == kHistoryMissing) return std::nullopt;
-    return tenths(spec.role, enc.decode(code));
+    return hundredths(spec.role, enc.decode(code));
   };
   auto bucket_range = [&](std::size_t c) {
     if (columns >= window) {
@@ -380,12 +380,9 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
   out.high = static_cast<std::int16_t>(high);
   out.latest = static_cast<std::int16_t>(value_of(latest_i).value_or(0));
 
+  // The samples alone set the scale: the band is shaded where it falls (D-081).
   int lo = low;
   int hi = high;
-  if (spec.role == Role::Moisture && spec.band) {  // the happy band is always in view
-    lo = std::min(lo, std::max(range_lo, static_cast<int>(spec.band->first)));
-    hi = std::max(hi, std::min(range_hi, static_cast<int>(spec.band->second)));
-  }
   const int min_span = history_min_span(spec.role, spec.unit);
   if (hi - lo < min_span) {
     const int mid = (lo + hi) / 2;

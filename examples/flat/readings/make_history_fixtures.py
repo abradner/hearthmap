@@ -35,10 +35,11 @@ def watering():
         if k < jump: v.append(r1(46 - 32 * k / (jump - 1)))
         else: v.append(r1(47 - 9 * (k - jump) / (N - 1 - jump)))
     return v
+def r2(x): return round(x, 2)  # climate sensors report hundredths; rounding coarser draws stairs
 def climate_week():
     # Heating cycles: 20 °C at night, 22.5 in the evening; humidity the other way round.
-    t = [r1(21.2 + 1.3 * math.sin(2 * math.pi * (k - 30) / 48) + 0.3 * math.sin(k / 7)) for k in range(N)]
-    h = [r1(50 - 6 * math.sin(2 * math.pi * (k - 30) / 48) + 2 * math.sin(k / 11)) for k in range(N)]
+    t = [r2(21.2 + 1.3 * math.sin(2 * math.pi * (k - 30) / 48) + 0.3 * math.sin(k / 7)) for k in range(N)]
+    h = [r2(50 - 6 * math.sin(2 * math.pi * (k - 30) / 48) + 2 * math.sin(k / 11)) for k in range(N)]
     return t, h
 def climate_gaps():
     t, h = climate_week()

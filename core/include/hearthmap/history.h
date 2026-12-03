@@ -5,9 +5,9 @@
 // embedder owns (on the panel, PSRAM through the component's memory port; docs/decisions.md
 // D-081), so core never decides where the bytes live. Time arrives as an argument.
 //
-// What is stored: one byte per bucket of `bucket_seconds` (default 30 minutes): the value in a
+// What is stored: two bytes per bucket of `bucket_seconds` (default 30 minutes): the value in a
 // fixed range per quantity (HistoryEncoding: moisture as the fraction of the sensor's calibrated
-// span, 1 - thirst; temperature and humidity as read), quantised to 0..kHistoryFull, or
+// span, 1 - thirst; temperature and humidity as read), in steps finer than any sensor reports, or
 // kHistoryMissing where nothing was observed. A gap stays a gap: nothing is interpolated or
 // carried across it (AGENTS.md principle 1).
 //
@@ -38,17 +38,17 @@ namespace hearthmap {
 inline constexpr std::uint32_t kDefaultHistoryBucketSeconds = 1800;
 inline constexpr std::size_t kDefaultHistoryBuckets = 336;
 
-/// One stored sample: 0..kHistoryFull steps of the series' HistoryEncoding; kHistoryMissing
-/// marks a bucket with no data.
-using HistoryCode = std::uint8_t;
-inline constexpr HistoryCode kHistoryFull = 250;
-inline constexpr HistoryCode kHistoryMissing = 255;
+/// One stored sample: 0..max_code steps of the series' HistoryEncoding; kHistoryMissing marks a
+/// bucket with no data. Two bytes (D-081: one byte drew visible stairs at 192 px).
+using HistoryCode = std::uint16_t;
+inline constexpr HistoryCode kHistoryMissing = 0xFFFF;
 
-/// How a series' values map to codes: value = origin + code * step, for codes 0..kHistoryFull.
+/// How a series' values map to codes: value = origin + code * step, for codes 0..max_code.
 /// Values outside the range are clamped to its ends.
 struct HistoryEncoding {
   double origin = 0.0;
-  double step = 1.0 / kHistoryFull;
+  double step = 0.001;
+  HistoryCode max_code = 1000;
   /// `value` clamped to the range and rounded to the nearest code; non-finite ->
   /// kHistoryMissing.
   HistoryCode encode(double value) const;
@@ -56,19 +56,19 @@ struct HistoryEncoding {
   double decode(HistoryCode code) const { return origin + static_cast<double>(code) * step; }
 };
 
-/// The fixed range each quantity is stored in (D-081):
-/// - Moisture: the fraction of the calibrated span, 0..1 in steps of 0.004.
-/// - Temperature: -10 to 52.5 °C in 0.25 °C steps; with a Fahrenheit config the same physical
-///   range in its unit, 14 to 126.5 °F in 0.45 °F steps.
-/// - Humidity: 0 to 100 %RH in 0.4 % steps.
+/// The fixed range each quantity is stored in (D-081), in steps finer than any sensor reports:
+/// - Moisture: the fraction of the calibrated span, 0..1 in steps of 0.001 (0.1 %).
+/// - Temperature: -40 to 85 °C in 0.01 °C steps (12,500 codes); with a Fahrenheit config the
+///   same physical range in its unit, -40 to 185 °F, in 0.01 °F steps (22,500 codes).
+/// - Humidity: 0 to 100 %RH in 0.1 % steps.
 /// Any other role: the moisture encoding (no series is kept for it).
 HistoryEncoding history_encoding(Role role, TemperatureUnit unit);
 
 /// The moisture encoding's code for `fraction` (history_encoding(Role::Moisture, ...)).
 HistoryCode encode_moisture(double fraction);
-/// A moisture code in permille (0..1000). `code` must not be kHistoryMissing.
+/// A moisture code in permille (0..1000): the code itself. `code` must not be kHistoryMissing.
 inline constexpr int moisture_permille(HistoryCode code) {
-  return static_cast<int>(code) * 1000 / kHistoryFull;
+  return static_cast<int>(code);
 }
 
 class HistoryRing {
@@ -193,15 +193,15 @@ struct HistorySource {
 };
 
 /// Graph columns where no sample falls: below every quantity's range (temperature reaches
-/// negative tenths, so a gap cannot be -1).
+/// negative values, so a gap cannot be -1).
 inline constexpr std::int16_t kSparkGap = -32768;
 /// The most day boundaries a week's window can hold.
 inline constexpr std::size_t kHistoryMaxDayTicks = 8;
 
-/// One overlay graph, already reduced to the UI's width. Every value is in tenths of the
-/// quantity's display unit: moisture in tenths of a percent of the calibrated span (permille,
-/// 0 = dry at the bottom, 1000 = wet at the top, the overlay bar's direction), temperature in
-/// tenths of a degree in the config's unit, humidity in tenths of a percent.
+/// One overlay graph, already reduced to the UI's width. Every value is in hundredths of the
+/// quantity's display unit: moisture in hundredths of a percent of the calibrated span
+/// (0 = dry at the bottom, 10000 = wet at the top, the overlay bar's direction), temperature in
+/// hundredths of a degree in the config's unit, humidity in hundredths of a percent.
 struct HistoryView {
   /// The pin keeps this series (an attached ring). False: the UI shows no graph for it.
   bool kept = false;
@@ -213,11 +213,12 @@ struct HistoryView {
   /// samples whose buckets fall in the column, or kSparkGap. With more columns than buckets,
   /// each column takes the bucket under its centre.
   std::vector<std::int16_t> columns;
-  /// The plot's vertical range: the samples' range (and for moisture the band), widened to the
-  /// role's minimum span (moisture 10 %, temperature 4 °C or 7.2 °F, humidity 20 %), padded by
-  /// a tenth of the span on each side, within the role's encoding range.
+  /// The plot's vertical range: the samples' range, widened to the role's minimum span
+  /// (moisture 20 %, temperature 4 °C or 7.2 °F, humidity 20 %), padded by a tenth of the span on
+  /// each side, within the role's encoding range. The band never stretches it, so a plant inside
+  /// its happy band still shows its drying slope and watering jumps at full height.
   std::int16_t scale_min = 0;
-  std::int16_t scale_max = 1000;
+  std::int16_t scale_max = 10000;
   /// The comfort band (lo, hi): for moisture the plant's happy band (1 - comfort_max ..
   /// 1 - comfort_min of the moisture assessment, the range the overlay's bar marks "happy");
   /// for temperature and humidity the layer's comfort band, absent for a pin in an outdoor room
@@ -241,7 +242,7 @@ struct HistoryView {
   std::size_t day_ticks = 0;
 };
 
-/// The smallest vertical range a graph is drawn over, in tenths of the display unit, so a
+/// The smallest vertical range a graph is drawn over, in hundredths of the display unit, so a
 /// steady reading does not fill the plot with sensor noise.
 int history_min_span(Role role, TemperatureUnit unit);
 
@@ -251,7 +252,7 @@ struct HistoryViewSpec {
   TemperatureUnit unit = TemperatureUnit::Celsius;
   std::size_t columns = 0;
   std::int32_t utc_offset_seconds = 0;
-  std::optional<std::pair<std::int16_t, std::int16_t>> band;  ///< tenths, as HistoryView::band
+  std::optional<std::pair<std::int16_t, std::int16_t>> band;  ///< hundredths, as HistoryView::band
 };
 
 /// Fills `out` for `ring` at `now` (kept = ring attached). The window is the ring's buckets()

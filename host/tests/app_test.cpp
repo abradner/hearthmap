@@ -70,7 +70,7 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
     CHECK(h.available);
     CHECK(h.samples == 10);
     CHECK(h.columns.size() == ui::Screen::sparkline_columns());
-    CHECK(h.columns.back() == moisture_permille(encode_moisture(29.0 / 55.0)));
+    CHECK(h.columns.back() == encode_moisture(29.0 / 55.0) * 10);  // hundredths of a percent
     CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().overlay_sparkline));
   }
 

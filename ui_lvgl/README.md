@@ -84,20 +84,22 @@ and passes a `SourceStatus` (D-046, D-047).
   shows the background under walls, labels and pins); when it catches up the strips come back
   one per 30 ms, so the new image is revealed in bands.
 - **The overlay's history graphs** (D-081, `src/sparkline.h`). `ViewModel::overlay_history`
-  holds two graphs; the overlay draws each as a 592 px wide opaque RGB565 image centred on the
-  card (34 px from each edge at 1280 px): the main graph up to 192 px tall (a plant's, or a
+  holds two graphs; the overlay draws each as a 536 px wide opaque RGB565 image, 34 px from the
+  card's right edge, with the scale's top and bottom values labelled in a gutter at its left
+  (the scale auto-ranges, so it is labelled): the main graph up to 192 px tall (a plant's, or a
   climate pin's with up to three stats; 136 px with more), a climate pin's second quantity 56 px
-  below it. Each shows the comfort band (the bar's green at 35 %) with its dry and wet edges at
-  70 %, a faint line and a foot tick at every local midnight, the line (3 px; 2 px in the small
-  graph) broken at gaps, dots on the window's low and high, and the newest sample as a ringed
-  dot at the right. Labels around it: the title, "low X  high Y" on its line, and under the main
-  graph "-7d", weekday letters at the ticks that clear the ends, and "now Z". Each image is drawn
-  by integer code into a buffer from the memory port the first time and again only when its
-  graph changes, and placed on the 8 px grid with a cover check, so LVGL just copies it. Pass
-  `Screen::sparkline_columns()` (576) to core as `HistorySource::columns`. A graph with too few
-  samples says "No history yet" (or "History not shown: out of memory" when the port refuses
-  the buffer). The rest of the card's text is one size step smaller than in round 1 (title
-  30 px, subtitle 20, verdict 24, stat values 26; 20 px is the floor) and its rows tighter.
+  below it. Each shows the comfort band (the bar's green at 35 %) where it falls in range, with
+  its dry and wet edges at 70 % where they are in range, a faint line and a foot tick at every
+  local midnight, the line (3 px; 2 px in the small graph) broken at gaps, dots on the window's
+  low and high, and the newest sample as a ringed dot at the right. Labels around it: the title,
+  "low X  high Y" on its line, and under the main graph "-7d", weekday letters centred in each
+  day that clear the ends, and "now Z". Each image is drawn by integer code into a buffer from the
+  memory port the first time and again only when its graph changes, and placed on the 8 px grid
+  with a cover check, so LVGL just copies it. Pass `Screen::sparkline_columns()` (520) to core as
+  `HistorySource::columns`. A graph with too few samples says "No history yet" (or "History not
+  shown: out of memory" when the port refuses the buffer). The rest of the card's text is one
+  size step smaller than in round 1 (title 30 px, subtitle 20, verdict 24, stat values 26; 20 px
+  is the floor) and its rows tighter.
 - **LVGL 9.6 clipping.** `overflow_visible` alone no longer lets children draw outside their
   parent: they are clipped to the parent's extended draw area. Containers whose children stick
   out (pin value labels, badges) set one (`allow_overflow()` in `screen.cpp`); a render test
@@ -118,7 +120,7 @@ PM2.5 units read "ug/m3".
 |---|---|---|
 | Heat image (example map area 864 x 720, RGB565) | 1,244,160 | Owned by the embedder |
 | Rasterizer working set | 643,008 | Per-pixel room index (1 byte) plus small tables |
-| Overlay graphs: main 592 x 192 RGB565 plus its 576 columns, second 592 x 56 plus 576 | 227,328 + 1,152 and 66,304 + 1,152 | Memory port; each taken the first time it is shown, then kept |
+| Overlay graphs: main 536 x 192 RGB565 plus its 520 columns, second 536 x 56 plus 520 | 205,824 + 1,040 and 60,032 + 1,040 | Memory port; each taken the first time it is shown, then kept |
 | LVGL draw buffer, full frame RGB565 | 2,048,000 | The host uses one; a device can use partial buffers (e.g. 1/10 screen = 204,800 each) |
 
 Software rotation on the device (800 x 1280 panel shown as 1280 x 800) needs its own buffer on

@@ -150,6 +150,9 @@ struct ScreenWidgets {
   /// "-7d", a weekday letter at each day tick that clears the ends, and the newest value.
   lv_obj_t* overlay_history_title = nullptr;
   lv_obj_t* overlay_history_range = nullptr;
+  /// The scale's top and bottom values, at the plot's left (the scale moves with the data).
+  lv_obj_t* overlay_history_scale_hi = nullptr;
+  lv_obj_t* overlay_history_scale_lo = nullptr;
   lv_obj_t* overlay_sparkline = nullptr;
   lv_obj_t* overlay_history_none = nullptr;
   lv_obj_t* overlay_history_start = nullptr;
@@ -159,6 +162,8 @@ struct ScreenWidgets {
   /// the title's line, image, "No history yet". All hidden when the pin keeps no second series.
   lv_obj_t* overlay_history2_title = nullptr;
   lv_obj_t* overlay_history2_range = nullptr;
+  lv_obj_t* overlay_history2_scale_hi = nullptr;
+  lv_obj_t* overlay_history2_scale_lo = nullptr;
   lv_obj_t* overlay_sparkline2 = nullptr;
   lv_obj_t* overlay_history2_none = nullptr;
 };

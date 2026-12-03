@@ -44,12 +44,12 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
   heat_pixels_.assign(raster_.pixel_count(), 0);
   // One ring per kept series (plants' moisture, climate pins' temperature and humidity), all in
   // one block from the memory port, as the device holds them.
-  const std::size_t ring_bytes = HistoryRing::storage_size(kDefaultHistoryBuckets);
+  const std::size_t ring_codes = HistoryRing::storage_size(kDefaultHistoryBuckets);
   history_series(config_, history_.series);
-  history_storage_.assign(history_.series.size() * ring_bytes, kHistoryMissing);
+  history_storage_.assign(history_.series.size() * ring_codes, kHistoryMissing);
   for (std::size_t i = 0; i < history_.series.size(); ++i) {
     HistorySeries& s = history_.series[i];
-    s.ring = HistoryRing(history_storage_.data() + i * ring_bytes, kDefaultHistoryBuckets,
+    s.ring = HistoryRing(history_storage_.data() + i * ring_codes, kDefaultHistoryBuckets,
                          kDefaultHistoryBucketSeconds,
                          history_encoding(s.role, config_.temperature_unit));
   }
