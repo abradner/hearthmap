@@ -1554,15 +1554,24 @@ owns: 336 buckets of 30 minutes (7 days) plus the bucket in progress, one byte e
 moisture fraction (1 - thirst, against the pin's own calibration) in steps of 1/250, 255 for no
 data; both sizes are constructor parameters (an ESP32-S3 port can pass fewer buckets or longer
 ones). **Bucket rule: the mean**, of observations made at a fixed cadence (the panel observes
-every plant once a minute from its current readings), which makes it the time-weighted mean of
-the reading as it stood: the quantity Home Assistant's statistics record, so seeded and observed
-buckets mean the same thing. "Last value" was rejected: it depends on when a bucket happened to
+every plant once a minute from its current readings), which makes it the mean of once-a-minute
+samples, close to the time-weighted mean of the reading as it stood: the quantity Home
+Assistant's statistics record, so seeded and observed buckets mean nearly the same thing.
+**Corrected (PR 37 review):** "the same thing" overstated it. The panel converts each sample
+(calibration, clamped to the span) before averaging; the Recorder's mean is of raw states,
+converted after. They agree while readings stay inside the calibrated span and differ when
+readings cross its ends; and once-a-minute samples only approximate a time-weighted mean. "Last value" was rejected: it depends on when a bucket happened to
 close and does not match the seed. Observing on every state update was rejected: Home Assistant
 pushes a state only when it changes, so a steady plant would leave every bucket a gap. Only
 Fresh readings are observed (`assess()`), and on the panel only while Home Assistant is
 connected: a reading inside its `stale_after` would otherwise stay Fresh through an outage and
 be recorded as a flat line the seed cannot repair (it fills only empty buckets), so while
-disconnected the rings only advance. A bucket with no observation stays a gap; a clock stepping
+disconnected the rings only advance. **Limit (PR 37 review):** "connected" is ESPHome's "an API
+client with a state subscription is connected", exact only when Home Assistant is the only such
+client (D-046's known limit). With another native-API client subscribed to states, a Home
+Assistant outage still reads as connected: re-stamped readings stay Fresh and are recorded as
+flat lines, and the seed, which fills only empty buckets, cannot replace them when Home Assistant
+returns. A bucket with no observation stays a gap; a clock stepping
 back within the window rewrites nothing (observations wait until time reaches the present
 again, at most that long); a step back of more than the window (a clock that was far ahead,
 corrected) clears the ring so it works again at once; a forward jump or silence longer than the
