@@ -860,6 +860,24 @@ present table once checked, and a frame player pushes its frames by the clock fr
 revoked. The pulse layer revokes a tile's pieces before it moves, re-cuts, hides, re-points or
 frees them.
 
+**Amended (D-082 follow-up, 2026-12-03): a 4/3 step.** On the panel (30 plants, 12-18 pulsing)
+memory, not the present path, held the rings at `rate /2` (15 frames/s), below the owner's 20.
+The ladder is now 1, 4/3, 2, 4, 8 (`PulseLayer::kRateLadder3`, in thirds: 3, 4, 6, 12, 24):
+4/3 is 36 ring frames a cycle of 44 ms (22.7 frames/s) and 18 outline steps of 88 ms, at three
+quarters of the full rate's frame memory. Both still divide the 1,584 ms cycle and the phase
+steps (264 ms, 528 ms: 6 frames each), so overlapping tiles agree as before (`static_assert`
+over every step). `choose_divisor()` walks the ladder against the same budget, which is still
+set once at boot from measured free PSRAM (`kPsramReserve` and the three-quarter share
+unchanged). Frames at 44 ms read the 30 frames/s ring tables at the nearest earlier entry, so the
+ring's radius is up to 11 ms behind its exact time (about 0.2 px); outline opacity likewise.
+`need_at()` counts each step's frames exactly (48 x 3 / step); the perf line shows the step as
+`rate /1.33`, and a log line gives every step's need and the budget whenever the step changes.
+**Guard:** `ui_lvgl/tests/screen_test.cpp` "the rate ladder takes 4/3 between /1 and /2" (a
+budget between the two needs gives 4/3, 36 distinct whole frames a cycle, none not ready; red
+with the old ladder: /2, 24 frames) and `host/tests/present_table_test.cpp` "rate ladder at the
+panel's scale" (`plant_rows()`, 18 rings: needs 35,605 / 27,628 / 19,651 KiB at /1, 4/3, /2; a
+budget between /1 and 4/3 gives 4/3 with every ring animated). Goldens unchanged.
+
 ### D-054 The renderer is built to port: one pixel interface, budgets from memory, regions from one table (provisional)
 
 **Question:** a later follow-up ports the renderer to an ESP32-S3 with a 480 x 480 parallel-RGB

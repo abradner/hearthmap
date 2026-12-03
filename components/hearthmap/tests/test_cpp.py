@@ -254,6 +254,19 @@ int main() {
   CHECK(std::strstr(line, "sprites 310 frames/s (rate /2), 0 dropped, 3 not ready, 0 canary") != nullptr);
   CHECK(std::strstr(line, "present 1500 / fallback 50 (covered)") != nullptr);
   CHECK(n < 512);  // ESPHome's logger buffer: one line at the schema's sizes
+  {
+    // The 4/3 step (36 ring frames a cycle): the rate field says /1.33, not a whole divisor.
+    PerfWindow g = f;
+    g.sprite_divisor = 1;
+    g.sprite_rate3 = 4;
+    char l2[640];
+    PerfStats::format(g, l2, sizeof(l2));
+    CHECK(std::strstr(l2, "frames/s (rate /1.33),") != nullptr);
+    g.sprite_divisor = 2;
+    g.sprite_rate3 = 6;
+    PerfStats::format(g, l2, sizeof(l2));
+    CHECK(std::strstr(l2, "frames/s (rate /2),") != nullptr);
+  }
   const std::size_t m = PerfStats::format_memory(f, line, sizeof(line));
   std::printf("%s\n", line);
   CHECK(m == std::strlen(line));

@@ -2197,6 +2197,9 @@ PulseCounters Screen::pulse_counters() const {
   c.frame_us = s.frame_us;
   c.prepare_us = s.prepare_us;
   c.frame_divisor = s.frame_divisor;
+  c.frame_rate3 = s.frame_rate3;
+  c.need_bytes = s.need_bytes;
+  c.budget_bytes = s.budget_bytes;
   c.not_ready = s.not_ready;
   c.alloc_failures = s.alloc_failures;
   c.builds_paused = s.paused;

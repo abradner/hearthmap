@@ -22,6 +22,18 @@ static_assert(PulseLayer::kCycleMs % (PulseLayer::kRingFrameMs * kMaxDivisor) ==
               "every ring frame rate must divide the cycle");
 static_assert(PulseLayer::kCycleMs % (PulseLayer::kRoomStepMs * kMaxDivisor) == 0,
               "every outline step rate must divide the cycle");
+// Every step of the ladder: a whole frame time that divides the cycle, and the phases (below) a
+// whole number of its frames, for rings and outlines alike.
+constexpr bool ladder_divides(std::uint32_t base) {
+  for (std::uint32_t r3 : PulseLayer::kRateLadder3) {
+    if ((base * r3) % 3U != 0U) return false;
+    const std::uint32_t frame = base * r3 / 3U;
+    if (PulseLayer::kCycleMs % frame != 0U || (base * kMaxDivisor) % frame != 0U) return false;
+  }
+  return true;
+}
+static_assert(ladder_divides(PulseLayer::kRingFrameMs) && ladder_divides(PulseLayer::kRoomStepMs),
+              "every rate step's frame time divides the cycle and the phase step");
 // Phases are whole multiples of the coarsest frame time, so every tile at any divisor shows its
 // neighbours exactly as they show themselves.
 constexpr std::uint32_t kRingPhaseMs = PulseLayer::kRingFrameMs * kMaxDivisor;
@@ -535,7 +547,7 @@ void PulseLayer::release(Tile& t) {
 
 std::size_t PulseLayer::tile_frame_bytes(const Tile& t, bool ring) const {
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
-  const std::uint32_t frames = (ring ? kRingFrames : kRoomSteps) / divisor_;
+  const std::uint32_t frames = (ring ? kRingFrames : kRoomSteps) * 3U / rate3_;
   return px * 2U * frames;
 }
 
@@ -564,13 +576,13 @@ std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
 // a table per pulse reaching the tile (2 bytes a pixel each: a ring's distance table, or a room's
 // coverage and keyline), the frames, and room for one replacement set (a set is recomposed while
 // the old one plays). An upper bound of bytes_in_use() whenever every set is at `div` or coarser.
-std::size_t PulseLayer::need_at(std::uint32_t div, bool with_rooms) const {
+std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
   // The two capture staging buffers, held whatever pulses (D-071).
   std::size_t n = staging_px_ * 2U * sizeof(std::uint16_t), largest = 0;
   auto add = [&](const Tile& t, bool ring, std::size_t tables) {
     const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
     // The frames, their guard words and the row of padding after them (FrameSet::pad).
-    const std::size_t frames = px * 2U * ((ring ? kRingFrames : kRoomSteps) / div) +
+    const std::size_t frames = px * 2U * ((ring ? kRingFrames : kRoomSteps) * 3U / rate3) +
                                (2U * kGuardWords + static_cast<std::size_t>(t.w)) * 2U;
     n += px * 4U + px * 2U * tables + frames;
     largest = std::max(largest, frames);
@@ -602,7 +614,7 @@ std::size_t PulseLayer::need_at(std::uint32_t div, bool with_rooms) const {
 }
 
 bool PulseLayer::fits_at_coarsest(bool with_rooms) const {
-  return need_at(kMaxDivisor, with_rooms) <= budget_.memory_bytes;
+  return need_at(kMaxDivisor * 3U, with_rooms) <= budget_.memory_bytes;
 }
 
 // The smallest divisor of frames per cycle at which every allocated pulse fits the budget at its
@@ -610,16 +622,19 @@ bool PulseLayer::fits_at_coarsest(bool with_rooms) const {
 // Coarser: the old sets are larger than the new, so they are given up first and the tiles step
 // aside until recomposed; keeping them would pass the budget.
 void PulseLayer::choose_divisor() {
-  std::uint32_t div = budget_.min_divisor;
-  if (div < 1U || div > kMaxDivisor || (div & (div - 1U)) != 0U) div = 1;
-  while (div < kMaxDivisor && need_at(div, true) > budget_.memory_bytes) div *= 2;
-  if (div == divisor_) return;
-  const bool coarser = div > divisor_;
+  std::uint32_t min = budget_.min_divisor;
+  if (min < 1U || min > kMaxDivisor || (min & (min - 1U)) != 0U) min = 1;
+  std::size_t i = 0;
+  while (i + 1 < kRateLadder3.size() && kRateLadder3[i] < min * 3U) ++i;
+  while (i + 1 < kRateLadder3.size() && need_at(kRateLadder3[i], true) > budget_.memory_bytes) ++i;
+  const std::uint32_t div = kRateLadder3[i];
+  if (div == rate3_) return;
+  const bool coarser = div > rate3_;
   // Paused, nothing can be rebuilt: coarsening now would only take every playing set away. The
   // pulse that asked for it gets nothing meanwhile (nothing is built), so memory does not grow;
   // set_paused(false) chooses again.
   if (coarser && paused_) return;
-  divisor_ = div;
+  rate3_ = div;
   if (coarser) {
     for (Ring& r : rings_) {
       if (r.allocated) release(r.t);
@@ -1083,7 +1098,7 @@ bool PulseLayer::submit_job() {
     ok = plan_cell(*cell);
   }
   const std::uint32_t base = ring != nullptr ? kRingFrameMs : kRoomStepMs;
-  job_.next.frame_ms = base * divisor_;
+  job_.next.frame_ms = base * rate3_ / 3U;
   job_.next.count = kCycleMs / job_.next.frame_ms;
   job_.next.complete = false;
   const std::size_t words =
@@ -1497,7 +1512,7 @@ bool PulseLayer::unchanged(Tile& t) const {
   if (ring == nullptr) {
     for (const Cell& c : cells_) cell = &c.t == &t ? &c : cell;
   }
-  const std::uint32_t frame_ms = (ring != nullptr ? kRingFrameMs : kRoomStepMs) * divisor_;
+  const std::uint32_t frame_ms = (ring != nullptr ? kRingFrameMs : kRoomStepMs) * rate3_ / 3U;
   if (!t.captures_match || !t.shown.complete || t.shown.count == 0 ||
       t.shown.frame_ms != frame_ms || t.full.size() != px || t.below.size() != px) {
     return false;
@@ -1827,7 +1842,11 @@ PulseStats PulseLayer::stats() const {
   s.tile_bytes = bytes_in_use();
   s.rings_shown = 0;
   s.rooms_animated = 0;
-  s.frame_divisor = divisor_;
+  s.frame_divisor = rate3_ / 3U;
+  s.frame_rate3 = rate3_;
+  for (std::size_t k = 0; k < kRateLadder3.size(); ++k)
+    s.need_bytes[k] = need_at(kRateLadder3[k], true);
+  s.budget_bytes = budget_.memory_bytes;
   s.pending = job_.tile != nullptr;
   s.paused = paused_;
   for (const Ring& r : rings_) {

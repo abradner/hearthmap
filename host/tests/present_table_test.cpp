@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -382,4 +383,35 @@ TEST_CASE(
   for (std::size_t i = 0; i < panel.size(); ++i) differing += panel[i] != lvgl[i] ? 1U : 0U;
   CHECK(differing == 0);
   CHECK(player.stats().pushes > 50);
+}
+
+TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {
+  // plant_rows(): 30 plants, 18 pulsing. The needs of every step from a Screen with memory to
+  // spare, then a budget between the 4/3 step's need and the full rate's: the ladder must choose
+  // 4/3 (36 ring frames a cycle, 22.7 frames/s), every ring still animated.
+  const Scenario s = plant_rows();
+  std::array<std::size_t, 5> need{};
+  {
+    HeadlessDisplay display(1280, 800);
+    SizedPhotos photos;
+    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 64U * 1024U * 1024U);
+    app.set_layer(Layer::Soil);
+    need = app.screen().pulse_counters().need_bytes;
+  }
+  std::printf(
+      "rate ladder [plant rows, 18 pulsing]: need /1 %zu KiB, 4/3 %zu KiB, /2 %zu KiB, /4 %zu "
+      "KiB, /8 %zu KiB\n",
+      need[0] / 1024, need[1] / 1024, need[2] / 1024, need[3] / 1024, need[4] / 1024);
+  REQUIRE(need[0] > need[1]);
+  REQUIRE(need[1] > need[2]);
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, (need[0] + need[1]) / 2);
+  app.set_layer(Layer::Soil);
+  const ui::PulseCounters c = app.screen().pulse_counters();
+  std::printf("  budget %zu KiB: rate3 %u, %zu rings animated, holding %zu KiB\n",
+              c.budget_bytes / 1024, c.frame_rate3, c.rings_shown, c.tile_bytes / 1024);
+  CHECK(c.frame_rate3 == 4);
+  CHECK(c.rings_shown == 18);
+  CHECK(c.tile_bytes <= need[1]);
 }

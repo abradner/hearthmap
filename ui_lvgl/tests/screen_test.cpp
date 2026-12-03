@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -1075,13 +1076,13 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   // Two cycles of 48 ring frames and of 24 room steps, at the frame rate memory allows
   // (frame_divisor), all of them precomputed.
   const std::uint32_t frames = after.frames - before.frames;
-  const std::uint32_t div = after.frame_divisor;
-  MESSAGE("frames " << frames << " divisor " << div);
-  CHECK(frames >= (2 * 48 + 2 * 24) / div - 4);
-  CHECK(frames <= (2 * 48 + 2 * 24) / div + 4);
-  if (div > 1) CHECK(after.dropped == before.dropped);  // a 16 ms tick never skips a 64 ms frame
-  CHECK(seen.size() >= 4);  // the ring sweeps over the probe, in several shades
-  CHECK(pointers.size() >= 48 / after.frame_divisor);  // every frame of the cycle was shown
+  const std::uint32_t r3 = after.frame_rate3;  // the rate step, in thirds of a divisor
+  MESSAGE("frames " << frames << " rate3 " << r3);
+  CHECK(frames >= (2 * 48 + 2 * 24) * 3 / r3 - 4);
+  CHECK(frames <= (2 * 48 + 2 * 24) * 3 / r3 + 4);
+  if (r3 > 4) CHECK(after.dropped == before.dropped);  // a 16 ms tick never skips a 66 ms frame
+  CHECK(seen.size() >= 4);                // the ring sweeps over the probe, in several shades
+  CHECK(pointers.size() >= 48 * 3 / r3);  // every frame of the cycle was shown
   CHECK(after.tile_bytes > 0);
 }
 
@@ -1621,6 +1622,54 @@ TEST_CASE("every shown pulse frame is a whole composed frame, at every rate and 
   for (std::uint32_t divisor : {1U, 2U, 4U, 8U}) walk_pulses(64U * 1024U * 1024U, divisor);
   // Memory pressure: rings take memory from outlines, which wait and come back.
   walk_pulses(1536U * 1024U, 1U);  // the divisor is memory's choice here
+}
+
+TEST_CASE("the rate ladder takes 4/3 between /1 and /2, and every 4/3 frame is whole") {
+  // The needs at every step, from a Screen with memory to spare; then a budget halfway between
+  // the 4/3 step's need and the full rate's: the ladder must stop at 4/3 (36 ring frames, 44 ms),
+  // not fall to /2 (D-053's ladder, amended).
+  std::array<std::size_t, 5> need{};
+  {
+    Rig rig(test::small_config(), 64U * 1024U * 1024U, 1);
+    ViewModel vm = test::temperature_vm(rig.config);
+    vm.pins[0].active_value = 33.0;
+    vm.pins[0].active_severity = Severity::Danger;
+    vm.rooms[0].pulse = Severity::Danger;
+    rig.show(vm);
+    need = rig.screen->pulse_counters().need_bytes;
+    REQUIRE(rig.screen->pulse_counters().frame_rate3 == 3);
+  }
+  REQUIRE(need[0] > need[1]);
+  REQUIRE(need[1] > need[2]);
+  const std::size_t budget = (need[0] + need[1]) / 2;
+  Rig rig(test::small_config(), budget, 1);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  vm.rooms[0].pulse = Severity::Danger;
+  rig.show(vm);
+  const PulseCounters c = rig.screen->pulse_counters();
+  CHECK(c.frame_rate3 == 4);
+  CHECK(c.frame_divisor == 1);
+  CHECK(c.tile_bytes <= need[1]);  // what it holds is inside what the step was judged by
+  // A whole cycle at 4/3: 36 distinct ring frames, each a whole composed frame of a complete set.
+  rig.screen->set_frames_deferred(true);
+  ReadingPresenter presenter;
+  std::set<const std::uint8_t*> frames;
+  const char* why = "";
+  bool ok = true;
+  for (std::uint32_t t = 0; t <= 1584; t += 4) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter);
+    ok = ok && rig.screen->verify_pulse_frames(&why);
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[0]));
+    if (dsc != nullptr && dsc->data != nullptr) frames.insert(dsc->data);
+  }
+  INFO(why);
+  CHECK(ok);
+  CHECK(frames.size() == 36);
+  CHECK(rig.screen->pulse_counters().not_ready == 0);  // every index the clock asks for exists
 }
 
 TEST_CASE("worker: every shown pulse frame is whole when sets are built on a second thread") {
@@ -2420,7 +2469,7 @@ TEST_CASE("a room admitted while builds are paused does not take a playing ring'
   while (rig.screen->prepare_step()) {
   }
   const PulseCounters c = rig.screen->pulse_counters();
-  CHECK(c.frame_divisor > 1);
+  CHECK(c.frame_rate3 > 3);
   CHECK(c.rings_shown == 1);
   CHECK(c.rooms_animated == 1);
   CHECK(c.tile_bytes <= kBudget);

@@ -109,7 +109,13 @@ struct PulseCounters {
   std::uint64_t frame_us = 0;       ///< composing frames, in LVGL's timer (with ScreenDeps::micros)
   std::uint64_t prepare_us = 0;     ///< in prepare_step() (with ScreenDeps::micros)
   std::uint32_t frame_divisor = 1;  ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
-  std::uint32_t not_ready = 0;      ///< frames held back: set incomplete, or index out of range
+  /// The rate step in thirds of a divisor: 3 full (48 ring frames a cycle, 30/s), 4 for 4/3
+  /// (36, 22.7/s), 6, 12, 24. frame_divisor is this / 3, rounded down.
+  std::uint32_t frame_rate3 = 3;
+  /// What every step (3, 4, 6, 12, 24) would hold at its peak now, and the budget (D-053).
+  std::array<std::size_t, 5> need_bytes{};
+  std::size_t budget_bytes = 0;
+  std::uint32_t not_ready = 0;       ///< frames held back: set incomplete, or index out of range
   std::uint32_t alloc_failures = 0;  ///< sprite buffers the memory port refused (D-064)
   bool builds_paused = false;        ///< Screen::set_sprite_builds_paused() is in force
   std::uint32_t sets_built = 0;      ///< frame sets composed and adopted

@@ -193,6 +193,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   hm::ui::Screen::ShownFrames shown_frames_;
   uint64_t last_sprite_prepare_us_ = 0;
   uint32_t last_sprite_not_ready_ = 0;
+  uint32_t logged_rate3_ = 0;  ///< the rate step last logged (0: none yet)
   uint32_t last_canary_check_ms_ = 0;
   uint32_t canary_failures_ = 0;  ///< since boot
   bool canary_logged_ = false;

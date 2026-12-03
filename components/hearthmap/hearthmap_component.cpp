@@ -828,6 +828,24 @@ void HearthmapComponent::log_perf_() {
     w.sprite_dropped = c.dropped - this->last_sprite_dropped_;
     w.sprite_kib = static_cast<uint32_t>(c.tile_bytes / 1024U);
     w.sprite_divisor = c.frame_divisor;
+    w.sprite_rate3 = c.frame_rate3;
+    if (c.frame_rate3 != this->logged_rate3_ && c.rings_shown + c.rooms_animated > 0) {
+      // The rate step memory allows, and what each step needs, whenever it changes (D-053's
+      // ladder): the figures to size the sprite budget by.
+      this->logged_rate3_ = c.frame_rate3;
+      ESP_LOGI(TAG,
+               "pulse sprites: rate step %u/3 (%u ring frames a cycle), budget %u KiB; need /1 %u "
+               "KiB, 4/3 %u KiB, /2 %u KiB, /4 %u KiB, /8 %u KiB; holding %u KiB",
+               static_cast<unsigned>(c.frame_rate3),
+               static_cast<unsigned>(48U * 3U / c.frame_rate3),
+               static_cast<unsigned>(c.budget_bytes / 1024U),
+               static_cast<unsigned>(c.need_bytes[0] / 1024U),
+               static_cast<unsigned>(c.need_bytes[1] / 1024U),
+               static_cast<unsigned>(c.need_bytes[2] / 1024U),
+               static_cast<unsigned>(c.need_bytes[3] / 1024U),
+               static_cast<unsigned>(c.need_bytes[4] / 1024U),
+               static_cast<unsigned>(c.tile_bytes / 1024U));
+    }
     w.sprite_canary = this->canary_failures_;
     w.sprite_not_ready = c.not_ready - this->last_sprite_not_ready_;
     this->last_sprite_not_ready_ = c.not_ready;

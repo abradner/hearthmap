@@ -116,6 +116,14 @@ std::size_t PerfStats::format(const PerfWindow& w, char* out, std::size_t size) 
   const std::uint32_t secs_x10 = w.window_ms == 0 ? 1 : (w.window_ms + 50) / 100;
   // Per-second rates, from the window's length (one decimal of seconds is plenty).
   auto per_s = [secs_x10](std::uint64_t v) { return (v * 10U + secs_x10 / 2) / secs_x10; };
+  // The rate divisor: whole (1, 2, 4, 8), or the 4/3 step as /1.33 (D-053's ladder).
+  char rate[12];
+  const std::uint32_t r3 = w.sprite_rate3 != 0 ? w.sprite_rate3 : w.sprite_divisor * 3U;
+  if (r3 % 3U == 0U) {
+    std::snprintf(rate, sizeof(rate), "%" PRIu32, r3 / 3U);
+  } else {
+    std::snprintf(rate, sizeof(rate), "%" PRIu32 ".%02" PRIu32, r3 / 3U, (r3 % 3U) * 100U / 3U);
+  }
   const int n = std::snprintf(
       out, size,
       "perf %" PRIu32 " ms: loop %" PRIu64 "/s, gap max %" PRIu32 " ms | lvgl %" PRIu32
@@ -124,7 +132,7 @@ std::size_t PerfStats::format(const PerfWindow& w, char* out, std::size_t size) 
       " ms, heat %" PRIu32 " ms, max %" PRIu32 " ms | touch %" PRIu32 " read, %" PRIu32
       " press, %" PRIu32 " click, read>press max %" PRIu32 " ms, click>drawn max %" PRIu32
       " ms (%" PRIu32 ") | refresh max by cause: anim %" PRIu32 " ms, tap %" PRIu32
-      " ms, heat %" PRIu32 " ms | sprites %" PRIu64 " frames/s (rate /%" PRIu32 "), %" PRIu32
+      " ms, heat %" PRIu32 " ms | sprites %" PRIu64 " frames/s (rate /%s), %" PRIu32
       " dropped, %" PRIu32 " not ready, %" PRIu32 " canary, %" PRIu32 " KiB, frames %" PRIu32
       " ms, prepare %" PRIu32 " ms | present %" PRIu32 " / fallback %" PRIu32 " (%s)",
       w.window_ms, per_s(w.loops), w.loop_gap_max / 1000U, w.refreshes, w.refresh_total / 1000U,
@@ -133,9 +141,9 @@ std::size_t PerfStats::format(const PerfWindow& w, char* out, std::size_t size) 
       per_s(w.invalidated_px) / 1000U, w.own_view / 1000U, w.own_heat / 1000U, w.own_max / 1000U,
       w.touch_reads, w.presses, w.clicks, w.read_to_press_max_ms, w.click_to_ack_max_ms, w.acks,
       w.refresh_max_anim / 1000U, w.refresh_max_tap / 1000U, w.refresh_max_heat / 1000U,
-      per_s(w.sprite_frames), w.sprite_divisor, w.sprite_dropped, w.sprite_not_ready,
-      w.sprite_canary, w.sprite_kib, w.sprite_frame_us / 1000U, w.sprite_prepare_us / 1000U,
-      w.presented, w.present_fallbacks, w.present_block != nullptr ? w.present_block : "none");
+      per_s(w.sprite_frames), rate, w.sprite_dropped, w.sprite_not_ready, w.sprite_canary,
+      w.sprite_kib, w.sprite_frame_us / 1000U, w.sprite_prepare_us / 1000U, w.presented,
+      w.present_fallbacks, w.present_block != nullptr ? w.present_block : "none");
   if (n < 0) {
     out[0] = '\0';
     return 0;

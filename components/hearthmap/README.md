@@ -456,7 +456,9 @@ perf 5000 ms: loop 41/s, gap max 380 ms | lvgl 12 refr, 2900 ms (58%), max 402 m
   band repaint, and otherwise (animation: pulse sprites).
 - `sprites`: pulse frames shown per second (a ring's frame, or a room outline's step), `rate /N`
   when memory holds only 1/N of the frames per cycle (1 is full rate: rings 30 frames/s, outlines
-  15 steps/s; N is 1, 2, 4 or 8), frames skipped because the loop was late, `not ready` frames
+  15 steps/s; N is 1, 1.33, 2, 4 or 8: 1.33 keeps 36 ring frames a cycle, 22.7 frames/s; the log
+  line `pulse sprites: rate step ...` says which, the budget and what each step needs, whenever
+  it changes), frames skipped because the loop was late, `not ready` frames
   held back because their set was incomplete or the clock asked for one outside it (always 0
   unless something is wrong), `canary` frame sets found written outside their bounds since boot
   (checked once a second, with an ERROR log the first time; always 0 unless something is wrong), the memory the sprites hold, time

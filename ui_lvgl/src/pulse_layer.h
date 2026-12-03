@@ -52,13 +52,20 @@ struct PulseBudget {
 };
 
 struct PulseStats {
-  std::uint32_t frames = 0;          ///< Frames shown since construction.
-  std::uint32_t dropped = 0;         ///< Ring frames skipped because the clock moved on.
-  std::uint32_t captures = 0;        ///< Tiles captured since construction.
-  std::size_t tile_bytes = 0;        ///< Memory held by tiles, frames and tables now.
-  std::size_t rings_shown = 0;       ///< Rings with frames now.
-  std::size_t rooms_animated = 0;    ///< Room outlines with frames now.
-  std::uint32_t frame_divisor = 1;   ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
+  std::uint32_t frames = 0;         ///< Frames shown since construction.
+  std::uint32_t dropped = 0;        ///< Ring frames skipped because the clock moved on.
+  std::uint32_t captures = 0;       ///< Tiles captured since construction.
+  std::size_t tile_bytes = 0;       ///< Memory held by tiles, frames and tables now.
+  std::size_t rings_shown = 0;      ///< Rings with frames now.
+  std::size_t rooms_animated = 0;   ///< Room outlines with frames now.
+  std::uint32_t frame_divisor = 1;  ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
+  /// The rate step as thirds of a divisor (frame time x 3 / the full rate's): 3 full, 4 for
+  /// 4/3 (36 ring frames a cycle), 6, 12, 24. frame_divisor is this / 3, rounded down.
+  std::uint32_t frame_rate3 = 3;
+  /// need_at() for every step of the ladder (kRateLadder3 order), now: what each would hold at
+  /// its peak. And the budget they are judged against.
+  std::array<std::size_t, 5> need_bytes{};
+  std::size_t budget_bytes = 0;
   std::uint32_t not_ready = 0;       ///< frames not shown: their set incomplete, or out of range.
   bool pending = false;              ///< prepare_step() has work.
   std::uint64_t frame_us = 0;        ///< Time in tick() (choosing and showing frames).
@@ -78,6 +85,9 @@ class PulseLayer {
   /// Frames per cycle may be divided by 2, 4 or 8 to fit memory. Every divided frame time must
   /// still divide the cycle, or the clock would ask for a frame past the end of a set.
   static constexpr std::uint32_t kMaxDivisor = 8;
+  /// The rate steps choose_divisor() walks, finest first, as thirds of a divisor (see
+  /// PulseStats::frame_rate3). Each frame time, base x step / 3, divides the cycle.
+  static constexpr std::array<std::uint32_t, 5> kRateLadder3 = {3, 4, 6, 12, 24};
   static constexpr std::uint32_t kTickMs = 16;  ///< ESPHome's refresh period
   static constexpr std::uint32_t kMaxInvalidationsPerTick = 20;
   static constexpr int kRingFrom = theme::kPulseRingFrom;
@@ -341,7 +351,8 @@ class PulseLayer {
   void fit_cells_under(const lv_area_t& area);
   /// Admits `room` if everything fits at the coarsest rate with it; otherwise leaves it waiting.
   bool try_admit_room(std::size_t room);
-  std::size_t need_at(std::uint32_t div, bool with_rooms) const;
+  /// Peak bytes at rate step `rate3` (kRateLadder3), allocated pulses only.
+  std::size_t need_at(std::uint32_t rate3, bool with_rooms) const;
   bool fits_at_coarsest(bool with_rooms) const;
   /// Gives up a room's memory (it stays on, waiting); its cells no other room holds are freed.
   void drop_room(std::size_t room);
@@ -424,7 +435,7 @@ class PulseLayer {
   std::array<std::uint8_t, kCycleMs / kRoomStepMs> room_opa_{};  ///< per room step
   /// coverage -> alpha, per opa; all filled at construction (read by the worker).
   std::array<std::array<std::uint8_t, 256>, 256> opa_luts_{};
-  std::uint32_t divisor_ = 1;
+  std::uint32_t rate3_ = 3;  ///< the rate step in thirds (kRateLadder3)
   InlineWorker inline_worker_;
   Worker* worker_ = nullptr;
   BulkVector<RingRef> no_rings_;  ///< a cell's (empty) ring list, for tile_inputs()
