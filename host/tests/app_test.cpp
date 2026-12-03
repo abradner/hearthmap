@@ -66,7 +66,7 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
     display.tap(580, 119);  // basil
     CHECK(app.process_events() == 1);
     REQUIRE(app.view_model().overlay.has_value());
-    const HistoryView& h = app.view_model().overlay_history;
+    const HistoryView& h = app.view_model().overlay_history[0];
     CHECK(h.available);
     CHECK(h.samples == 10);
     CHECK(h.columns.size() == ui::Screen::sparkline_columns());
@@ -83,7 +83,7 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
   display2.tap(580, 119);
   app2.process_events();
   REQUIRE(app2.view_model().overlay.has_value());
-  CHECK_FALSE(app2.view_model().overlay_history.available);
+  CHECK_FALSE(app2.view_model().overlay_history[0].available);
   CHECK(lv_obj_is_hidden(app2.screen().widgets().overlay_sparkline));
 }
 
@@ -105,7 +105,7 @@ TEST_CASE("the host samples history once per minute of its clock, as the panel d
   Readings wetter = fx.readings;
   wetter.by_entity["sensor.example_basil_moisture"].value = 40;
   app.set_readings(wetter, fx.now + 60);  // the next minute, same bucket: observed once more
-  const HistoryRing* ring = app.history().find(basil);
+  const HistoryRing* ring = app.history().find(basil, Role::Moisture);
   REQUIRE(ring != nullptr);
   CHECK(ring->code_at(0) == encode_moisture(35.0 / 55.0));  // (30 + 40) / 2, not (30*3 + 40) / 4
 }

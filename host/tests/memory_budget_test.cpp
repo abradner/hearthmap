@@ -317,7 +317,7 @@ void long_walk(hearthmap::ui::Worker* worker) {
         sprite_peak = std::max(sprite_peak, app.screen().pulse_counters().tile_bytes);
       }
       tap_pin(8 + static_cast<std::size_t>(round));
-      sparklines += app.view_model().overlay_history.available ? 1U : 0U;
+      sparklines += app.view_model().overlay_history[0].available ? 1U : 0U;
       run(300);
       display.tap(20, 780);
       (void)app.process_events();

@@ -196,13 +196,17 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   bool observed_once_ = false;
   struct SeedTarget {
     std::size_t pin = 0;
+    hm::Role role = hm::Role::Moisture;
     const char* entity = nullptr;  ///< into the config, which lives as long as the component
   };
   std::vector<SeedTarget> seed_targets_;
   std::unique_ptr<HistorySeeder> seeder_;
   uint32_t seed_ok_ = 0;       ///< this round: plants seeded
   uint32_t seed_buckets_ = 0;  ///< this round: buckets filled
-  uint32_t seed_failed_ = 0;   ///< this round: refused, empty or unreadable replies
+  uint32_t seed_failed_ = 0;
+  uint32_t seed_empty_ = 0;  ///< this round: answered, no statistics
+  uint32_t seed_started_ms_ =
+      0;  ///< this round: when it started   ///< this round: refused, empty or unreadable replies
 
   hm::Rgb565* heat_pixels_ = nullptr;  ///< rasterizer().pixel_count() pixels, from the port.
   hm::Rgb565* heat_back_ = nullptr;    ///< The second buffer frames render into.

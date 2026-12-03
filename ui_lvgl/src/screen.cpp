@@ -1116,7 +1116,7 @@ struct Screen::Impl {
   // bucket completes, a seed lands): never animated (D-081).
   void update_sparkline(const ViewModel& vm) {
     if (w.overlay_sparkline == nullptr || !vm.overlay) return;
-    const HistoryView& h = vm.overlay_history;
+    const HistoryView& h = vm.overlay_history[0];
     const auto n = static_cast<std::size_t>(detail::kSparklineWidth);
     if (!h.available || h.columns.size() != n) {
       show_spark_image(false);

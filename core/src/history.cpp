@@ -19,20 +19,32 @@ std::int64_t bucket_of(Timestamp t, std::uint32_t seconds) {
   return q;
 }
 
-int clamp_permille(int v) {
-  return std::min(1000, std::max(0, v));
-}
-
 }  // namespace
 
-HistoryCode encode_moisture(double fraction) {
-  if (!std::isfinite(fraction)) return kHistoryMissing;
-  const double f = std::min(1.0, std::max(0.0, fraction));
-  return static_cast<HistoryCode>(std::lround(f * kHistoryFull));
+HistoryCode HistoryEncoding::encode(double value) const {
+  if (!std::isfinite(value) || !(step > 0.0)) return kHistoryMissing;
+  const double c = std::round((value - origin) / step);
+  return static_cast<HistoryCode>(std::min<double>(kHistoryFull, std::max(0.0, c)));
 }
 
-HistoryRing::HistoryRing(HistoryCode* storage, std::size_t buckets, std::uint32_t bucket_seconds) {
+HistoryEncoding history_encoding(Role role, TemperatureUnit unit) {
+  switch (role) {
+    case Role::Temperature:
+      return unit == TemperatureUnit::Fahrenheit ? HistoryEncoding{14.0, 0.45}
+                                                 : HistoryEncoding{-10.0, 0.25};
+    case Role::Humidity: return HistoryEncoding{0.0, 0.4};
+    default: return HistoryEncoding{0.0, 1.0 / kHistoryFull};
+  }
+}
+
+HistoryCode encode_moisture(double fraction) {
+  return history_encoding(Role::Moisture, TemperatureUnit::Celsius).encode(fraction);
+}
+
+HistoryRing::HistoryRing(HistoryCode* storage, std::size_t buckets, std::uint32_t bucket_seconds,
+                         HistoryEncoding encoding) {
   if (storage == nullptr || buckets == 0 || buckets > 65535 || bucket_seconds == 0) return;
+  encoding_ = encoding;
   storage_ = storage;
   buckets_ = buckets;
   bucket_seconds_ = bucket_seconds;
@@ -76,21 +88,22 @@ bool HistoryRing::advance(Timestamp now) {
   return true;
 }
 
-void HistoryRing::observe(Timestamp now, double fraction) {
+void HistoryRing::observe(Timestamp now, double value) {
   advance(now);
-  if (!attached() || !std::isfinite(fraction) || !present_) return;
+  if (!attached() || !std::isfinite(value) || !present_) return;
   if (bucket_of(now, bucket_seconds_) != *present_) return;  // an earlier bucket: ignored
-  const double f = std::min(1.0, std::max(0.0, fraction));
-  sum_ += f;
+  const double lo = encoding_.origin;
+  const double hi = encoding_.decode(kHistoryFull);
+  sum_ += std::min(hi, std::max(lo, value));
   ++count_;
-  slot(*present_) = encode_moisture(sum_ / count_);
+  slot(*present_) = encoding_.encode(sum_ / count_);
 }
 
 std::size_t HistoryRing::seed(Timestamp now, Timestamp start, std::uint32_t span_seconds,
-                              double fraction) {
+                              double value) {
   advance(now);
   if (!attached() || !present_ || span_seconds == 0) return 0;
-  const HistoryCode code = encode_moisture(fraction);
+  const HistoryCode code = encoding_.encode(value);
   if (code == kHistoryMissing) return 0;
   const std::int64_t s = static_cast<std::int64_t>(bucket_seconds_);
   // `start` may come from a reply's text: refuse anything that cannot reach the window before
@@ -135,118 +148,254 @@ std::optional<std::int64_t> HistoryRing::present_bucket() const {
   return present_;
 }
 
-bool keeps_history(const Pin& pin) {
-  return primary_role(pin.kind) == Role::Moisture;
+const HistoryRing* History::find(std::size_t pin, Role role) const {
+  for (const HistorySeries& s : series) {
+    if (s.pin == pin && s.role == role && s.ring.attached()) return &s.ring;
+  }
+  return nullptr;
+}
+
+HistoryRing* History::find(std::size_t pin, Role role) {
+  for (HistorySeries& s : series) {
+    if (s.pin == pin && s.role == role && s.ring.attached()) return &s.ring;
+  }
+  return nullptr;
+}
+
+namespace {
+
+bool binds(const Pin& pin, Role role) {
+  for (const EntityBinding& b : pin.entities) {
+    if (b.role == role) return true;
+  }
+  return false;
+}
+
+// Tenths of the display unit (HistoryView).
+int tenths(Role role, double value) {
+  return static_cast<int>(std::lround(value * (role == Role::Moisture ? 1000.0 : 10.0)));
+}
+
+// The encoding's range in tenths of the display unit.
+std::pair<int, int> range_tenths(Role role, TemperatureUnit unit) {
+  const HistoryEncoding e = history_encoding(role, unit);
+  return {tenths(role, e.origin), tenths(role, e.decode(kHistoryFull))};
+}
+
+}  // namespace
+
+std::size_t history_roles(const Pin& pin, std::array<Role, 2>& out) {
+  std::size_t n = 0;
+  if (primary_role(pin.kind) == Role::Moisture) {
+    if (binds(pin, Role::Moisture)) out[n++] = Role::Moisture;
+  } else if (pin.kind == PinKind::Temperature || pin.kind == PinKind::Humidity) {
+    for (Role r : {Role::Temperature, Role::Humidity}) {
+      if (binds(pin, r)) out[n++] = r;
+    }
+  }
+  return n;
+}
+
+void history_series(const Config& config, std::vector<HistorySeries>& out) {
+  out.clear();
+  std::array<Role, 2> roles{};
+  for (const bool moisture : {true, false}) {
+    for (std::size_t i = 0; i < config.pins.size(); ++i) {
+      const std::size_t n = history_roles(config.pins[i], roles);
+      for (std::size_t k = 0; k < n; ++k) {
+        if ((roles[k] == Role::Moisture) != moisture) continue;
+        HistorySeries s;
+        s.pin = i;
+        s.role = roles[k];
+        out.push_back(s);
+      }
+    }
+  }
 }
 
 void observe_history(const Config& config, const Readings& readings, Timestamp now,
                      History& history) {
-  for (std::size_t i = 0; i < config.pins.size(); ++i) {
-    HistoryRing* ring = history.find(i);
-    if (ring == nullptr) continue;
-    const Pin& pin = config.pins[i];
-    const std::optional<Assessment> a = assess(config, pin, Role::Moisture, readings, now);
+  for (HistorySeries& s : history.series) {
+    if (!s.ring.attached() || s.pin >= config.pins.size()) continue;
+    const std::optional<Assessment> a = assess(config, config.pins[s.pin], s.role, readings, now);
     if (a && a->freshness == Freshness::Fresh && a->value) {
-      ring->observe(now, 1.0 - *a->value);
+      s.ring.observe(now, s.role == Role::Moisture ? 1.0 - *a->value : *a->value);
     } else {
-      ring->advance(now);
+      s.ring.advance(now);
     }
   }
 }
 
 void advance_history(History& history, Timestamp now) {
-  for (HistoryRing& ring : history.rings) ring.advance(now);
+  for (HistorySeries& s : history.series) s.ring.advance(now);
 }
 
-std::size_t seed_history(const Config& config, std::size_t pin_index, Timestamp now,
+std::size_t seed_history(const Config& config, std::size_t pin_index, Role role, Timestamp now,
                          Timestamp start, std::uint32_t span_seconds, double raw,
                          History& history) {
-  HistoryRing* ring = history.find(pin_index);
+  HistoryRing* ring = history.find(pin_index, role);
   if (ring == nullptr || pin_index >= config.pins.size()) return 0;
-  const Pin& pin = config.pins[pin_index];
-  if (!pin.calibration) return 0;
-  const std::optional<double> f = moisture_fraction(*pin.calibration, raw);
-  if (!f) return 0;
-  return ring->seed(now, start, span_seconds, *f);
+  double value = raw;
+  if (role == Role::Moisture) {
+    const Pin& pin = config.pins[pin_index];
+    if (!pin.calibration) return 0;
+    const std::optional<double> f = moisture_fraction(*pin.calibration, raw);
+    if (!f) return 0;
+    value = *f;
+  }
+  return ring->seed(now, start, span_seconds, value);
 }
 
-void history_view(const HistoryRing& ring, Timestamp now, std::size_t columns,
-                  std::optional<std::pair<std::int16_t, std::int16_t>> band, HistoryView& out) {
+int history_min_span(Role role, TemperatureUnit unit) {
+  switch (role) {
+    case Role::Temperature: return unit == TemperatureUnit::Fahrenheit ? 72 : 40;
+    case Role::Humidity: return 200;
+    default: return 100;
+  }
+}
+
+void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec& spec,
+                  HistoryView& out) {
   out.columns.clear();
+  out.kept = ring.attached();
+  out.role = spec.role;
   out.available = false;
   out.samples = 0;
-  out.band = band;
-  out.scale_min = 0;
-  out.scale_max = 1000;
+  out.band = spec.band;
+  out.day_ticks = 0;
+  const auto [range_lo, range_hi] = range_tenths(spec.role, spec.unit);
+  out.scale_min = static_cast<std::int16_t>(range_lo);
+  out.scale_max = static_cast<std::int16_t>(range_hi);
+  out.low = out.high = out.latest = 0;
+  out.low_column = out.high_column = out.latest_column = 0;
   const std::optional<std::int64_t> present = ring.present_bucket();
-  if (!ring.attached() || !present) return;
+  if (!ring.attached() || !present || spec.columns == 0) return;
+  const std::size_t columns = spec.columns;
+  const std::size_t window = ring.buckets();
+  const auto bs = static_cast<std::int64_t>(ring.bucket_seconds());
   // How far `now` has moved past the ring's present: that many more buckets are complete.
   const std::int64_t now_bucket = bucket_of(now, ring.bucket_seconds());
   const std::int64_t shift = std::max<std::int64_t>(0, now_bucket - *present);
-  const std::size_t window = ring.buckets();
+
+  // Day ticks: local midnights strictly inside the window [start, end).
+  const std::int64_t start_t = (now_bucket - static_cast<std::int64_t>(window)) * bs;
+  const std::int64_t span_t = static_cast<std::int64_t>(window) * bs;
+  {
+    const std::int64_t off = spec.utc_offset_seconds;
+    std::int64_t day = bucket_of(start_t + off, 86400) + 1;  // the first local midnight after start
+    for (; out.day_ticks < kHistoryMaxDayTicks; ++day) {
+      const std::int64_t m = day * 86400 - off;
+      if (m >= start_t + span_t) break;
+      out.day_tick_columns[out.day_ticks] =
+          static_cast<std::int16_t>((m - start_t) * static_cast<std::int64_t>(columns) / span_t);
+      out.day_tick_weekdays[out.day_ticks] = static_cast<std::uint8_t>(((day % 7) + 7 + 3) % 7);
+      ++out.day_ticks;
+    }
+  }
+
   // Index i, oldest first (0 .. window-1), is the bucket (window - i) buckets before `now`'s,
   // which is ring age (window - i) - shift. Age 0 (the ring's present) is reached only once
   // `now` has passed it (shift >= 1); a negative age is a bucket the ring has not reached.
-  auto code_of = [&](std::size_t i) -> HistoryCode {
-    const std::int64_t age_now = static_cast<std::int64_t>(window - i);
-    const std::int64_t age = age_now - shift;
-    if (age < 0) return kHistoryMissing;
-    return ring.code_at(static_cast<std::size_t>(age));
+  const HistoryEncoding& enc = ring.encoding();
+  auto value_of = [&](std::size_t i) -> std::optional<int> {
+    const std::int64_t age = static_cast<std::int64_t>(window - i) - shift;
+    if (age < 0) return std::nullopt;
+    const HistoryCode code = ring.code_at(static_cast<std::size_t>(age));
+    if (code == kHistoryMissing) return std::nullopt;
+    return tenths(spec.role, enc.decode(code));
+  };
+  auto bucket_range = [&](std::size_t c) {
+    if (columns >= window) {
+      const std::size_t b = ((2 * c + 1) * window) / (2 * columns);  // the bucket under the centre
+      return std::make_pair(b, b + 1);
+    }
+    return std::make_pair(c * window / columns, (c + 1) * window / columns);
   };
   std::size_t samples = 0;
-  for (std::size_t i = 0; i < window; ++i) samples += code_of(i) != kHistoryMissing ? 1U : 0U;
+  std::size_t low_i = 0;
+  std::size_t high_i = 0;
+  std::size_t latest_i = 0;
+  int low = 0;
+  int high = 0;
+  for (std::size_t i = 0; i < window; ++i) {
+    const std::optional<int> v = value_of(i);
+    if (!v) continue;
+    if (samples == 0 || *v < low) {
+      low = *v;
+      low_i = i;
+    }
+    if (samples == 0 || *v > high) {
+      high = *v;
+      high_i = i;
+    }
+    latest_i = i;
+    ++samples;
+  }
   out.samples = samples;
-  if (samples < 2 || columns == 0) return;
+  if (samples < 2) return;
 
   out.columns.resize(columns);
-  int lo = 1000;
-  int hi = 0;
+  bool low_set = false;
+  bool high_set = false;
+  bool latest_set = false;
   for (std::size_t c = 0; c < columns; ++c) {
-    std::size_t first = 0;
-    std::size_t last = 0;  // exclusive
-    if (columns >= window) {
-      first = ((2 * c + 1) * window) / (2 * columns);  // the bucket under the column's centre
-      last = first + 1;
-    } else {
-      first = c * window / columns;
-      last = (c + 1) * window / columns;
-    }
+    const auto [first, last] = bucket_range(c);
     int sum = 0;
     int n = 0;
     for (std::size_t i = first; i < last; ++i) {
-      const HistoryCode code = code_of(i);
-      if (code == kHistoryMissing) continue;
-      sum += moisture_permille(code);
-      ++n;
+      const std::optional<int> v = value_of(i);
+      if (v) {
+        sum += *v;
+        ++n;
+      }
+      // The first column showing each marked bucket.
+      if (!low_set && i == low_i) {
+        out.low_column = static_cast<std::int16_t>(c);
+        low_set = true;
+      }
+      if (!high_set && i == high_i) {
+        out.high_column = static_cast<std::int16_t>(c);
+        high_set = true;
+      }
+      if (!latest_set && i == latest_i) {
+        out.latest_column = static_cast<std::int16_t>(c);
+        latest_set = true;
+      }
     }
     if (n == 0) {
       out.columns[c] = kSparkGap;
       continue;
     }
-    const int v = (sum + n / 2) / n;
-    out.columns[c] = static_cast<std::int16_t>(v);
-    lo = std::min(lo, v);
-    hi = std::max(hi, v);
+    // Round half away from zero (temperatures can be negative).
+    const int m = sum >= 0 ? (sum + n / 2) / n : -((-sum + n / 2) / n);
+    out.columns[c] = static_cast<std::int16_t>(m);
   }
-  if (band) {
-    lo = std::min(lo, clamp_permille(band->first));
-    hi = std::max(hi, clamp_permille(band->second));
+  out.low = static_cast<std::int16_t>(low);
+  out.high = static_cast<std::int16_t>(high);
+  out.latest = static_cast<std::int16_t>(value_of(latest_i).value_or(0));
+
+  int lo = low;
+  int hi = high;
+  if (spec.role == Role::Moisture && spec.band) {  // the happy band is always in view
+    lo = std::min(lo, std::max(range_lo, static_cast<int>(spec.band->first)));
+    hi = std::max(hi, std::min(range_hi, static_cast<int>(spec.band->second)));
   }
-  if (hi - lo < kHistoryMinSpan) {
+  const int min_span = history_min_span(spec.role, spec.unit);
+  if (hi - lo < min_span) {
     const int mid = (lo + hi) / 2;
-    lo = mid - kHistoryMinSpan / 2;
-    hi = lo + kHistoryMinSpan;
-    if (lo < 0) {
-      lo = 0;
-      hi = kHistoryMinSpan;
-    } else if (hi > 1000) {
-      hi = 1000;
-      lo = 1000 - kHistoryMinSpan;
+    lo = mid - min_span / 2;
+    hi = lo + min_span;
+    if (lo < range_lo) {
+      lo = range_lo;
+      hi = range_lo + min_span;
+    } else if (hi > range_hi) {
+      hi = range_hi;
+      lo = range_hi - min_span;
     }
   }
   const int pad = (hi - lo) / 10;
-  out.scale_min = static_cast<std::int16_t>(clamp_permille(lo - pad));
-  out.scale_max = static_cast<std::int16_t>(clamp_permille(hi + pad));
+  out.scale_min = static_cast<std::int16_t>(std::max(range_lo, lo - pad));
+  out.scale_max = static_cast<std::int16_t>(std::min(range_hi, hi + pad));
   out.available = true;
 }
 

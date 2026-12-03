@@ -1635,3 +1635,27 @@ reconnect, when a reply to the old request can no longer arrive.
 **Would change if:** Home Assistant offers a per-action grant or a history action; the panel
 wants finer seeded data; or the owner wants the history to survive a reboot without Home
 Assistant (then persist the rings in flash).
+**Amended (round 2, the owner's first look on the panel: the graph was too flat to read, and
+climate sensors had none).** (1) **Climate series.** Temperature and humidity pins keep a series
+for temperature and for humidity where they bind them, in the same ring shape (7 days of 30-minute
+buckets, one byte each, 255 for no data). Each quantity has a fixed range of 251 steps
+(`history_encoding()`): moisture 0..1 of the calibrated span in steps of 0.004; temperature
+-10 to 52.5 °C in 0.25 °C steps (a Fahrenheit config stores the same physical range, 14 to
+126.5 °F in 0.45 °F steps; core does not convert units, D-011, so the range follows
+`temperature_unit`); humidity 0 to 100 % in 0.4 % steps. Core had no range that fits: the layer
+bands' scales are comfort-centred and narrower than an outdoor sensor's week. Values beyond a
+range are clamped to its end. `history_series()` lists every series, plants first, then climate
+pins in pin order, temperature before humidity; the panel stores and seeds them in that order.
+`History` is now a list of (pin, role, ring), found by `find(pin, role)`. Climate graphs
+auto-range to the window's samples with a minimum span (4 °C or 7.2 °F; 20 %) and shade the
+layer's comfort band where it falls in range, not pulling it into the scale (moisture still
+always shows the happy band); a pin in an outdoor room gets no band (D-006).
+(2) **Two graphs.** `ViewModel::overlay_history` holds two graphs. A climate pin's main graph is
+the quantity of the layer being looked at (or its primary role's on a layer it does not feed),
+the second the other quantity, drawn smaller. Chosen over two equal stacked graphs: the tap came
+from a layer, so its quantity deserves the size a plant's graph gets, and the other stays visible
+without halving both. (3) Each graph also carries the window's low, high and newest samples and
+the columns they fall in, and the local midnights inside the window with their weekdays (the
+embedder passes the UTC offset: ESPHome's `ESPTime::timezone_offset()` on the panel). The gap
+marker is now -32768 (temperatures have negative tenths). Columns are tenths of each quantity's
+display unit (moisture in permille, as before).

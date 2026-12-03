@@ -27,9 +27,35 @@ constexpr Timestamp kT0 = 1768467600 - 1768467600 % kBucket;
 struct Ring {
   std::vector<HistoryCode> storage;
   HistoryRing ring;
-  explicit Ring(std::size_t buckets, std::uint32_t seconds = kBucket)
-      : storage(HistoryRing::storage_size(buckets), 0), ring(storage.data(), buckets, seconds) {}
+  explicit Ring(std::size_t buckets, std::uint32_t seconds = kBucket,
+                HistoryEncoding encoding = HistoryEncoding{})
+      : storage(HistoryRing::storage_size(buckets), 0),
+        ring(storage.data(), buckets, seconds, encoding) {}
 };
+
+// Every series of `config` attached to one block, as an embedder does.
+struct Kept {
+  std::vector<HistoryCode> storage;
+  History h;
+  Kept(const Config& c, std::size_t buckets) {
+    history_series(c, h.series);
+    const std::size_t each = HistoryRing::storage_size(buckets);
+    storage.assign(h.series.size() * each, 0);
+    for (std::size_t i = 0; i < h.series.size(); ++i) {
+      h.series[i].ring = HistoryRing(storage.data() + i * each, buckets, kBucket,
+                                     history_encoding(h.series[i].role, c.temperature_unit));
+    }
+  }
+  HistoryRing& ring(std::size_t pin, Role role) { return *h.find(pin, role); }
+};
+
+HistoryViewSpec spec(std::size_t columns,
+                     std::optional<std::pair<std::int16_t, std::int16_t>> band = std::nullopt) {
+  HistoryViewSpec s;
+  s.columns = columns;
+  s.band = band;
+  return s;
+}
 
 }  // namespace
 
@@ -153,26 +179,16 @@ TEST_CASE("observe_history: fresh moisture is observed as 1 - thirst; stale reco
   Readings readings = flat_all_ok();
   const std::size_t basil = pin_index(config, "plant_basil");
   REQUIRE(basil < config.pins.size());
-  History h;
-  h.rings.resize(config.pins.size());
-  std::vector<std::vector<HistoryCode>> storage(config.pins.size());
-  std::size_t kept = 0;
-  for (std::size_t i = 0; i < config.pins.size(); ++i) {
-    if (!keeps_history(config.pins[i])) continue;
-    ++kept;
-    storage[i].resize(HistoryRing::storage_size(8));
-    h.rings[i] = HistoryRing(storage[i].data(), 8, kBucket);
-  }
-  CHECK(kept >= 2);                            // the example's plants and its soil probe
-  CHECK_FALSE(keeps_history(config.pins[0]));  // a climate pin (positive control: not all pins)
+  Kept k(config, 8);
+  History& h = k.h;
   observe_history(config, readings, kFlatNow, h);
   // Basil reads 30 on a 0..55 calibration: moisture 30/55.
-  CHECK(h.rings[basil].code_at(0) == encode_moisture(30.0 / 55.0));
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == encode_moisture(30.0 / 55.0));
   // Unavailable: nothing observed, the bucket stays a gap.
   readings.by_entity["sensor.example_basil_moisture"].state = ReadingState::Unavailable;
   observe_history(config, readings, kFlatNow + kBucket, h);
-  CHECK(h.rings[basil].code_at(0) == kHistoryMissing);
-  CHECK(h.rings[basil].code_at(1) == encode_moisture(30.0 / 55.0));
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
+  CHECK(k.ring(basil, Role::Moisture).code_at(1) == encode_moisture(30.0 / 55.0));
 }
 
 TEST_CASE("seed_history converts raw values with the pin's calibration") {
@@ -182,42 +198,43 @@ TEST_CASE("seed_history converts raw values with the pin's calibration") {
   config.pins[basil].calibration->wet = 1200;
   config.pins[basil].calibration->happy_min.reset();
   config.pins[basil].calibration->happy_max.reset();
-  History h;
-  h.rings.resize(config.pins.size());
-  std::vector<HistoryCode> storage(HistoryRing::storage_size(8));
-  h.rings[basil] = HistoryRing(storage.data(), 8, kBucket);
+  Kept k(config, 8);
+  History& h = k.h;
   const Timestamp now = kT0 + 8 * kBucket;
-  CHECK(seed_history(config, basil, now, kT0 + 2 * kBucket, 2 * kBucket, 2000, h) == 2);
-  CHECK(h.rings[basil].code_at(6) == encode_moisture(0.5));
-  CHECK(h.rings[basil].code_at(5) == encode_moisture(0.5));
-  // A pin with no ring, and a value that does not convert, fill nothing.
-  CHECK(seed_history(config, 0, now, kT0, kBucket, 50, h) == 0);
-  CHECK(seed_history(config, basil, now, kT0, kBucket, std::nan(""), h) == 0);
+  CHECK(seed_history(config, basil, Role::Moisture, now, kT0 + 2 * kBucket, 2 * kBucket, 2000, h) ==
+        2);
+  CHECK(k.ring(basil, Role::Moisture).code_at(6) == encode_moisture(0.5));
+  CHECK(k.ring(basil, Role::Moisture).code_at(5) == encode_moisture(0.5));
+  // A series that does not exist, and a value that does not convert, fill nothing.
+  const std::size_t air = pin_index(config, "air_living");
+  CHECK(seed_history(config, air, Role::Co2, now, kT0, kBucket, 500, h) == 0);
+  CHECK(seed_history(config, basil, Role::Temperature, now, kT0, kBucket, 20, h) == 0);
+  CHECK(seed_history(config, basil, Role::Moisture, now, kT0, kBucket, std::nan(""), h) == 0);
 }
 
 TEST_CASE("history_view: fewer than two samples is not a sparkline") {
   Ring r(8);
   HistoryView v;
-  history_view(r.ring, kT0, 16, std::nullopt, v);
+  history_view(r.ring, kT0, spec(16), v);
   CHECK_FALSE(v.available);
   r.ring.observe(kT0, 0.5);
   r.ring.advance(kT0 + kBucket);
-  history_view(r.ring, kT0 + kBucket, 16, std::nullopt, v);
+  history_view(r.ring, kT0 + kBucket, spec(16), v);
   CHECK_FALSE(v.available);
   CHECK(v.columns.empty());
   CHECK(v.samples == 1);
   r.ring.observe(kT0 + kBucket, 0.6);
-  history_view(r.ring, kT0 + kBucket + 60, 16, std::nullopt, v);
+  history_view(r.ring, kT0 + kBucket + 60, spec(16), v);
   CHECK_FALSE(v.available);  // the second is in progress: not yet a completed sample
   // Once `now` has passed its bucket it is complete, whether or not the ring was advanced.
-  history_view(r.ring, kT0 + 2 * kBucket, 16, std::nullopt, v);
+  history_view(r.ring, kT0 + 2 * kBucket, spec(16), v);
   CHECK(v.available);
   CHECK(v.samples == 2);
   // Far enough on, the older one has left the window (8 buckets).
-  history_view(r.ring, kT0 + 9 * kBucket, 16, std::nullopt, v);
+  history_view(r.ring, kT0 + 9 * kBucket, spec(16), v);
   CHECK(v.samples == 1);
   CHECK_FALSE(v.available);
-  history_view(r.ring, kT0 + 2 * kBucket, 0, std::nullopt, v);
+  history_view(r.ring, kT0 + 2 * kBucket, spec(0), v);
   CHECK_FALSE(v.available);
 }
 
@@ -229,7 +246,7 @@ TEST_CASE("history_view: more columns than buckets take the bucket under their c
   r.ring.observe(kT0 + 3 * kBucket, 1.0);
   r.ring.advance(kT0 + 4 * kBucket);
   HistoryView v;
-  history_view(r.ring, kT0 + 4 * kBucket, 8, std::nullopt, v);
+  history_view(r.ring, kT0 + 4 * kBucket, spec(8), v);
   REQUIRE(v.available);
   REQUIRE(v.columns.size() == 8);
   const std::vector<std::int16_t> want{0, 0, kSparkGap, kSparkGap, 500, 500, 1000, 1000};
@@ -245,7 +262,7 @@ TEST_CASE("history_view: fewer columns than buckets average the buckets they cov
   r.ring.observe(kT0 + 4 * kBucket, 0.6);
   r.ring.advance(kT0 + 6 * kBucket);
   HistoryView v;
-  history_view(r.ring, kT0 + 6 * kBucket, 3, std::nullopt, v);
+  history_view(r.ring, kT0 + 6 * kBucket, spec(3), v);
   REQUIRE(v.available);
   const std::vector<std::int16_t> want{300, kSparkGap, 600};
   CHECK(v.columns == want);
@@ -258,13 +275,13 @@ TEST_CASE("history_view: the scale holds the samples and the band, padded, at le
   r.ring.advance(kT0 + 4 * kBucket);
   HistoryView v;
   // Samples 400..600: span 200, padded by 20 each side.
-  history_view(r.ring, kT0 + 4 * kBucket, 4, std::nullopt, v);
+  history_view(r.ring, kT0 + 4 * kBucket, spec(4), v);
   CHECK(v.scale_min == 380);
   CHECK(v.scale_max == 620);
   CHECK_FALSE(v.band.has_value());
   // A band below the samples widens the range: 300..600, span 300, pad 30.
-  history_view(r.ring, kT0 + 4 * kBucket, 4, std::make_pair<std::int16_t, std::int16_t>(300, 450),
-               v);
+  history_view(r.ring, kT0 + 4 * kBucket,
+               spec(4, std::make_pair<std::int16_t, std::int16_t>(300, 450)), v);
   CHECK(v.scale_min == 270);
   CHECK(v.scale_max == 630);
   REQUIRE(v.band.has_value());
@@ -275,7 +292,7 @@ TEST_CASE("history_view: the scale holds the samples and the band, padded, at le
   f.ring.observe(kT0, 0.5);
   f.ring.observe(kT0 + kBucket, 0.5);
   f.ring.advance(kT0 + 2 * kBucket);
-  history_view(f.ring, kT0 + 2 * kBucket, 4, std::nullopt, v);
+  history_view(f.ring, kT0 + 2 * kBucket, spec(4), v);
   CHECK(v.scale_min == 440);
   CHECK(v.scale_max == 560);
   // At the edges the range stays inside 0..1000.
@@ -283,28 +300,29 @@ TEST_CASE("history_view: the scale holds the samples and the band, padded, at le
   w.ring.observe(kT0, 1.0);
   w.ring.observe(kT0 + kBucket, 0.98);
   w.ring.advance(kT0 + 2 * kBucket);
-  history_view(w.ring, kT0 + 2 * kBucket, 4, std::nullopt, v);
+  history_view(w.ring, kT0 + 2 * kBucket, spec(4), v);
   CHECK(v.scale_max == 1000);
   CHECK(v.scale_min >= 0);
-  CHECK(v.scale_max - v.scale_min >= kHistoryMinSpan);
+  CHECK(v.scale_max - v.scale_min >= history_min_span(Role::Moisture, TemperatureUnit::Celsius));
 }
 
 TEST_CASE("the overlay carries the open plant's history, reduced to the UI's columns") {
   const Config config = flat_config();
   const Readings readings = flat_all_ok();
   const std::size_t basil = pin_index(config, "plant_basil");
-  History h;
-  h.rings.resize(config.pins.size());
-  std::vector<HistoryCode> storage(HistoryRing::storage_size(kDefaultHistoryBuckets));
-  h.rings[basil] = HistoryRing(storage.data(), kDefaultHistoryBuckets, kBucket);
+  Kept kept(config, kDefaultHistoryBuckets);
+  History& h = kept.h;
   const Timestamp start = kFlatNow - 10 * static_cast<Timestamp>(kBucket);
   for (int k = 0; k < 10; ++k)
-    h.rings[basil].observe(start + static_cast<Timestamp>(k) * kBucket, 0.1 * k);
+    kept.ring(basil, Role::Moisture).observe(start + static_cast<Timestamp>(k) * kBucket, 0.1 * k);
   UiState ui{Layer::Soil, std::string("plant_basil")};
   ViewModel vm;
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&h, 592});
   REQUIRE(vm.overlay.has_value());
-  const HistoryView& hv = vm.overlay_history;
+  const HistoryView& hv = vm.overlay_history[0];
+  CHECK(hv.kept);
+  CHECK(hv.role == Role::Moisture);
+  CHECK_FALSE(vm.overlay_history[1].kept);  // a plant keeps one series
   CHECK(hv.available);
   CHECK(hv.columns.size() == 592);
   CHECK(hv.samples == 10);
@@ -321,12 +339,14 @@ TEST_CASE("the overlay carries the open plant's history, reduced to the UI's col
         static_cast<std::int16_t>(std::lround((1.0 - row->assessment.band->comfort_max) * 1000.0)));
   CHECK(hv.band->second ==
         static_cast<std::int16_t>(std::lround((1.0 - row->assessment.band->comfort_min) * 1000.0)));
-  // No source, or a pin with no ring: no history.
+  // No source, or a pin that keeps no series: no history.
   build_view_model(config, readings, kFlatNow, ui, vm);
-  CHECK_FALSE(vm.overlay_history.available);
-  UiState climate{Layer::Soil, config.pins[0].id};
-  build_view_model(config, readings, kFlatNow, climate, vm, HistorySource{&h, 592});
-  CHECK_FALSE(vm.overlay_history.available);
+  CHECK_FALSE(vm.overlay_history[0].available);
+  CHECK_FALSE(vm.overlay_history[0].kept);
+  UiState air{Layer::Soil, std::string("air_living")};
+  build_view_model(config, readings, kFlatNow, air, vm, HistorySource{&h, 592});
+  CHECK_FALSE(vm.overlay_history[0].kept);
+  CHECK_FALSE(vm.overlay_history[0].available);
 }
 
 TEST_CASE("seeding refuses starts outside the window before any arithmetic on them") {
@@ -362,15 +382,12 @@ TEST_CASE("a clock stepped back by more than the window resets the ring, so it w
 TEST_CASE("advance_history moves every ring on without observing anything") {
   const Config config = flat_config();
   const std::size_t basil = pin_index(config, "plant_basil");
-  History h;
-  h.rings.resize(config.pins.size());
-  std::vector<HistoryCode> storage(HistoryRing::storage_size(8));
-  h.rings[basil] = HistoryRing(storage.data(), 8, kBucket);
-  observe_history(config, flat_all_ok(), kFlatNow, h);
-  advance_history(h, kFlatNow + 3 * static_cast<Timestamp>(kBucket));
-  CHECK(h.rings[basil].code_at(0) == kHistoryMissing);
-  CHECK(h.rings[basil].code_at(1) == kHistoryMissing);
-  CHECK(h.rings[basil].code_at(3) == encode_moisture(30.0 / 55.0));
+  Kept k(config, 8);
+  observe_history(config, flat_all_ok(), kFlatNow, k.h);
+  advance_history(k.h, kFlatNow + 3 * static_cast<Timestamp>(kBucket));
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
+  CHECK(k.ring(basil, Role::Moisture).code_at(1) == kHistoryMissing);
+  CHECK(k.ring(basil, Role::Moisture).code_at(3) == encode_moisture(30.0 / 55.0));
 }
 
 TEST_CASE("a span shorter than a bucket fills the bucket containing its start, never the next") {
@@ -385,4 +402,193 @@ TEST_CASE("a span shorter than a bucket fills the bucket containing its start, n
   CHECK(r.seed(7200, 3600, 1800, 0.2) == 1);
   CHECK(r.code_at(2) == encode_moisture(0.2));
   CHECK(r.code_at(3) == kHistoryMissing);
+}
+
+// ---- climate series (D-081, round 2) ---------------------------------------------------------
+
+TEST_CASE("each quantity has a fixed range of 251 steps") {
+  const HistoryEncoding c = history_encoding(Role::Temperature, TemperatureUnit::Celsius);
+  CHECK(c.encode(-10.0) == 0);
+  CHECK(c.encode(52.5) == kHistoryFull);
+  CHECK(c.encode(21.0) == 124);  // 31 / 0.25
+  CHECK(c.encode(-40.0) == 0);   // clamped
+  CHECK(c.encode(80.0) == kHistoryFull);
+  CHECK(c.decode(124) == doctest::Approx(21.0));
+  const HistoryEncoding f = history_encoding(Role::Temperature, TemperatureUnit::Fahrenheit);
+  CHECK(f.encode(14.0) == 0);
+  CHECK(f.encode(126.5) == kHistoryFull);
+  CHECK(f.decode(124) == doctest::Approx(69.8));
+  const HistoryEncoding h = history_encoding(Role::Humidity, TemperatureUnit::Celsius);
+  CHECK(h.encode(0.0) == 0);
+  CHECK(h.encode(100.0) == kHistoryFull);
+  CHECK(h.encode(52.0) == 130);
+  CHECK(h.encode(std::nan("")) == kHistoryMissing);
+  CHECK(history_encoding(Role::Moisture, TemperatureUnit::Celsius).encode(0.5) == 125);
+}
+
+TEST_CASE("series: plants first, then climate pins' temperature and humidity, in pin order") {
+  const Config config = flat_config();
+  std::vector<HistorySeries> s;
+  history_series(config, s);
+  std::size_t moisture = 0;
+  for (const Pin& p : config.pins) moisture += primary_role(p.kind) == Role::Moisture ? 1U : 0U;
+  REQUIRE(s.size() == moisture + 12);  // the example's 12 climate series
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    CHECK_FALSE(s[i].ring.attached());
+    CHECK((i < moisture) == (s[i].role == Role::Moisture));
+  }
+  const std::size_t living = pin_index(config, "clim_living");
+  const std::size_t kitchen = pin_index(config, "clim_kitchen");
+  const std::size_t bathroom = pin_index(config, "hum_bathroom");
+  CHECK(s[moisture].pin == living);
+  CHECK(s[moisture].role == Role::Temperature);
+  CHECK(s[moisture + 1].pin == living);
+  CHECK(s[moisture + 1].role == Role::Humidity);
+  CHECK(s[moisture + 2].pin == kitchen);  // temperature only
+  CHECK(s[moisture + 3].role == Role::Temperature);
+  // A humidity pin that binds temperature too: temperature first, whatever the binding order.
+  std::array<Role, 2> roles{};
+  REQUIRE(history_roles(config.pins[bathroom], roles) == 2);
+  CHECK(roles[0] == Role::Temperature);
+  CHECK(roles[1] == Role::Humidity);
+  CHECK(history_roles(config.pins[pin_index(config, "air_living")], roles) == 0);
+}
+
+TEST_CASE("climate series observe and seed their readings as given") {
+  const Config config = flat_config();
+  const Readings readings = flat_all_ok();
+  const std::size_t living = pin_index(config, "clim_living");
+  Kept k(config, 8);
+  observe_history(config, readings, kFlatNow, k.h);
+  const double t = readings.find("sensor.example_living_temperature")->value;
+  const double rh = readings.find("sensor.example_living_humidity")->value;
+  const HistoryEncoding ct = history_encoding(Role::Temperature, TemperatureUnit::Celsius);
+  const HistoryEncoding ch = history_encoding(Role::Humidity, TemperatureUnit::Celsius);
+  CHECK(k.ring(living, Role::Temperature).code_at(0) == ct.encode(t));
+  CHECK(k.ring(living, Role::Humidity).code_at(0) == ch.encode(rh));
+  const Timestamp now = kFlatNow + 4 * static_cast<Timestamp>(kBucket);
+  CHECK(seed_history(config, living, Role::Temperature, now, kFlatNow + kBucket, 3600, 19.5, k.h) ==
+        2);
+  CHECK(k.ring(living, Role::Temperature).code_at(3) == ct.encode(19.5));
+}
+
+TEST_CASE("climate graphs: tenths of the unit, auto-ranged with a minimum span, band clipped") {
+  Ring r(4, kBucket, history_encoding(Role::Temperature, TemperatureUnit::Celsius));
+  r.ring.observe(kT0, 21.0);
+  r.ring.observe(kT0 + kBucket, 21.5);
+  HistoryView v;
+  HistoryViewSpec sp = spec(4, std::make_pair<std::int16_t, std::int16_t>(200, 240));
+  sp.role = Role::Temperature;
+  history_view(r.ring, kT0 + 2 * kBucket, sp, v);
+  REQUIRE(v.available);
+  CHECK(v.kept);
+  CHECK(v.role == Role::Temperature);
+  CHECK(v.columns[2] == 210);
+  CHECK(v.columns[3] == 215);
+  // 21.0..21.5 is widened to 4 degrees around its middle (19.25..23.25), then padded by 0.4.
+  CHECK(v.scale_min == 188);
+  CHECK(v.scale_max == 236);
+  // The comfort band is not pulled into the scale; the UI shades what falls inside.
+  REQUIRE(v.band.has_value());
+  CHECK(v.band->second == 240);
+  CHECK(v.low == 210);
+  CHECK(v.high == 215);
+  CHECK(v.low_column == 2);
+  CHECK(v.high_column == 3);
+  CHECK(v.latest == 215);
+  CHECK(v.latest_column == 3);
+  // Humidity: at least 20 %.
+  Ring h(4, kBucket, history_encoding(Role::Humidity, TemperatureUnit::Celsius));
+  h.ring.observe(kT0, 50.0);
+  h.ring.observe(kT0 + kBucket, 52.0);
+  HistoryViewSpec hs = spec(4);
+  hs.role = Role::Humidity;
+  history_view(h.ring, kT0 + 2 * kBucket, hs, v);
+  CHECK(v.scale_max - v.scale_min == 240);  // 200 widened, padded by 20 each side
+  CHECK(history_min_span(Role::Temperature, TemperatureUnit::Fahrenheit) == 72);
+  CHECK(history_min_span(Role::Moisture, TemperatureUnit::Celsius) == 100);
+}
+
+TEST_CASE("graphs mark the window's extremes and its newest sample") {
+  Ring r(6);
+  r.ring.observe(kT0, 0.5);
+  r.ring.observe(kT0 + kBucket, 0.2);      // low
+  r.ring.observe(kT0 + 2 * kBucket, 0.9);  // high
+  r.ring.observe(kT0 + 4 * kBucket, 0.6);  // newest; bucket 5 is a gap
+  HistoryView v;
+  history_view(r.ring, kT0 + 6 * kBucket, spec(12), v);
+  REQUIRE(v.available);
+  CHECK(v.low == 200);
+  CHECK(v.high == 900);
+  CHECK(v.low_column == 2);  // bucket 1 under columns 2 and 3: the first
+  CHECK(v.high_column == 4);
+  CHECK(v.latest == 600);
+  CHECK(v.latest_column == 8);
+  CHECK(v.columns[10] == kSparkGap);
+}
+
+TEST_CASE("day ticks fall on local midnights, with the weekday each starts") {
+  Ring r(48);  // one day
+  r.ring.observe(kFlatNow - 3600, 0.5);
+  r.ring.observe(kFlatNow - 7200, 0.5);
+  HistoryView v;
+  // kFlatNow is Thursday 2026-01-15 09:00 UTC: the window starts at 09:00 on Wednesday, and
+  // midnight is 15 hours (30 buckets) in.
+  history_view(r.ring, kFlatNow, spec(48), v);
+  REQUIRE(v.day_ticks == 1);
+  CHECK(v.day_tick_columns[0] == 30);
+  CHECK(v.day_tick_weekdays[0] == 3);  // Thursday
+  // Ten hours ahead of UTC: local midnight is 14:00 UTC on Wednesday, 5 hours in.
+  HistoryViewSpec sp = spec(96);
+  sp.utc_offset_seconds = 10 * 3600;
+  history_view(r.ring, kFlatNow, sp, v);
+  REQUIRE(v.day_ticks == 1);
+  CHECK(v.day_tick_columns[0] == 20);
+  CHECK(v.day_tick_weekdays[0] == 3);
+  // A week holds seven midnights.
+  Ring w(kDefaultHistoryBuckets);
+  w.ring.observe(kFlatNow - 3600, 0.5);
+  w.ring.observe(kFlatNow - 7200, 0.5);
+  history_view(w.ring, kFlatNow, spec(580), v);
+  CHECK(v.day_ticks == 7);
+}
+
+TEST_CASE("a climate overlay's first graph follows the active layer; the second is the other") {
+  const Config config = flat_config();
+  const Readings readings = flat_all_ok();
+  Kept k(config, kDefaultHistoryBuckets);
+  observe_history(config, readings, kFlatNow - 3600, k.h);
+  observe_history(config, readings, kFlatNow - 1800, k.h);
+  ViewModel vm;
+  UiState ui{Layer::Humidity, std::string("clim_living")};
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  CHECK(vm.overlay_history[0].role == Role::Humidity);
+  CHECK(vm.overlay_history[1].role == Role::Temperature);
+  CHECK(vm.overlay_history[0].available);
+  CHECK(vm.overlay_history[1].available);
+  ui.active_layer = Layer::Temperature;
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  CHECK(vm.overlay_history[0].role == Role::Temperature);
+  CHECK(vm.overlay_history[1].role == Role::Humidity);
+  // On a layer the pin does not feed, its primary role leads.
+  ui.active_layer = Layer::Soil;
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  CHECK(vm.overlay_history[0].role == Role::Temperature);
+  // Temperature only: no second graph.
+  ui.overlay_pin = std::string("clim_kitchen");
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  CHECK(vm.overlay_history[0].kept);
+  CHECK_FALSE(vm.overlay_history[1].kept);
+  // An outdoor pin's graph has no comfort band; an indoor one has the layer's.
+  ui = UiState{Layer::Temperature, std::string("clim_balcony")};
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  CHECK_FALSE(vm.overlay_history[0].band.has_value());
+  ui.overlay_pin = std::string("clim_living");
+  build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
+  REQUIRE(vm.overlay_history[0].band.has_value());
+  const Band& b = config.layer(Layer::Temperature).band;
+  CHECK(vm.overlay_history[0].band->first ==
+        static_cast<std::int16_t>(std::lround(b.comfort_min * 10)));
+  CHECK(vm.overlay_history[0].band->second ==
+        static_cast<std::int16_t>(std::lround(b.comfort_max * 10)));
 }

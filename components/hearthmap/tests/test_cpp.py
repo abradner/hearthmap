@@ -1839,15 +1839,15 @@ int main() {
   config.pins.push_back(plant);
   std::vector<hm::HistoryCode> storage(hm::HistoryRing::storage_size(336));
   hm::History history;
-  history.rings.push_back(hm::HistoryRing(storage.data(), 336, 1800));
+  history.series.push_back(hm::HistorySeries{0, hm::Role::Moisture, hm::HistoryRing(storage.data(), 336, 1800)});
   std::size_t filled = 0;
   auto seed_into = [&](const SeedRow& r) {
-    filled += hm::seed_history(config, 0, now, r.start, kSeedPeriodSeconds, r.mean, history);
+    filled += hm::seed_history(config, 0, hm::Role::Moisture, now, r.start, kSeedPeriodSeconds, r.mean, history);
   };
   p = parse_seed_reply("hm1 sensor.example_a_moisture 1768456800:40 1768460400:50 1768464000:60",
                        seed_into);
   CHECK(p.ok && filled == 6);
-  const hm::HistoryRing& ring = history.rings[0];
+  const hm::HistoryRing& ring = history.series[0].ring;
   CHECK(ring.code_at(6) == hm::encode_moisture(0.4) && ring.code_at(5) == hm::encode_moisture(0.4));
   CHECK(ring.code_at(4) == hm::encode_moisture(0.5) && ring.code_at(3) == hm::encode_moisture(0.5));
   CHECK(ring.code_at(2) == hm::encode_moisture(0.6) && ring.code_at(1) == hm::encode_moisture(0.6));
@@ -1862,17 +1862,17 @@ int main() {
     hearthmap_device::apply_state(readings, "sensor.example_a_moisture", "40", now - 60);
     std::vector<hm::HistoryCode> st(hm::HistoryRing::storage_size(8));
     hm::History h;
-    h.rings.push_back(hm::HistoryRing(st.data(), 8, 1800));
+    h.series.push_back(hm::HistorySeries{0, hm::Role::Moisture, hm::HistoryRing(st.data(), 8, 1800)});
     record_history(config, readings, now, true, h);
-    CHECK(h.rings[0].code_at(0) == hm::encode_moisture(0.4));
+    CHECK(h.series[0].ring.code_at(0) == hm::encode_moisture(0.4));
     // The API drops; the reading is still within stale_after, so it would look fresh.
     record_history(config, readings, now + 1800, false, h);
     record_history(config, readings, now + 3600, false, h);
-    CHECK(h.rings[0].code_at(1) == hm::kHistoryMissing);  // the outage is a gap
-    CHECK(h.rings[0].code_at(0) == hm::kHistoryMissing);
+    CHECK(h.series[0].ring.code_at(1) == hm::kHistoryMissing);  // the outage is a gap
+    CHECK(h.series[0].ring.code_at(0) == hm::kHistoryMissing);
     // Reconnected: the seed fills the outage.
-    CHECK(hm::seed_history(config, 0, now + 3600, now + 1800, kSeedPeriodSeconds, 70, h) == 2);
-    CHECK(h.rings[0].code_at(1) == hm::encode_moisture(0.7));
+    CHECK(hm::seed_history(config, 0, hm::Role::Moisture, now + 3600, now + 1800, kSeedPeriodSeconds, 70, h) == 2);
+    CHECK(h.series[0].ring.code_at(1) == hm::encode_moisture(0.7));
   }
 
   // --- sequencing

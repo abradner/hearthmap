@@ -2390,7 +2390,7 @@ ViewModel plant_overlay_vm(const Config& c, bool with_history) {
       test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 1000));
   vm.overlay = ov;
   if (with_history) {
-    HistoryView& h = vm.overlay_history;
+    HistoryView& h = vm.overlay_history[0];
     h.available = true;
     h.samples = 300;
     h.columns.assign(Screen::sparkline_columns(), 500);
@@ -2474,13 +2474,13 @@ TEST_CASE("the sparkline is redrawn only when its series changes") {
   // A bucket lands: the last column moves; one redraw, from the same buffer.
   const std::size_t last = Screen::sparkline_columns() - 1;
   const std::uint16_t was = px[last];
-  vm.overlay_history.columns[last] = 700;
+  vm.overlay_history[0].columns[last] = 700;
   rig.show(vm, 1000);
   CHECK(rig.screen->writes() == before + 1);
   CHECK(sparkline_pixels(w.overlay_sparkline) == px);
   CHECK(px[last] != was);  // row 0 now carries the line
   // The history ages out: back to the text.
-  vm.overlay_history = HistoryView{};
+  vm.overlay_history[0] = HistoryView{};
   rig.show(vm, 1000);
   CHECK(hidden(w.overlay_sparkline));
   CHECK_FALSE(hidden(w.overlay_history_none));

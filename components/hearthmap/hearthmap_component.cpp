@@ -461,6 +461,8 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
   if (this->history_storage_ != nullptr) {
     history.history = &this->history_;
     history.columns = hm::ui::Screen::sparkline_columns();
+    // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
+    history.utc_offset_seconds = ESPTime::timezone_offset();
   }
   this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
   this->connected_ = connected;
@@ -816,40 +818,43 @@ namespace {
 constexpr uint32_t kHistoryObserveMs = 60000;
 }  // namespace
 
-// One ring per plant and soil pin with a moisture binding, 337 bytes each, in one block from
-// PSRAM, never internal RAM: an earlier build exhausted internal RAM with many sub-16 KiB
-// buffers and killed the hosted Wi-Fi link (D-063, D-064). psram_memory() refuses rather than
-// fall back, whatever `ui_storage` says. Without the block the panel runs on with no history
-// (the overlay says "No history yet").
+// One ring per kept series (each plant's moisture, then each climate pin's temperature and
+// humidity: core's history_series()), 337 bytes each, in one block from PSRAM, never internal
+// RAM: an earlier build exhausted internal RAM with many sub-16 KiB buffers and killed the hosted
+// Wi-Fi link (D-063, D-064). psram_memory() refuses rather than fall back, whatever `ui_storage`
+// says. Without the block the panel runs on with no history (the overlay says "No history yet").
+// Seed targets follow the same order, so plants are asked for first.
 void HearthmapComponent::start_history_() {
   const hm::Config& config = this->pipeline_->config();
-  std::size_t rings = 0;
-  for (const hm::Pin& pin : config.pins) rings += hm::keeps_history(pin) ? 1U : 0U;
+  hm::history_series(config, this->history_.series);
+  const std::size_t rings = this->history_.series.size();
   if (rings == 0) return;
   const std::size_t ring_bytes = hm::HistoryRing::storage_size(hm::kDefaultHistoryBuckets);
   const std::size_t bytes = rings * ring_bytes;
   this->history_storage_ = static_cast<hm::HistoryCode*>(psram_memory().allocate(bytes, 4));
   if (this->history_storage_ == nullptr) {
-    ESP_LOGW(TAG, "history: no PSRAM for %u bytes (%u plants); the overlay will show no history",
+    ESP_LOGW(TAG, "history: no PSRAM for %u bytes (%u series); the overlay will show no history",
              static_cast<unsigned>(bytes), static_cast<unsigned>(rings));
+    this->history_.series.clear();
     return;
   }
   this->history_bytes_ = bytes;
-  this->history_.rings.resize(config.pins.size());
-  std::size_t next = 0;
-  for (std::size_t i = 0; i < config.pins.size(); ++i) {
-    const hm::Pin& pin = config.pins[i];
-    if (!hm::keeps_history(pin)) continue;
-    this->history_.rings[i] =
-        hm::HistoryRing(this->history_storage_ + next * ring_bytes, hm::kDefaultHistoryBuckets,
-                        hm::kDefaultHistoryBucketSeconds);
-    ++next;
-    for (const hm::EntityBinding& b : pin.entities) {
-      if (b.role == hm::Role::Moisture) this->seed_targets_.push_back({i, b.entity_id.c_str()});
+  std::size_t plants = 0;
+  for (std::size_t i = 0; i < rings; ++i) {
+    hm::HistorySeries& s = this->history_.series[i];
+    s.ring = hm::HistoryRing(this->history_storage_ + i * ring_bytes, hm::kDefaultHistoryBuckets,
+                             hm::kDefaultHistoryBucketSeconds,
+                             hm::history_encoding(s.role, config.temperature_unit));
+    plants += s.role == hm::Role::Moisture ? 1U : 0U;
+    for (const hm::EntityBinding& b : config.pins[s.pin].entities) {
+      if (b.role == s.role) this->seed_targets_.push_back({s.pin, s.role, b.entity_id.c_str()});
     }
   }
-  ESP_LOGI(TAG, "history: %u plants, 7 days of 30 min buckets, %u bytes in PSRAM",
-           static_cast<unsigned>(rings), static_cast<unsigned>(bytes));
+  ESP_LOGI(
+      TAG,
+      "history: %u series (%u plants, %u climate), 7 days of 30 min buckets, %u bytes in PSRAM",
+      static_cast<unsigned>(rings), static_cast<unsigned>(plants),
+      static_cast<unsigned>(rings - plants), static_cast<unsigned>(bytes));
 #ifdef HEARTHMAP_HISTORY_SEED  // `history_seed: true`, the default
   this->seeder_ = std::make_unique<HistorySeeder>(this->seed_targets_.size());
 #endif
@@ -880,6 +885,8 @@ void HearthmapComponent::seed_history_step_() {
     this->seed_ok_ = 0;
     this->seed_buckets_ = 0;
     this->seed_failed_ = 0;
+    this->seed_empty_ = 0;
+    this->seed_started_ms_ = now_ms;
   }
   const HistorySeeder::Step step = this->seeder_->step(now_ms);
   switch (step.kind) {
@@ -896,10 +903,13 @@ void HearthmapComponent::seed_history_step_() {
                this->seed_targets_[step.target].entity);
       break;
     case HistorySeeder::Step::Kind::Done:
-      ESP_LOGI(
-          TAG, "history: seeded %u of %u plants from Home Assistant (%u buckets, %u failed)",
-          static_cast<unsigned>(this->seed_ok_), static_cast<unsigned>(this->seed_targets_.size()),
-          static_cast<unsigned>(this->seed_buckets_), static_cast<unsigned>(this->seed_failed_));
+      ESP_LOGI(TAG,
+               "history: asked Home Assistant for %u series in %u s: %u seeded (%u buckets), %u "
+               "with no statistics, %u failed",
+               static_cast<unsigned>(this->seed_targets_.size()),
+               static_cast<unsigned>((now_ms - this->seed_started_ms_) / 1000U),
+               static_cast<unsigned>(this->seed_ok_), static_cast<unsigned>(this->seed_buckets_),
+               static_cast<unsigned>(this->seed_empty_), static_cast<unsigned>(this->seed_failed_));
       break;
   }
 #endif
@@ -969,6 +979,7 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
   }
   const hm::Config& config = this->pipeline_->config();
   const std::size_t pin = this->seed_targets_[*target].pin;
+  const hm::Role role = this->seed_targets_[*target].role;
   const hm::Timestamp now = this->clock_->timestamp_now();
   // Checked before any row is used: a reply naming another statistic seeds nothing.
   const SeedParse check = parse_seed_reply(text, [](const SeedRow&) {});
@@ -980,15 +991,17 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
   }
   std::size_t buckets = 0;
   const SeedParse p = parse_seed_reply(text, [&](const SeedRow& row) {
-    buckets +=
-        hm::seed_history(config, pin, now, row.start, kSeedPeriodSeconds, row.mean, this->history_);
+    buckets += hm::seed_history(config, pin, role, now, row.start, kSeedPeriodSeconds, row.mean,
+                                this->history_);
   });
   if (!p.ok) {
     ++this->seed_failed_;
     ESP_LOGW(TAG, "history: unreadable reply for %s (%s)", entity, p.error);
   } else if (p.rows == 0) {
-    ++this->seed_failed_;
-    ESP_LOGW(TAG,
+    // Answered, with nothing in it: the round goes on (an unknown entity, or one without a
+    // state_class, gets {} from recorder.get_statistics, not an error).
+    ++this->seed_empty_;
+    ESP_LOGI(TAG,
              "history: Home Assistant has no statistics for %s (it keeps them only for sensors "
              "with a state_class); its history fills from live readings",
              entity);

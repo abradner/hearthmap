@@ -1,13 +1,15 @@
-// history.h — soil moisture over the past week, per plant, for the overlay's sparkline.
+// history.h — the past week of soil moisture, temperature and humidity, per pin, for the
+// overlay's graphs.
 //
 // Pure: no clock, no I/O, no allocation of its own. A HistoryRing is a view over storage the
 // embedder owns (on the panel, PSRAM through the component's memory port; docs/decisions.md
 // D-081), so core never decides where the bytes live. Time arrives as an argument.
 //
-// What is stored: one byte per bucket of `bucket_seconds` (default 30 minutes), the moisture
-// fraction (0 = the sensor's calibrated dry, 1 = its wet; 1 - thirst) quantised to
-// 0..kHistoryFull, or kHistoryMissing where nothing was observed. A gap stays a gap: nothing is
-// interpolated or carried across it (AGENTS.md principle 1).
+// What is stored: one byte per bucket of `bucket_seconds` (default 30 minutes): the value in a
+// fixed range per quantity (HistoryEncoding: moisture as the fraction of the sensor's calibrated
+// span, 1 - thirst; temperature and humidity as read), quantised to 0..kHistoryFull, or
+// kHistoryMissing where nothing was observed. A gap stays a gap: nothing is interpolated or
+// carried across it (AGENTS.md principle 1).
 //
 // Two ways in:
 // - observe(): a live reading. A bucket's value is the mean of the observations made while it
@@ -19,6 +21,7 @@
 //   It fills only buckets that are still missing, so it never overwrites what the panel saw.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -35,15 +38,35 @@ namespace hearthmap {
 inline constexpr std::uint32_t kDefaultHistoryBucketSeconds = 1800;
 inline constexpr std::size_t kDefaultHistoryBuckets = 336;
 
-/// One stored sample. 0..kHistoryFull is the moisture fraction in steps of 1/kHistoryFull
-/// (0.4 %); kHistoryMissing marks a bucket with no data.
+/// One stored sample: 0..kHistoryFull steps of the series' HistoryEncoding; kHistoryMissing
+/// marks a bucket with no data.
 using HistoryCode = std::uint8_t;
 inline constexpr HistoryCode kHistoryFull = 250;
 inline constexpr HistoryCode kHistoryMissing = 255;
 
-/// `fraction` clamped to 0..1 and rounded to the nearest code; non-finite -> kHistoryMissing.
+/// How a series' values map to codes: value = origin + code * step, for codes 0..kHistoryFull.
+/// Values outside the range are clamped to its ends.
+struct HistoryEncoding {
+  double origin = 0.0;
+  double step = 1.0 / kHistoryFull;
+  /// `value` clamped to the range and rounded to the nearest code; non-finite ->
+  /// kHistoryMissing.
+  HistoryCode encode(double value) const;
+  /// The code's value. `code` must not be kHistoryMissing.
+  double decode(HistoryCode code) const { return origin + static_cast<double>(code) * step; }
+};
+
+/// The fixed range each quantity is stored in (D-081):
+/// - Moisture: the fraction of the calibrated span, 0..1 in steps of 0.004.
+/// - Temperature: -10 to 52.5 °C in 0.25 °C steps; with a Fahrenheit config the same physical
+///   range in its unit, 14 to 126.5 °F in 0.45 °F steps.
+/// - Humidity: 0 to 100 %RH in 0.4 % steps.
+/// Any other role: the moisture encoding (no series is kept for it).
+HistoryEncoding history_encoding(Role role, TemperatureUnit unit);
+
+/// The moisture encoding's code for `fraction` (history_encoding(Role::Moisture, ...)).
 HistoryCode encode_moisture(double fraction);
-/// The code's moisture in permille (0..1000). `code` must not be kHistoryMissing.
+/// A moisture code in permille (0..1000). `code` must not be kHistoryMissing.
 inline constexpr int moisture_permille(HistoryCode code) {
   return static_cast<int>(code) * 1000 / kHistoryFull;
 }
@@ -58,12 +81,14 @@ class HistoryRing {
   HistoryRing() = default;
   /// Attaches `storage` (storage_size(buckets) bytes, owned by the caller, outliving the ring)
   /// and fills it with kHistoryMissing. Detached instead when `storage` is null, `buckets` is 0
-  /// or above 65535, or `bucket_seconds` is 0.
-  HistoryRing(HistoryCode* storage, std::size_t buckets, std::uint32_t bucket_seconds);
+  /// or above 65535, or `bucket_seconds` is 0. Values are stored with `encoding`.
+  HistoryRing(HistoryCode* storage, std::size_t buckets, std::uint32_t bucket_seconds,
+              HistoryEncoding encoding = HistoryEncoding{});
 
   bool attached() const { return storage_ != nullptr; }
   std::size_t buckets() const { return buckets_; }
   std::uint32_t bucket_seconds() const { return bucket_seconds_; }
+  const HistoryEncoding& encoding() const { return encoding_; }
 
   /// Makes `now`'s bucket the present one. Buckets passed over get kHistoryMissing (a gap); a
   /// jump of more than buckets() clears everything. A `now` up to buckets() buckets before the
@@ -74,19 +99,20 @@ class HistoryRing {
   /// completed.
   bool advance(Timestamp now);
 
-  /// advance(now), then adds `fraction` (clamped to 0..1) to the present bucket, whose value
-  /// becomes the mean of the observations made in it. The first observation in a bucket
-  /// replaces whatever seed() put there: live data wins. Non-finite `fraction`: advance only.
-  void observe(Timestamp now, double fraction);
+  /// advance(now), then adds `value` (clamped to the encoding's range) to the present bucket,
+  /// whose value becomes the mean of the observations made in it. The first observation in a
+  /// bucket replaces whatever seed() put there: live data wins. Non-finite `value`: advance only.
+  void observe(Timestamp now, double value);
 
-  /// advance(now), then, for a span of at least one bucket, writes `fraction` into every bucket
-  /// whose start lies in [start, start + span_seconds) and that is inside the window (the present
-  /// and the buckets() before it) and still missing. A `start` that cannot reach the window is
-  /// refused before any arithmetic on it, so any int64 is safe (it may come from a reply's text). A
-  /// span shorter than a bucket fills only the bucket that contains `start`, if missing, even when
-  /// the span runs into the next bucket (so the first such seed reaching a bucket wins). Returns
-  /// how many buckets it filled. Non-finite `fraction` or span 0: fills nothing.
-  std::size_t seed(Timestamp now, Timestamp start, std::uint32_t span_seconds, double fraction);
+  /// advance(now), then, for a span of at least one bucket, writes `value` into every bucket
+  /// whose start lies in [start, start + span_seconds) and that is inside the window (the
+  /// present and the buckets() before it) and still missing. A `start` that cannot reach the
+  /// window is refused before any arithmetic on it, so any int64 is safe (it may come from a
+  /// reply's text). A span shorter than a bucket fills only the bucket that contains `start`, if
+  /// missing, even when the span runs into the next bucket (so the first such seed reaching a
+  /// bucket wins). Returns how many buckets it filled. Non-finite `value` or span 0: fills
+  /// nothing.
+  std::size_t seed(Timestamp now, Timestamp start, std::uint32_t span_seconds, double value);
 
   /// The bucket `age` buckets before the present (0 = the present, in progress; 1 = the last
   /// completed). kHistoryMissing past the window, when detached, or before the first advance.
@@ -103,32 +129,43 @@ class HistoryRing {
   HistoryCode* storage_ = nullptr;
   std::size_t buckets_ = 0;
   std::uint32_t bucket_seconds_ = 0;
+  HistoryEncoding encoding_{};
   std::optional<std::int64_t> present_;
   double sum_ = 0.0;  ///< of the present bucket's live observations
   std::uint32_t count_ = 0;
 };
 
-/// The rings of a config's pins, by pin index. A pin with no ring (index past the end, or a
-/// detached ring) has no history. The embedder sizes `rings` to the pin count and attaches the
-/// rings of the pins that keep_history().
-struct History {
-  std::vector<HistoryRing> rings;
-
-  /// The ring for `pin_index` when attached, else nullptr.
-  const HistoryRing* find(std::size_t pin_index) const {
-    return pin_index < rings.size() && rings[pin_index].attached() ? &rings[pin_index] : nullptr;
-  }
-  HistoryRing* find(std::size_t pin_index) {
-    return pin_index < rings.size() && rings[pin_index].attached() ? &rings[pin_index] : nullptr;
-  }
+/// One kept series: a pin's role and its ring.
+struct HistorySeries {
+  std::size_t pin = 0;  ///< into Config::pins
+  Role role = Role::Moisture;
+  HistoryRing ring;
 };
 
-/// Pins that keep a history: plant and soil pins (their primary role is Moisture).
-bool keeps_history(const Pin& pin);
+/// Every series of a config, in history_series() order. The embedder fills `series` with
+/// history_series() and attaches each ring (history_encoding(role, unit)).
+struct History {
+  std::vector<HistorySeries> series;
 
-/// For every pin with a ring: advance it to `now`, and when the pin's moisture assessment is
-/// Fresh, observe its moisture (1 - thirst). Stale, missing or unavailable readings record
-/// nothing, so the bucket stays a gap unless a fresh observation lands in it.
+  /// The attached ring for (pin, role), else nullptr.
+  const HistoryRing* find(std::size_t pin, Role role) const;
+  HistoryRing* find(std::size_t pin, Role role);
+};
+
+/// The roles `pin` keeps a history for, written into `out`, how many returned: Moisture on
+/// plant and soil pins; Temperature, then Humidity, on temperature and humidity pins, each where
+/// the pin binds it. Nothing for other kinds.
+std::size_t history_roles(const Pin& pin, std::array<Role, 2>& out);
+
+/// `out` (cleared first) gets one detached series per kept (pin, role): every moisture series
+/// first, in pin order, then every climate series, in pin order, temperature before humidity.
+/// The panel stores and seeds them in this order, so plants come first.
+void history_series(const Config& config, std::vector<HistorySeries>& out);
+
+/// For every attached series: advance it to `now`, and when its role's assessment is Fresh,
+/// observe its value (moisture: 1 - thirst; temperature and humidity: as assessed). Stale,
+/// missing or unavailable readings record nothing, so the bucket stays a gap unless a fresh
+/// observation lands in it.
 void observe_history(const Config& config, const Readings& readings, Timestamp now,
                      History& history);
 
@@ -137,28 +174,37 @@ void observe_history(const Config& config, const Readings& readings, Timestamp n
 /// passes as gaps that a later seed can fill.
 void advance_history(History& history, Timestamp now);
 
-/// Seeds pin `pin_index`'s ring from a raw sensor value (the reading's own units) for the span
-/// [start, start + span_seconds), converted with the pin's calibration (moisture_fraction()).
-/// Returns the buckets filled (HistoryRing::seed()); 0 when the pin has no ring, no calibration,
-/// or the value does not convert.
-std::size_t seed_history(const Config& config, std::size_t pin_index, Timestamp now,
+/// Seeds the (pin_index, role) series from a raw sensor value (the reading's own units) for the
+/// span [start, start + span_seconds): moisture converted with the pin's calibration
+/// (moisture_fraction()), temperature and humidity as given. Returns the buckets filled
+/// (HistoryRing::seed()); 0 when there is no such series, a moisture pin has no calibration, or
+/// the value does not convert.
+std::size_t seed_history(const Config& config, std::size_t pin_index, Role role, Timestamp now,
                          Timestamp start, std::uint32_t span_seconds, double raw, History& history);
 
-/// What build_view_model() needs to fill ViewModel::overlay_history: the rings, and how many
-/// columns the UI's sparkline has (ui_lvgl's Screen::sparkline_columns()). No rings or 0 columns:
-/// the overlay has no history.
+/// What build_view_model() needs to fill ViewModel::overlay_history: the series, how many
+/// columns the UI's graphs have (ui_lvgl's Screen::sparkline_columns()), and the offset of local
+/// time from UTC, for the day ticks. No series or 0 columns: the overlay has no history.
 struct HistorySource {
   const History* history = nullptr;
   std::size_t columns = 0;
+  std::int32_t utc_offset_seconds = 0;
 };
 
-/// Sparkline columns where no sample falls.
-inline constexpr std::int16_t kSparkGap = -1;
+/// Graph columns where no sample falls: below every quantity's range (temperature reaches
+/// negative tenths, so a gap cannot be -1).
+inline constexpr std::int16_t kSparkGap = -32768;
+/// The most day boundaries a week's window can hold.
+inline constexpr std::size_t kHistoryMaxDayTicks = 8;
 
-/// The overlay's sparkline, already reduced to the UI's width. Moisture in permille throughout
-/// (0 = calibrated dry at the bottom, 1000 = wet at the top), the same direction as the overlay's
-/// bar.
+/// One overlay graph, already reduced to the UI's width. Every value is in tenths of the
+/// quantity's display unit: moisture in tenths of a percent of the calibrated span (permille,
+/// 0 = dry at the bottom, 1000 = wet at the top, the overlay bar's direction), temperature in
+/// tenths of a degree in the config's unit, humidity in tenths of a percent.
 struct HistoryView {
+  /// The pin keeps this series (an attached ring). False: the UI shows no graph for it.
+  bool kept = false;
+  Role role = Role::Moisture;
   /// At least two completed samples in the window. False: the UI says "No history yet", and
   /// `columns` is empty.
   bool available = false;
@@ -166,29 +212,53 @@ struct HistoryView {
   /// samples whose buckets fall in the column, or kSparkGap. With more columns than buckets,
   /// each column takes the bucket under its centre.
   std::vector<std::int16_t> columns;
-  /// The plot's vertical range, permille: the samples' range and the band, widened to at least
-  /// kHistoryMinSpan, padded by a tenth of the span on each side, within 0..1000.
+  /// The plot's vertical range: the samples' range (and for moisture the band), widened to the
+  /// role's minimum span (moisture 10 %, temperature 4 °C or 7.2 °F, humidity 20 %), padded by
+  /// a tenth of the span on each side, within the role's encoding range.
   std::int16_t scale_min = 0;
   std::int16_t scale_max = 1000;
-  /// The happy band (lo, hi) in moisture permille, the range the overlay's bar marks "happy"
-  /// (from the moisture assessment's band: 1 - comfort_max .. 1 - comfort_min); nullopt when the
-  /// assessment carries none.
+  /// The comfort band (lo, hi): for moisture the plant's happy band (1 - comfort_max ..
+  /// 1 - comfort_min of the moisture assessment, the range the overlay's bar marks "happy");
+  /// for temperature and humidity the layer's comfort band, absent for a pin in an outdoor room
+  /// (never judged against indoor comfort, D-006). It may lie partly or wholly outside the
+  /// scale; the UI shades what falls inside. nullopt when there is none.
   std::optional<std::pair<std::int16_t, std::int16_t>> band;
   /// Present completed samples in the window.
   std::size_t samples = 0;
+  /// The window's lowest and highest samples and the columns they fall in (the first of equal
+  /// ones), and its newest sample and its column. Meaningful when available.
+  std::int16_t low = 0;
+  std::int16_t high = 0;
+  std::int16_t low_column = 0;
+  std::int16_t high_column = 0;
+  std::int16_t latest = 0;
+  std::int16_t latest_column = 0;
+  /// Local midnights inside the window, oldest first: the column each falls in and the weekday
+  /// of the day it starts (0 = Monday .. 6 = Sunday). Filled whenever columns > 0.
+  std::array<std::int16_t, kHistoryMaxDayTicks> day_tick_columns{};
+  std::array<std::uint8_t, kHistoryMaxDayTicks> day_tick_weekdays{};
+  std::size_t day_ticks = 0;
 };
 
-/// The smallest vertical range the sparkline is drawn over, permille, so a steady plant does not
-/// fill the plot with sensor noise.
-inline constexpr int kHistoryMinSpan = 100;
+/// The smallest vertical range a graph is drawn over, in tenths of the display unit, so a
+/// steady reading does not fill the plot with sensor noise.
+int history_min_span(Role role, TemperatureUnit unit);
 
-/// Fills `out` for `ring` at `now`, reduced to `columns` columns, with `band` as given (moisture
-/// permille). The window is the ring's buckets() buckets completed by `now`: the ones before
-/// `now`'s bucket, so a ring last advanced earlier reads as if advanced to `now` (buckets
-/// passed since are gaps), and a `now` before the ring's present reads the ring as it stands.
-/// Reuses `out.columns`' storage. Fewer than two completed samples, or `columns` 0: available
-/// false, columns cleared.
-void history_view(const HistoryRing& ring, Timestamp now, std::size_t columns,
-                  std::optional<std::pair<std::int16_t, std::int16_t>> band, HistoryView& out);
+/// What history_view() draws for one series.
+struct HistoryViewSpec {
+  Role role = Role::Moisture;
+  TemperatureUnit unit = TemperatureUnit::Celsius;
+  std::size_t columns = 0;
+  std::int32_t utc_offset_seconds = 0;
+  std::optional<std::pair<std::int16_t, std::int16_t>> band;  ///< tenths, as HistoryView::band
+};
+
+/// Fills `out` for `ring` at `now` (kept = ring attached). The window is the ring's buckets()
+/// buckets completed by `now`: the ones before `now`'s bucket, so a ring last advanced earlier
+/// reads as if advanced to `now` (buckets passed since are gaps), and a `now` before the ring's
+/// present reads the ring as it stands. Reuses `out.columns`' storage. Fewer than two completed
+/// samples, or 0 columns: available false, columns cleared.
+void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec& spec,
+                  HistoryView& out);
 
 }  // namespace hearthmap

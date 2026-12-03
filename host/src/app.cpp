@@ -42,18 +42,16 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
                      luts_[i]);
   }
   heat_pixels_.assign(raster_.pixel_count(), 0);
-  // One ring per plant and soil pin, all in one block, as the device holds them.
+  // One ring per kept series (plants' moisture, climate pins' temperature and humidity), all in
+  // one block from the memory port, as the device holds them.
   const std::size_t ring_bytes = HistoryRing::storage_size(kDefaultHistoryBuckets);
-  std::size_t rings = 0;
-  for (const Pin& p : config_.pins) rings += keeps_history(p) ? 1U : 0U;
-  history_storage_.assign(rings * ring_bytes, kHistoryMissing);
-  history_.rings.resize(config_.pins.size());
-  std::size_t next = 0;
-  for (std::size_t i = 0; i < config_.pins.size(); ++i) {
-    if (!keeps_history(config_.pins[i])) continue;
-    history_.rings[i] = HistoryRing(history_storage_.data() + next * ring_bytes,
-                                    kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds);
-    ++next;
+  history_series(config_, history_.series);
+  history_storage_.assign(history_.series.size() * ring_bytes, kHistoryMissing);
+  for (std::size_t i = 0; i < history_.series.size(); ++i) {
+    HistorySeries& s = history_.series[i];
+    s.ring = HistoryRing(history_storage_.data() + i * ring_bytes, kDefaultHistoryBuckets,
+                         kDefaultHistoryBucketSeconds,
+                         history_encoding(s.role, config_.temperature_unit));
   }
   describe_rgb565(heat_dsc_, heat_pixels_, raster_.width(), raster_.height());
   ui::ScreenDeps deps;
@@ -90,8 +88,9 @@ void App::refresh() {
   } else {
     advance_history(history_, now_);
   }
-  build_view_model(config_, readings_, now_, state_, vm_,
-                   HistorySource{&history_, ui::Screen::sparkline_columns()});
+  build_view_model(
+      config_, readings_, now_, state_, vm_,
+      HistorySource{&history_, ui::Screen::sparkline_columns(), utc_offset_minutes_ * 60});
   if (heat_layer_ != vm_.active_layer) render_heat(vm_.active_layer);
   ui::HeaderText header{clock_text(now_, utc_offset_minutes_), ui::summary_text(vm_.summary)};
   ui::SourceStatus status;
@@ -113,11 +112,9 @@ std::size_t App::process_events() {
 void App::seed_history(const FixtureHistory& history) {
   const auto bucket = static_cast<Timestamp>(kDefaultHistoryBucketSeconds);
   const Timestamp present = now_ - (((now_ % bucket) + bucket) % bucket);  // now's bucket start
-  for (std::size_t i = 0; i < config_.pins.size(); ++i) {
-    const Pin& pin = config_.pins[i];
-    if (!keeps_history(pin)) continue;
-    for (const EntityBinding& b : pin.entities) {
-      if (b.role != Role::Moisture) continue;
+  for (const HistorySeries& s : history_.series) {
+    for (const EntityBinding& b : config_.pins[s.pin].entities) {
+      if (b.role != s.role) continue;
       const auto it = history.find(b.entity_id);
       if (it == history.end()) continue;
       // The last value is the bucket completed just before now's.
@@ -125,7 +122,7 @@ void App::seed_history(const FixtureHistory& history) {
       for (Timestamp k = 0; k < n; ++k) {
         const std::optional<double>& v = it->second[static_cast<std::size_t>(k)];
         if (!v) continue;
-        hearthmap::seed_history(config_, i, now_, present - (n - k) * bucket,
+        hearthmap::seed_history(config_, s.pin, s.role, now_, present - (n - k) * bucket,
                                 kDefaultHistoryBucketSeconds, *v, history_);
       }
     }
