@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,18 @@ constexpr int kOverlayH = 600;
 constexpr int kOverlayPad = 32;
 constexpr int kOverlayDiscRadius = 64;
 constexpr int kOverlayInnerW = kOverlayW - 2 * kOverlayPad;
+// Round 2 (D-081): the header starts 24 px down and the rows are tighter, so the history graph
+// gets the room. Card-relative rows: thirst row (pot pins), then stats, then the graphs.
+constexpr int kOverlayTop = 24;
+constexpr int kThirstY = kOverlayTop + 2 * kOverlayDiscRadius + 12;  // 164
+constexpr int kThirstH = 80;
+constexpr int kStatRowH = 58;
+constexpr int kStatsPotY = kThirstY + kThirstH + 10;  // 254
+constexpr int kStatsPlainY = kThirstY;                // 164
+constexpr int kGraphTitleH = 28;    // title line (20 px text) and the gap under it
+constexpr int kGraphAxisH = 30;     // the time axis' labels under the main graph, and a gap
+constexpr int kGraph2TitleY = 486;  // the second graph's title line, card-relative
+constexpr int kOverlayBottomPad = 24;
 constexpr int kHintGap = 10;  // card bottom to the "tap outside" hint
 constexpr int kBarH = 18;
 constexpr int kStatColumns = 3;
@@ -228,13 +241,12 @@ struct OverlayLook {
   int happy_lo = -1;      // moisture percent; -1: no happy range
   int happy_hi = -1;
   std::vector<StatLook> stats;
-  std::string history_title;
   bool operator==(const OverlayLook& o) const {
     return open == o.open && pin == o.pin && title == o.title && subtitle == o.subtitle &&
            pot == o.pot && stale == o.stale && ring_permille == o.ring_permille &&
            status_colour == o.status_colour && verdict == o.verdict &&
            bar_permille == o.bar_permille && happy_lo == o.happy_lo && happy_hi == o.happy_hi &&
-           stats == o.stats && history_title == o.history_title;
+           stats == o.stats;
   }
 };
 
@@ -313,17 +325,35 @@ struct Screen::Impl {
   lv_obj_t* overlay_bar_fill = nullptr;
   lv_obj_t* overlay_bar_happy = nullptr;
   lv_obj_t* overlay_stats = nullptr;
-  lv_obj_t* overlay_history = nullptr;
-  /// The sparkline (D-081): pixels and the series they show, both from the memory port, taken
-  /// the first time a history is shown and kept (one overlay is open at a time).
-  BulkBuffer<std::uint16_t> spark_px;
-  BulkBuffer<std::int16_t> spark_cols;
-  lv_image_dsc_t spark_dsc{};
-  bool spark_drawn = false;  ///< spark_px shows the series below
-  std::int16_t spark_min = 0;
-  std::int16_t spark_max = 0;
-  std::optional<std::pair<std::int16_t, std::int16_t>> spark_band;
-  const char* spark_text = nullptr;  ///< what overlay_history_none says now
+  /// One history graph (D-081): its widgets, its pixels and what they show. The pixels come from
+  /// the memory port, taken the first time the graph is shown and kept.
+  struct Graph {
+    lv_obj_t* title = nullptr;
+    lv_obj_t* range = nullptr;
+    lv_obj_t* image = nullptr;
+    lv_obj_t* none = nullptr;
+    int max_h = 0;  ///< the buffer's rows
+    int h = 0;      ///< rows shown now
+    detail::GraphStyle style;
+    BulkBuffer<std::uint16_t> px;
+    BulkBuffer<std::int16_t> cols;
+    lv_image_dsc_t dsc{};
+    bool drawn = false;  ///< px shows `shown` at height h
+    HistoryView shown;   ///< everything but the columns (those are in `cols`)
+    const char* none_text = nullptr;
+    std::string title_text;
+    std::string range_text;
+    std::optional<bool> visible;  ///< title shown at all
+  };
+  Graph graph_a;
+  Graph graph_b;
+  std::string now_text;
+  std::array<std::int16_t, kHistoryMaxDayTicks> day_x{};  ///< shown letters' columns, -1: none
+  std::array<std::uint8_t, kHistoryMaxDayTicks> day_wd{};
+  std::optional<bool> axis_shown;
+  std::optional<std::tuple<bool, int, bool>> graph_layout;  ///< (pot, stat rows, second shown)
+  int card_y = 0;  ///< the card's top in canvas coordinates
+  int card_x = 0;
   lv_obj_t* tabs_box = nullptr;
   lv_obj_t* hud_title = nullptr;
 
@@ -996,32 +1026,33 @@ struct Screen::Impl {
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, kOverlayH + kHintGap);
 
     // Header
+    // Text one size step below round 1 (D-081): title 30 (was 34), subtitle 20 (22), verdict 24
+    // (26), stat values 26 (30); 20 px stays the floor (fonts.h).
     overlay_disc = make_disc(card, kOverlayDiscRadius, 8);
-    lv_obj_set_pos(overlay_disc.holder, kOverlayPad, kOverlayPad);
+    lv_obj_set_pos(overlay_disc.holder, kOverlayPad, kOverlayTop);
     overlay_dot_face = make_circle(card, kOverlayDiscRadius, theme::kTabInactive);
-    lv_obj_set_pos(overlay_dot_face, kOverlayPad, kOverlayPad);
+    lv_obj_set_pos(overlay_dot_face, kOverlayPad, kOverlayTop);
     overlay_dot = make_circle(overlay_dot_face, 16, theme::kTextPrimary);
     lv_obj_center(overlay_dot);
     const int text_x = kOverlayPad + 2 * kOverlayDiscRadius + 28;
-    w.overlay_title = make_label(card, f.px34, theme::kTextPrimary);
-    lv_obj_set_pos(w.overlay_title, text_x, kOverlayPad + 22);
-    single_line(w.overlay_title, kOverlayW - text_x - kOverlayPad, f.px34);
-    w.overlay_subtitle = make_label(card, f.px22, theme::kTextSecondary);
-    lv_obj_set_pos(w.overlay_subtitle, text_x, kOverlayPad + 70);
+    w.overlay_title = make_label(card, f.px30, theme::kTextPrimary);
+    lv_obj_set_pos(w.overlay_title, text_x, kOverlayTop + 26);
+    single_line(w.overlay_title, kOverlayW - text_x - kOverlayPad, f.px30);
+    w.overlay_subtitle = make_label(card, f.px20, theme::kTextSecondary);
+    lv_obj_set_pos(w.overlay_subtitle, text_x, kOverlayTop + 68);
 
     // Thirst row: label, verdict, bar, scale labels.
-    const int row_y = kOverlayPad + 2 * kOverlayDiscRadius + 28;
     w.overlay_thirst = make_box(card);
     allow_overflow(w.overlay_thirst, 40);
-    lv_obj_set_pos(w.overlay_thirst, kOverlayPad, row_y);
-    lv_obj_set_size(w.overlay_thirst, kOverlayInnerW, 100);
-    lv_obj_t* tlabel = make_label(w.overlay_thirst, f.px22, theme::kTextPrimary);
+    lv_obj_set_pos(w.overlay_thirst, kOverlayPad, kThirstY);
+    lv_obj_set_size(w.overlay_thirst, kOverlayInnerW, kThirstH);
+    lv_obj_t* tlabel = make_label(w.overlay_thirst, f.px20, theme::kTextPrimary);
     lv_label_set_text(tlabel, "Soil moisture");
-    lv_obj_set_pos(tlabel, 0, 4);
-    w.overlay_verdict = make_label(w.overlay_thirst, f.px26, theme::kTextPrimary);
+    lv_obj_set_pos(tlabel, 0, 2);
+    w.overlay_verdict = make_label(w.overlay_thirst, f.px24, theme::kTextPrimary);
     lv_obj_align(w.overlay_verdict, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_t* track = make_box(w.overlay_thirst);
-    lv_obj_set_pos(track, 0, 44);
+    lv_obj_set_pos(track, 0, 32);
     lv_obj_set_size(track, kOverlayInnerW, kBarH);
     lv_obj_set_style_radius(track, kBarH / 2, 0);
     lv_obj_set_style_bg_color(track, hex(theme::kTrack), 0);
@@ -1037,121 +1068,315 @@ struct Screen::Impl {
     lv_obj_set_height(overlay_bar_fill, kBarH);
     lv_obj_t* dry = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
     lv_label_set_text(dry, "dry");
-    lv_obj_set_pos(dry, 0, 70);
+    lv_obj_set_pos(dry, 0, 54);
     w.overlay_happy = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
-    lv_obj_align(w.overlay_happy, LV_ALIGN_TOP_MID, 0, 70);
+    lv_obj_align(w.overlay_happy, LV_ALIGN_TOP_MID, 0, 54);
     lv_obj_t* wet = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
     lv_label_set_text(wet, "wet");
-    lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, 70);
+    lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, 54);
 
     // Stats grid: up to two rows of three.
     overlay_stats = make_box(card);
-    lv_obj_set_size(overlay_stats, kOverlayInnerW, 140);
+    lv_obj_set_size(overlay_stats, kOverlayInnerW, 2 * kStatRowH);
     for (std::size_t i = 0; i < kMaxStats; ++i) {
       const int col = static_cast<int>(i) % kStatColumns;
       const int row = static_cast<int>(i) / kStatColumns;
       const int x = col * (kOverlayInnerW / kStatColumns);
-      const int y = row * 70;
+      const int y = row * kStatRowH;
       lv_obj_t* l = make_label(overlay_stats, f.px20, theme::kTextSecondary);
       lv_obj_set_pos(l, x, y);
-      lv_obj_t* v = make_label(overlay_stats, f.px30, theme::kTextPrimary);
-      lv_obj_set_pos(v, x, y + 26);
+      lv_obj_t* v = make_label(overlay_stats, f.px26, theme::kTextPrimary);
+      lv_obj_set_pos(v, x, y + 24);
       w.overlay_stat_label.push_back(l);
       w.overlay_stat_value.push_back(v);
     }
 
-    // History: the sparkline when the view model carries one (D-081), else a line of text.
-    overlay_history = make_box(card);
-    lv_obj_set_size(overlay_history, kOverlayInnerW, 110);
-    lv_obj_set_pos(overlay_history, kOverlayPad, kOverlayH - kOverlayPad - 110);
-    w.overlay_history_title = make_label(overlay_history, f.px20, theme::kTextSecondary);
-    lv_obj_set_pos(w.overlay_history_title, 0, 0);
-    lv_obj_t* baseline = make_box(overlay_history);
-    lv_obj_set_pos(baseline, 0, 108);
-    lv_obj_set_size(baseline, kOverlayInnerW, 1);
-    lv_obj_set_style_bg_color(baseline, hex(theme::kTrack), 0);
-    lv_obj_set_style_bg_opa(baseline, LV_OPA_COVER, 0);
-    w.overlay_history_none = make_label(overlay_history, f.px20, theme::kTextMuted);
-    lv_obj_align(w.overlay_history_none, LV_ALIGN_CENTER, 0, 14);
-    set_spark_text("No history yet");
-    // The sparkline: an opaque image placed on LVGL's 8 px grid in canvas coordinates (the
-    // panel's display coordinates: the root sits at the screen's origin there), so a rounded
-    // repaint never pokes past it and LVGL draws nothing under it (D-053, D-081).
-    const std::int32_t box_x = (config.canvas.width - kOverlayW) / 2 + kOverlayPad;
-    const std::int32_t box_y =
-        (config.canvas.height - kOverlayH) / 2 + kOverlayH - kOverlayPad - 110;
-    w.overlay_sparkline = lv_image_create(overlay_history);
-    lv_obj_remove_style_all(w.overlay_sparkline);
-    lv_obj_set_clickable(w.overlay_sparkline, false);
-    lv_obj_set_pos(w.overlay_sparkline, align_up(box_x) - box_x, align_up(box_y + 26) - box_y);
-    lv_obj_set_size(w.overlay_sparkline, detail::kSparklineWidth, detail::kSparklineHeight);
-    lv_obj_add_event_cb(w.overlay_sparkline, detail::opaque_image_cover_cb, LV_EVENT_COVER_CHECK,
-                        nullptr);
-    lv_obj_set_hidden(w.overlay_sparkline, true);
+    // History graphs (D-081), placed by place_graphs() once the pin's kind and stat rows are
+    // known. All are children of the card.
+    card_x = (config.canvas.width - kOverlayW) / 2;
+    card_y = (config.canvas.height - kOverlayH) / 2;
+    build_graph(graph_a, card, detail::kGraphMaxHeight);
+    graph_a.style = detail::GraphStyle{};
+    build_graph(graph_b, card, detail::kGraphSmallHeight);
+    graph_b.style.line_px = 2;
+    graph_b.style.markers = false;
+    graph_b.style.latest_radius = 3;
+    w.overlay_history_title = graph_a.title;
+    w.overlay_history_range = graph_a.range;
+    w.overlay_sparkline = graph_a.image;
+    w.overlay_history_none = graph_a.none;
+    w.overlay_history2_title = graph_b.title;
+    w.overlay_history2_range = graph_b.range;
+    w.overlay_sparkline2 = graph_b.image;
+    w.overlay_history2_none = graph_b.none;
+    w.overlay_history_start = make_label(card, f.px20, theme::kTextMuted);
+    lv_label_set_text_static(w.overlay_history_start, "-7d");
+    w.overlay_history_now = make_label(card, f.px20, theme::kTextPrimary);
+    for (std::size_t k = 0; k < kHistoryMaxDayTicks; ++k) {
+      lv_obj_t* d = make_label(card, f.px20, theme::kTextMuted);
+      lv_obj_set_hidden(d, true);
+      w.overlay_history_days.push_back(d);
+      day_x[k] = -1;
+    }
+    set_graph_text(graph_a, "No history yet");
+    place_graphs(true, 1, false);
   }
 
-  void set_spark_text(const char* t) {
-    if (spark_text == t) return;
-    lv_label_set_text_static(w.overlay_history_none, t);
-    spark_text = t;
+  void build_graph(Graph& g, lv_obj_t* card, int max_h) {
+    const Fonts& f = deps.fonts;
+    g.max_h = max_h;
+    g.h = max_h;
+    g.title = make_label(card, f.px20, theme::kTextSecondary);
+    g.range = make_label(card, f.px20, theme::kTextSecondary);
+    g.none = make_label(card, f.px20, theme::kTextMuted);
+    g.image = lv_image_create(card);
+    lv_obj_remove_style_all(g.image);
+    lv_obj_set_clickable(g.image, false);
+    lv_obj_set_size(g.image, detail::kGraphWidth, max_h);
+    lv_obj_add_event_cb(g.image, detail::opaque_image_cover_cb, LV_EVENT_COVER_CHECK, nullptr);
+    lv_obj_set_hidden(g.image, true);
+  }
+
+  // The graphs' places for a pin: under the stats, the main graph as tall as the card allows
+  // (at most detail::kGraphMaxHeight), its time axis under it, then the second graph near the
+  // bottom. Each image sits on LVGL's 8 px grid in canvas coordinates (the panel's display
+  // coordinates: the root is at the screen's origin there), so a rounded repaint never pokes past
+  // it and LVGL draws nothing under it (D-053); horizontally it is centred on the card (at the
+  // panel's 1280 px, 34 px from each edge).
+  void place_graphs(bool pot, int stat_rows, bool second) {
+    const auto key = std::make_tuple(pot, stat_rows, second);
+    if (graph_layout == key) return;
+    graph_layout = key;
+    const int image_x = align_up(card_x + (kOverlayW - detail::kGraphWidth) / 2) - card_x;
+    const int stats_end = (pot ? kStatsPotY : kStatsPlainY) + stat_rows * kStatRowH;
+    const int title_y = stats_end + 8;
+    const int a_y = align_up(card_y + title_y + kGraphTitleH) - card_y;
+    const int a_limit = (second ? kGraph2TitleY : kOverlayH - kOverlayBottomPad) - kGraphAxisH;
+    const int a_h =
+        std::min(detail::kGraphMaxHeight, (a_limit - a_y) / theme::kTileAlign * theme::kTileAlign);
+    place_graph(graph_a, image_x, title_y, a_y, a_h);
+    const int axis_y = a_y + a_h + 4;
+    lv_obj_set_pos(w.overlay_history_start, image_x + detail::kGraphMargin, axis_y);
+    lv_obj_set_pos(w.overlay_history_now, 0, axis_y);  // x follows its text (set_now_text)
+    for (lv_obj_t* d : w.overlay_history_days) lv_obj_set_y(d, axis_y);
+    const int b_y = align_up(card_y + kGraph2TitleY + kGraphTitleH) - card_y;
+    place_graph(graph_b, image_x, kGraph2TitleY, b_y, detail::kGraphSmallHeight);
+    // Letters follow the image's x; a re-placement makes them all be rewritten.
+    for (auto& x : day_x) x = -1;
+    now_text.clear();
+  }
+
+  void place_graph(Graph& g, int image_x, int title_y, int image_y, int h) {
+    lv_obj_set_pos(g.title, image_x + detail::kGraphMargin, title_y);
+    lv_obj_set_pos(g.image, image_x, image_y);
+    if (h != g.h) {
+      g.h = h;
+      g.drawn = false;  // redrawn at the new height
+      lv_obj_set_height(g.image, h);
+    }
+    lv_obj_set_pos(g.none, image_x + detail::kGraphWidth / 2 - 60, image_y + h / 2 - 12);
+    lv_obj_align_to(g.none, g.image, LV_ALIGN_CENTER, 0, 0);
+    // The range is right-aligned on the title's line (set_range_text moves it by its width).
+    lv_obj_set_y(g.range, title_y);
+    g.range_text.clear();
+  }
+
+  void set_graph_text(Graph& g, const char* t) {
+    if (g.none_text == t) return;
+    lv_label_set_text_static(g.none, t);
+    lv_obj_align_to(g.none, g.image, LV_ALIGN_CENTER, 0, 0);
+    g.none_text = t;
     count();
   }
 
-  void show_spark_image(bool shown) {
-    if (lv_obj_is_hidden(w.overlay_sparkline) == !shown) return;
-    lv_obj_set_hidden(w.overlay_sparkline, !shown);
-    lv_obj_set_hidden(w.overlay_history_none, shown);
+  void set_label(lv_obj_t* label, std::string& shown, const std::string& text) {
+    if (shown == text) return;
+    shown = text;
+    lv_label_set_text(label, text.c_str());
     count();
   }
 
-  bool spark_same(const HistoryView& h) const {
-    if (!spark_drawn || h.scale_min != spark_min || h.scale_max != spark_max ||
-        h.band != spark_band || h.columns.size() != spark_cols.size()) {
+  // Right-aligned to the plot's right edge, on `y`'s line.
+  void right_align(lv_obj_t* label, const Graph& g) {
+    lv_obj_update_layout(label);
+    const std::int32_t right = lv_obj_get_x(g.image) + detail::kGraphWidth - detail::kGraphMargin;
+    lv_obj_set_x(label, right - lv_obj_get_width(label));
+  }
+
+  void show_obj(lv_obj_t* o, bool shown) {
+    if (lv_obj_is_hidden(o) == !shown) return;
+    lv_obj_set_hidden(o, !shown);
+    count();
+  }
+
+  static bool same_graph(const HistoryView& a, const HistoryView& b) {
+    return a.role == b.role && a.scale_min == b.scale_min && a.scale_max == b.scale_max &&
+           a.band == b.band && a.low == b.low && a.high == b.high && a.low_column == b.low_column &&
+           a.high_column == b.high_column && a.latest == b.latest &&
+           a.latest_column == b.latest_column && a.day_ticks == b.day_ticks &&
+           a.day_tick_columns == b.day_tick_columns;
+  }
+
+  static void copy_scalars(const HistoryView& from, HistoryView& to) {
+    to.kept = from.kept;
+    to.role = from.role;
+    to.available = from.available;
+    to.scale_min = from.scale_min;
+    to.scale_max = from.scale_max;
+    to.band = from.band;
+    to.samples = from.samples;
+    to.low = from.low;
+    to.high = from.high;
+    to.low_column = from.low_column;
+    to.high_column = from.high_column;
+    to.latest = from.latest;
+    to.latest_column = from.latest_column;
+    to.day_tick_columns = from.day_tick_columns;
+    to.day_tick_weekdays = from.day_tick_weekdays;
+    to.day_ticks = from.day_ticks;
+  }
+
+  // Draws `h` into `g` when it differs from what `g` shows: once when an overlay with history
+  // opens, and again only when the graph changes (a bucket completes, a seed lands, a day
+  // passes). Never animated (D-081). Returns whether the image is shown.
+  bool draw_graph(Graph& g, const HistoryView& h) {
+    const auto n = static_cast<std::size_t>(detail::kGraphColumns);
+    if (!h.available || h.columns.size() != n) {
+      show_obj(g.image, false);
+      show_obj(g.none, true);
+      set_graph_text(g, "No history yet");
       return false;
     }
-    return std::equal(h.columns.begin(), h.columns.end(), spark_cols.data());
+    const bool same = g.drawn && same_graph(g.shown, h) && g.cols.size() == n &&
+                      std::equal(h.columns.begin(), h.columns.end(), g.cols.data());
+    if (!same) {
+      const std::size_t pixels =
+          static_cast<std::size_t>(detail::kGraphWidth) * static_cast<std::size_t>(g.max_h);
+      if (!g.px.resize(pixels) || !g.cols.resize(n)) {
+        // Never "No history yet" here: there is a history, it cannot be drawn.
+        g.px.release();
+        g.cols.release();
+        g.drawn = false;
+        show_obj(g.image, false);
+        show_obj(g.none, true);
+        set_graph_text(g, "History not shown: out of memory");
+        return false;
+      }
+      detail::render_graph(h, g.px.data(), detail::kGraphWidth, g.h, g.style);
+      std::copy(h.columns.begin(), h.columns.end(), g.cols.data());
+      copy_scalars(h, g.shown);
+      g.drawn = true;
+      detail::fill_image_dsc(g.dsc, LV_COLOR_FORMAT_RGB565,
+                             static_cast<std::uint32_t>(detail::kGraphWidth),
+                             static_cast<std::uint32_t>(g.h), 2U, g.px.data());
+      lv_image_set_src(g.image, &g.dsc);
+      lv_obj_invalidate(g.image);
+      count();
+    }
+    show_obj(g.none, false);
+    show_obj(g.image, true);
+    return true;
   }
 
-  // Drawn once when an overlay with history opens, and again only when its series changes (a
-  // bucket completes, a seed lands): never animated (D-081).
-  void update_sparkline(const ViewModel& vm) {
-    if (w.overlay_sparkline == nullptr || !vm.overlay) return;
-    const HistoryView& h = vm.overlay_history[0];
-    const auto n = static_cast<std::size_t>(detail::kSparklineWidth);
-    if (!h.available || h.columns.size() != n) {
-      show_spark_image(false);
-      set_spark_text("No history yet");
+  static std::string history_value(Role role, int tenths) {
+    if (role == Role::Moisture) return std::to_string((tenths + 5) / 10) + "%";
+    return format_value(role, tenths / 10.0);
+  }
+
+  void update_graphs(const ViewModel& vm) {
+    if (w.overlay_sparkline == nullptr || !vm.overlay ||
+        vm.overlay->pin_index >= config.pins.size()) {
       return;
     }
-    if (spark_same(h)) {
-      show_spark_image(true);
+    const Pin& pin = config.pins[vm.overlay->pin_index];
+    const HistoryView& a = vm.overlay_history[0];
+    const HistoryView& b = vm.overlay_history[1];
+    const bool pot = in_pot(pin.kind);
+    const std::size_t stats = overlay_look ? overlay_look->stats.size() : 0;
+    const int rows = stats > static_cast<std::size_t>(kStatColumns) ? 2 : 1;
+    place_graphs(pot, rows, b.kept);
+
+    // The main graph: a kept series by its role; otherwise the pin's primary role, "No history".
+    const Role role_a = a.kept ? a.role : primary_role(pin.kind);
+    set_label(
+        graph_a.title, graph_a.title_text,
+        (role_a == Role::Moisture ? std::string("Soil moisture") : role_label(role_a, pin.kind)) +
+            ", 7 days");
+    const bool shown_a = draw_graph(graph_a, a);
+    std::string range;
+    if (shown_a)
+      range = "low " + history_value(a.role, a.low) + "  high " + history_value(a.role, a.high);
+    set_label(graph_a.range, graph_a.range_text, range);
+    right_align(graph_a.range, graph_a);
+    show_obj(w.overlay_history_start, shown_a);
+    show_obj(w.overlay_history_now, shown_a);
+    if (shown_a) {
+      const std::string now = "now " + history_value(a.role, a.latest);
+      if (now != now_text) {
+        set_label(w.overlay_history_now, now_text, now);
+        right_align(w.overlay_history_now, graph_a);
+      }
+    }
+    update_day_letters(shown_a ? &a : nullptr);
+
+    // The second graph.
+    show_obj(graph_b.title, b.kept);
+    show_obj(graph_b.range, b.kept);
+    if (!b.kept) {
+      show_obj(graph_b.image, false);
+      show_obj(graph_b.none, false);
       return;
     }
-    const std::size_t pixels = n * static_cast<std::size_t>(detail::kSparklineHeight);
-    if (!spark_px.resize(pixels) || !spark_cols.resize(n)) {
-      // Never "No history yet" here: there is a history, it cannot be drawn.
-      spark_px.release();
-      spark_cols.release();
-      spark_drawn = false;
-      show_spark_image(false);
-      set_spark_text("History not shown: out of memory");
-      return;
+    set_label(graph_b.title, graph_b.title_text, role_label(b.role, pin.kind));
+    const bool shown_b = draw_graph(graph_b, b);
+    std::string range_b;
+    if (shown_b) {
+      range_b = "low " + history_value(b.role, b.low) + "  high " + history_value(b.role, b.high) +
+                "  now " + history_value(b.role, b.latest);
     }
-    detail::render_sparkline(h, spark_px.data(), detail::kSparklineWidth, detail::kSparklineHeight);
-    std::copy(h.columns.begin(), h.columns.end(), spark_cols.data());
-    spark_min = h.scale_min;
-    spark_max = h.scale_max;
-    spark_band = h.band;
-    spark_drawn = true;
-    if (spark_dsc.data != reinterpret_cast<const std::uint8_t*>(spark_px.data())) {
-      detail::fill_image_dsc(
-          spark_dsc, LV_COLOR_FORMAT_RGB565, static_cast<std::uint32_t>(detail::kSparklineWidth),
-          static_cast<std::uint32_t>(detail::kSparklineHeight), 2U, spark_px.data());
-      lv_image_set_src(w.overlay_sparkline, &spark_dsc);
+    set_label(graph_b.range, graph_b.range_text, range_b);
+    right_align(graph_b.range, graph_b);
+  }
+
+  // A weekday letter under each day, centred between its midnight and the next (the tick
+  // spacing; one tick alone: on the tick), where it clears "-7d" and the newest value at the
+  // ends of the axis.
+  void update_day_letters(const HistoryView* h) {
+    static const char* const kLetters[7] = {"M", "T", "W", "T", "F", "S", "S"};
+    const std::int32_t image_x = lv_obj_get_x(graph_a.image);
+    lv_obj_update_layout(w.overlay_history_start);
+    const std::int32_t left_end =
+        lv_obj_get_x(w.overlay_history_start) + lv_obj_get_width(w.overlay_history_start) + 8;
+    const std::int32_t right_start = lv_obj_get_x(w.overlay_history_now) - 8;
+    for (std::size_t k = 0; k < kHistoryMaxDayTicks; ++k) {
+      lv_obj_t* d = w.overlay_history_days[k];
+      std::int16_t x = -1;
+      std::uint8_t wd = 0;
+      if (h != nullptr && k < h->day_ticks) {
+        std::int32_t day = 0;
+        if (h->day_ticks > 1) {
+          const std::size_t j = k + 1 < h->day_ticks ? k : k - 1;
+          day = h->day_tick_columns[j + 1] - h->day_tick_columns[j];
+        }
+        const std::int32_t cx = image_x + detail::kGraphMargin + h->day_tick_columns[k] + day / 2;
+        if (cx - 8 >= left_end && cx + 8 <= right_start) {
+          x = static_cast<std::int16_t>(cx);
+          wd = h->day_tick_weekdays[k] % 7;
+        }
+      }
+      if (x == day_x[k] && (x < 0 || wd == day_wd[k])) continue;
+      day_x[k] = x;
+      day_wd[k] = wd;
+      if (x < 0) {
+        lv_obj_set_hidden(d, true);
+      } else {
+        lv_label_set_text_static(d, kLetters[wd]);
+        lv_obj_update_layout(d);
+        lv_obj_set_x(d, x - lv_obj_get_width(d) / 2);
+        lv_obj_set_hidden(d, false);
+      }
+      count();
     }
-    lv_obj_invalidate(w.overlay_sparkline);
-    count();
-    show_spark_image(true);
   }
 
   // ---- update ---------------------------------------------------------------------------------
@@ -1498,13 +1723,11 @@ struct Screen::Impl {
       for (Role r : {Role::Temperature, Role::Humidity, Role::Battery}) {
         o.stats.push_back(stat_of(find_row(ov, r), r, pin.kind));
       }
-      o.history_title = "Soil moisture, 7 days";
     } else {
       for (const auto& row : ov.rows) {
         if (o.stats.size() >= kMaxStats) break;
         o.stats.push_back(stat_of(&row, row.assessment.role, pin.kind));
       }
-      o.history_title = role_label(primary, pin.kind) + ", 7 days";
     }
     return o;
   }
@@ -1586,8 +1809,7 @@ struct Screen::Impl {
         set_hidden(overlay_disc.holder, !o.pot);
         set_hidden(overlay_dot_face, o.pot);
         set_hidden(w.overlay_thirst, !o.pot);
-        lv_obj_set_pos(overlay_stats, kOverlayPad,
-                       kOverlayPad + 2 * kOverlayDiscRadius + 28 + (o.pot ? 118 : 0));
+        lv_obj_set_pos(overlay_stats, kOverlayPad, o.pot ? kStatsPotY : kStatsPlainY);
       }
       if (o.pot) {
         if (all || prev->ring_permille != o.ring_permille ||
@@ -1647,9 +1869,6 @@ struct Screen::Impl {
           lv_obj_set_style_text_color(w.overlay_stat_value[i], hex(o.stats[i].colour), 0);
         }
       }
-      if (all || prev->history_title != o.history_title) {
-        set_text(w.overlay_history_title, o.history_title);
-      }
     }
     overlay_look = std::move(o);
   }
@@ -1677,7 +1896,7 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_pins(vm);
   impl_->update_hud(vm);
   impl_->update_overlay(vm, now, status.restamped);
-  impl_->update_sparkline(vm);
+  impl_->update_graphs(vm);
 }
 
 void Screen::invalidate_heat() {
@@ -1781,7 +2000,7 @@ std::size_t Screen::writes() const {
 }
 
 std::size_t Screen::sparkline_columns() {
-  return static_cast<std::size_t>(detail::kSparklineWidth);
+  return static_cast<std::size_t>(detail::kGraphColumns);
 }
 
 const ScreenWidgets& Screen::widgets() const {

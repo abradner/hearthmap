@@ -144,12 +144,23 @@ struct ScreenWidgets {
   lv_obj_t* overlay_happy = nullptr;
   std::vector<lv_obj_t*> overlay_stat_label;
   std::vector<lv_obj_t*> overlay_stat_value;
+  /// The main history graph (D-081): its title ("Soil moisture, 7 days"), the window's low and
+  /// high on the title's line, an opaque RGB565 image hidden unless the graph is available (then
+  /// "No history yet", or why it is not shown, sits in its place), and the time axis under it:
+  /// "-7d", a weekday letter at each day tick that clears the ends, and the newest value.
   lv_obj_t* overlay_history_title = nullptr;
-  /// The sparkline (D-081): an opaque RGB565 image, hidden unless the overlay's history is
-  /// available; then the label below is hidden.
+  lv_obj_t* overlay_history_range = nullptr;
   lv_obj_t* overlay_sparkline = nullptr;
-  /// "No history yet" (or why the sparkline is not shown) in its place.
   lv_obj_t* overlay_history_none = nullptr;
+  lv_obj_t* overlay_history_start = nullptr;
+  lv_obj_t* overlay_history_now = nullptr;
+  std::vector<lv_obj_t*> overlay_history_days;  ///< kHistoryMaxDayTicks letters
+  /// The second, smaller graph (a climate pin's other quantity): title, low / high / newest on
+  /// the title's line, image, "No history yet". All hidden when the pin keeps no second series.
+  lv_obj_t* overlay_history2_title = nullptr;
+  lv_obj_t* overlay_history2_range = nullptr;
+  lv_obj_t* overlay_sparkline2 = nullptr;
+  lv_obj_t* overlay_history2_none = nullptr;
 };
 
 class Screen {
@@ -165,7 +176,7 @@ class Screen {
   /// Show `vm`. Only widgets whose shown state differs from the previous call are touched.
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now,
               const SourceStatus& status);
-  /// The sparkline's width in pixels: pass it as HistorySource::columns, so core reduces the
+  /// The graphs' plot width in pixels: pass it as HistorySource::columns, so core reduces each
   /// series to one value per pixel column (D-081).
   static std::size_t sparkline_columns();
 

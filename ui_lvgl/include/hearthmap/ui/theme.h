@@ -47,6 +47,8 @@ inline constexpr std::uint32_t kLeafStale = 0x4B5563;
 inline constexpr std::uint32_t kScrim = 0x050709;
 inline constexpr std::uint8_t kScrimOpa = 184;      ///< 0.72 * 255, rounded.
 inline constexpr std::uint8_t kHappyRangeOpa = 89;  ///< 0.35 * 255, rounded.
+/// The history graphs' band edges (dry and wet), stronger than the band so they read (D-081).
+inline constexpr std::uint8_t kBandEdgeOpa = 178;  ///< 0.7 * 255, rounded.
 
 /// The heat field's comfort-quiet diverging palette (ui spec, "Heatmap").
 inline constexpr Palette kHeatPalette{Rgb888{30, 35, 41}, Rgb888{42, 120, 214},

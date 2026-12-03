@@ -1658,4 +1658,18 @@ without halving both. (3) Each graph also carries the window's low, high and new
 the columns they fall in, and the local midnights inside the window with their weekdays (the
 embedder passes the UTC offset: ESPHome's `ESPTime::timezone_offset()` on the panel). The gap
 marker is now -32768 (temperatures have negative tenths). Columns are tenths of each quantity's
-display unit (moisture in permille, as before).
+display unit (moisture in permille, as before). (4) **Drawing** (the owner: "very vertically
+narrow and doesn't offer much visual information"). The main graph is 592 x 192 px (was
+584 x 72), centred on the card at 34 px from each edge (the old one sat 2 px from the left and
+10 px from the right); a climate pin with more than three stats gets 136 px, and its second
+graph is 592 x 56. Room came from the card's text dropping one size step (title 34 to 30 px,
+subtitle 22 to 20, verdict 26 to 24, stat values 30 to 26, the "Soil moisture" label 22 to 20;
+20 px stays the floor) and tighter rows (header from 24 px down, stat rows 58 px apart); the
+card stays 660 x 600. The plant disc stays 128 px, because the device's photos are pre-sized for
+it and the panel never scales an RGB565 image (D-039). Each graph draws the band with its dry and
+wet edges stronger than the band, a faint line and a foot tick at every local midnight, the
+line 3 px (2 in the small graph), dots on the window's low and high, and the newest sample as a
+ringed dot; labels give the low and high, "-7d", the weekday letters that clear the ends and
+"now". Still opaque RGB565 from the memory port, drawn only when the graph changes, on the 8 px
+grid with a cover check (D-053). Rejected: growing the card (it would reach the top bar or past
+the map's bottom), two equal stacked climate graphs (above).

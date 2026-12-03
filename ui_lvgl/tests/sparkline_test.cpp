@@ -1,4 +1,4 @@
-// sparkline.h: the overlay's sparkline pixels (D-081). Pure pixel code, no LVGL.
+// sparkline.h: the overlay's history graphs as pixels (D-081). Pure pixel code, no LVGL.
 #include <doctest/doctest.h>
 
 #include <cstdint>
@@ -11,6 +11,7 @@
 
 using namespace hearthmap;
 using namespace hearthmap::ui;
+using detail::kGraphMargin;
 
 namespace {
 
@@ -19,16 +20,21 @@ Rgb565 rgb(std::uint32_t c) {
                           static_cast<std::uint8_t>(c)});
 }
 
-// theme::kOk at kHappyRangeOpa over the card, rounded per channel, as the overlay's bar shows it.
-Rgb565 band_colour() {
-  auto mix = [](std::uint32_t fg, std::uint32_t bg, int shift) {
-    const int a = theme::kHappyRangeOpa;
+// `fg` at `a` over the card, rounded per channel.
+Rgb565 over_card(std::uint32_t fg, int a) {
+  auto mix = [a, fg](int shift) {
     const int f = static_cast<int>((fg >> shift) & 0xFFU);
-    const int b = static_cast<int>((bg >> shift) & 0xFFU);
+    const int b = static_cast<int>((theme::kCard >> shift) & 0xFFU);
     return static_cast<std::uint8_t>((f * a + b * (255 - a) + 127) / 255);
   };
-  return to_rgb565(Rgb888{mix(theme::kOk, theme::kCard, 16), mix(theme::kOk, theme::kCard, 8),
-                          mix(theme::kOk, theme::kCard, 0)});
+  return to_rgb565(Rgb888{mix(16), mix(8), mix(0)});
+}
+
+Rgb565 band_colour() {
+  return over_card(theme::kOk, theme::kHappyRangeOpa);
+}
+Rgb565 edge_colour() {
+  return over_card(theme::kOk, theme::kBandEdgeOpa);
 }
 
 struct Plot {
@@ -38,75 +44,155 @@ struct Plot {
   Plot(int width, int height)
       : w(width), h(height), px(static_cast<std::size_t>(width * height), 0xABCD) {}
   Rgb565 at(int x, int y) const { return px[static_cast<std::size_t>(y * w + x)]; }
-  int line_rows(int x) const {
+  // Pixel column of view column c.
+  int count(int c, Rgb565 colour) const {
     int n = 0;
-    for (int y = 0; y < h; ++y) n += at(x, y) == rgb(theme::kTextPrimary) ? 1 : 0;
+    for (int y = 0; y < h; ++y) n += at(kGraphMargin + c, y) == colour ? 1 : 0;
     return n;
   }
 };
 
 HistoryView view_of(std::vector<std::int16_t> cols, int lo, int hi) {
   HistoryView v;
+  v.kept = true;
   v.available = true;
   v.columns = std::move(cols);
   v.scale_min = static_cast<std::int16_t>(lo);
   v.scale_max = static_cast<std::int16_t>(hi);
   v.samples = 2;
+  v.latest_column = -1000;  // off the plot unless a test sets it
   return v;
+}
+
+detail::GraphStyle plain(int line = 2) {
+  detail::GraphStyle s;
+  s.line_px = line;
+  s.markers = false;
+  s.latest_radius = 0;
+  return s;
 }
 
 }  // namespace
 
-TEST_CASE("the sparkline's size keeps it on LVGL's 8 px grid") {
-  CHECK(detail::kSparklineWidth % theme::kTileAlign == 0);
-  CHECK(detail::kSparklineHeight % theme::kTileAlign == 0);
+TEST_CASE("the graphs' sizes keep them on LVGL's 8 px grid; the plot is the core's columns") {
+  CHECK(detail::kGraphWidth % theme::kTileAlign == 0);
+  CHECK(detail::kGraphMaxHeight % theme::kTileAlign == 0);
+  CHECK(detail::kGraphSmallHeight % theme::kTileAlign == 0);
+  CHECK(detail::kGraphMaxHeight >= 180);
+  CHECK(detail::kGraphColumns == detail::kGraphWidth - 2 * kGraphMargin);
 }
 
-TEST_CASE("sparkline rows: the top is scale_max, the bottom scale_min, rounded and clamped") {
+TEST_CASE("graph rows: the top is scale_max, the bottom scale_min, rounded and clamped") {
   CHECK(detail::sparkline_row(600, 400, 600, 72) == 0);
   CHECK(detail::sparkline_row(400, 400, 600, 72) == 71);
   CHECK(detail::sparkline_row(500, 400, 600, 72) == 36);  // 35.5 rounds down the plot
   CHECK(detail::sparkline_row(900, 400, 600, 72) == 0);
   CHECK(detail::sparkline_row(0, 400, 600, 72) == 71);
   CHECK(detail::sparkline_row(500, 500, 500, 72) == 35);
+  CHECK(detail::sparkline_row(-55, -100, 0, 101) == 55);  // negative tenths (temperature)
 }
 
-TEST_CASE("every pixel is written: the card, the band behind, the line on top") {
-  Plot p(6, 72);
+TEST_CASE("every pixel is written: the card, the band with its edges, the line on top") {
+  Plot p(2 * kGraphMargin + 6, 72);
   HistoryView v = view_of({500, 500, kSparkGap, 500, 500, 500}, 400, 600);
   v.band = std::make_pair<std::int16_t, std::int16_t>(450, 550);
-  detail::render_sparkline(v, p.px.data(), p.w, p.h);
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain());
   for (Rgb565 c : p.px) CHECK(c != 0xABCD);
-  const int band_top = detail::sparkline_row(550, 400, 600, 72);
-  const int band_bottom = detail::sparkline_row(450, 400, 600, 72);
-  // In the gap column: band rows in the band colour, the rest the card's.
-  CHECK(p.at(2, band_top) == band_colour());
-  CHECK(p.at(2, band_bottom) == band_colour());
-  CHECK(p.at(2, band_top - 1) == rgb(theme::kCard));
-  CHECK(p.at(2, band_bottom + 1) == rgb(theme::kCard));
-  CHECK(p.line_rows(2) == 0);  // a gap draws no line
+  const int top = detail::sparkline_row(550, 400, 600, 72);
+  const int bottom = detail::sparkline_row(450, 400, 600, 72);
+  const int x = kGraphMargin + 2;           // the gap column
+  CHECK(p.at(x, top) == edge_colour());     // the wet edge
+  CHECK(p.at(x, bottom) == edge_colour());  // the dry edge
+  CHECK(p.at(x, top + 1) == band_colour());
+  CHECK(p.at(x, bottom - 1) == band_colour());
+  CHECK(p.at(x, top - 1) == rgb(theme::kCard));
+  CHECK(p.at(x, bottom + 1) == rgb(theme::kCard));
+  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 0);  // a gap draws no line
   // A flat line is two rows thick, from its row down.
-  CHECK(p.at(0, 36) == rgb(theme::kTextPrimary));
-  CHECK(p.at(0, 37) == rgb(theme::kTextPrimary));
-  CHECK(p.line_rows(0) == 2);
-  CHECK(p.line_rows(3) == 2);  // after a gap the line restarts without a join
+  CHECK(p.at(kGraphMargin, 36) == rgb(theme::kTextPrimary));
+  CHECK(p.at(kGraphMargin, 37) == rgb(theme::kTextPrimary));
+  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 2);
+  CHECK(p.count(3, rgb(theme::kTextPrimary)) == 2);  // after a gap: no join
+  // The margins hold no line.
+  for (int y = 0; y < p.h; ++y) CHECK(p.at(0, y) != rgb(theme::kTextPrimary));
 }
 
-TEST_CASE("a jump between columns is joined by a vertical run; no band, no band colour") {
-  Plot p(3, 72);
-  // A watering jump: dry, then wet.
-  const HistoryView v = view_of({400, 600, 600}, 400, 600);
-  detail::render_sparkline(v, p.px.data(), p.w, p.h);
-  CHECK(p.line_rows(0) == 1);   // the bottom row: the second row is clipped
-  CHECK(p.line_rows(1) == 72);  // joined from row 71 up to row 0
-  CHECK(p.line_rows(2) == 2);
-  for (Rgb565 c : p.px) CHECK(c != band_colour());
+TEST_CASE("a band partly outside the scale is shaded to the edge, with no edge row there") {
+  Plot p(2 * kGraphMargin + 2, 72);
+  HistoryView v = view_of({kSparkGap, kSparkGap}, 400, 600);
+  v.band = std::make_pair<std::int16_t, std::int16_t>(500, 900);  // the top runs off the plot
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain());
+  CHECK(p.at(kGraphMargin, 0) == band_colour());  // shaded to the top, no edge row there
+  CHECK(p.at(kGraphMargin, detail::sparkline_row(500, 400, 600, 72)) == edge_colour());
+  // Wholly outside: nothing shaded.
+  v.band = std::make_pair<std::int16_t, std::int16_t>(700, 900);
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain());
+  for (Rgb565 c : p.px) {
+    CHECK(c != band_colour());
+    CHECK(c != edge_colour());
+  }
+}
+
+TEST_CASE("day ticks: a faint line up the plot and a tick at the bottom") {
+  Plot p(2 * kGraphMargin + 10, 40);
+  HistoryView v = view_of(std::vector<std::int16_t>(10, kSparkGap), 0, 100);
+  v.day_ticks = 1;
+  v.day_tick_columns[0] = 4;
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain());
+  const int x = kGraphMargin + 4;
+  CHECK(p.at(x, 0) == rgb(theme::kTrack));
+  CHECK(p.at(x, 20) == rgb(theme::kTrack));
+  CHECK(p.at(x, 39) == rgb(theme::kTextMuted));
+  CHECK(p.at(x, 34) == rgb(theme::kTextMuted));
+  CHECK(p.at(x, 33) == rgb(theme::kTrack));
+  CHECK(p.at(x + 1, 39) == rgb(theme::kCard));
+}
+
+TEST_CASE("a jump is joined by a vertical run; the line can be thicker") {
+  Plot p(2 * kGraphMargin + 3, 72);
+  const HistoryView v = view_of({400, 600, 600}, 400, 600);  // a watering jump
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain(3));
+  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 1);   // the bottom row: the rest clipped
+  CHECK(p.count(1, rgb(theme::kTextPrimary)) == 72);  // joined from row 71 up to row 0
+  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 3);
+}
+
+TEST_CASE("markers: the low and the high get dots, the newest a ringed dot") {
+  Plot p(2 * kGraphMargin + 40, 80);
+  std::vector<std::int16_t> cols(40, 500);
+  cols[5] = 200;   // low
+  cols[20] = 800;  // high
+  for (int c = 31; c < 40; ++c) cols[static_cast<std::size_t>(c)] = kSparkGap;
+  HistoryView v = view_of(cols, 100, 900);
+  v.low = 200;
+  v.low_column = 5;
+  v.high = 800;
+  v.high_column = 20;
+  v.latest = 500;
+  v.latest_column = 30;
+  detail::GraphStyle s;
+  detail::render_graph(v, p.px.data(), p.w, p.h, s);
+  const int ylow = detail::sparkline_row(200, 100, 900, 80);
+  const int yhigh = detail::sparkline_row(800, 100, 900, 80);
+  const int ylatest = detail::sparkline_row(500, 100, 900, 80);
+  CHECK(p.at(kGraphMargin + 5 - 2, ylow) == rgb(theme::kTextSecondary));  // beside the line
+  CHECK(p.at(kGraphMargin + 20 + 2, yhigh) == rgb(theme::kTextSecondary));
+  const int x = kGraphMargin + 30;
+  const int yc = ylatest + 1;  // dots sit on the centre of the 3-row line
+  CHECK(p.at(x, yc) == rgb(theme::kTextPrimary));
+  CHECK(p.at(x, yc - 5) == rgb(theme::kTextPrimary));  // radius 5
+  CHECK(p.at(x + 6, yc - 3) == rgb(theme::kCard));     // the ring
+  CHECK(p.at(x - 6, yc) == rgb(theme::kCard));         // the ring cuts the line beside it
+  CHECK(p.at(x, yc - 6) == rgb(theme::kCard));
+  // Without markers: no dots.
+  detail::render_graph(v, p.px.data(), p.w, p.h, plain());
+  CHECK(p.at(kGraphMargin + 5 - 2, ylow) != rgb(theme::kTextSecondary));
 }
 
 TEST_CASE("columns beyond the series draw no line") {
-  Plot p(4, 72);
-  detail::render_sparkline(view_of({500, 500}, 400, 600), p.px.data(), p.w, p.h);
-  CHECK(p.line_rows(1) == 2);
-  CHECK(p.line_rows(2) == 0);
-  CHECK(p.line_rows(3) == 0);
+  Plot p(2 * kGraphMargin + 4, 72);
+  detail::render_graph(view_of({500, 500}, 400, 600), p.px.data(), p.w, p.h, plain());
+  CHECK(p.count(1, rgb(theme::kTextPrimary)) == 2);
+  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 0);
+  CHECK(p.count(3, rgb(theme::kTextPrimary)) == 0);
 }

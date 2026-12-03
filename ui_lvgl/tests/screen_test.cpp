@@ -2378,9 +2378,35 @@ TEST_CASE("pulse invalidations stay under LVGL's area limit when tiles show thro
   CHECK(most <= 20);  // PulseLayer::kMaxInvalidationsPerTick, counted in areas
 }
 
-// ---- the overlay's sparkline (D-081) ------------------------------------------------------------
+// ---- the overlay's history graphs (D-081) ------------------------------------------------------
 
 namespace {
+
+constexpr std::uint16_t kPrimary565 = 0xE77E;  // theme::kTextPrimary (0xE6EDF3) in RGB565
+
+HistoryView graph(Role role, int value, int lo, int hi) {
+  HistoryView h;
+  h.kept = true;
+  h.role = role;
+  h.available = true;
+  h.samples = 300;
+  h.columns.assign(Screen::sparkline_columns(), static_cast<std::int16_t>(value));
+  for (std::size_t i = 0; i < 40; ++i) h.columns[i] = kSparkGap;
+  h.scale_min = static_cast<std::int16_t>(lo);
+  h.scale_max = static_cast<std::int16_t>(hi);
+  h.low = static_cast<std::int16_t>(value - 100);
+  h.high = static_cast<std::int16_t>(value + 200);
+  h.low_column = 100;
+  h.high_column = 200;
+  h.latest = static_cast<std::int16_t>(value);
+  h.latest_column = static_cast<std::int16_t>(Screen::sparkline_columns() - 2);
+  h.day_ticks = 7;
+  for (std::size_t k = 0; k < 7; ++k) {
+    h.day_tick_columns[k] = static_cast<std::int16_t>(30 + 80 * k);
+    h.day_tick_weekdays[k] = static_cast<std::uint8_t>(k);  // Monday ..
+  }
+  return h;
+}
 
 ViewModel plant_overlay_vm(const Config& c, bool with_history) {
   ViewModel vm = test::temperature_vm(c);
@@ -2390,26 +2416,45 @@ ViewModel plant_overlay_vm(const Config& c, bool with_history) {
       test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 1000));
   vm.overlay = ov;
   if (with_history) {
-    HistoryView& h = vm.overlay_history[0];
-    h.available = true;
-    h.samples = 300;
-    h.columns.assign(Screen::sparkline_columns(), 500);
-    for (std::size_t i = 0; i < 40; ++i) h.columns[i] = kSparkGap;
-    h.scale_min = 300;
-    h.scale_max = 700;
-    h.band = std::make_pair<std::int16_t, std::int16_t>(400, 600);
+    vm.overlay_history[0] = graph(Role::Moisture, 500, 300, 900);
+    vm.overlay_history[0].band = std::make_pair<std::int16_t, std::int16_t>(400, 600);
+  } else {
+    vm.overlay_history[0].kept = true;  // a plant with too little history
   }
   return vm;
 }
 
-const std::uint16_t* sparkline_pixels(lv_obj_t* img) {
+// The west climate pin: temperature (main graph) and humidity (second).
+ViewModel climate_overlay_vm(const Config& c, int stats) {
+  ViewModel vm = test::temperature_vm(c);
+  OverlayView ov;
+  ov.pin_index = 0;
+  ov.rows.push_back(test::row(test::fresh(Role::Temperature, 21.5, Severity::Ok), "C", 900));
+  if (stats > 1)
+    ov.rows.push_back(test::row(test::fresh(Role::Humidity, 50, Severity::Ok), "%", 900));
+  for (int k = 2; k < stats; ++k) {
+    ov.rows.push_back(test::row(test::fresh(Role::Battery, 90, Severity::Ok), "%", 900));
+  }
+  vm.overlay = ov;
+  vm.overlay_history[0] = graph(Role::Temperature, 215, 180, 250);
+  vm.overlay_history[1] = graph(Role::Humidity, 500, 300, 700);
+  return vm;
+}
+
+const std::uint16_t* graph_pixels(lv_obj_t* img) {
   const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
   return dsc == nullptr ? nullptr : reinterpret_cast<const std::uint16_t*>(dsc->data);
 }
 
+lv_area_t coords(lv_obj_t* o) {
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  return a;
+}
+
 }  // namespace
 
-TEST_CASE("fewer than two samples: the overlay says No history yet, and draws no sparkline") {
+TEST_CASE("fewer than two samples: the overlay says No history yet, and draws no graph") {
   Rig rig;
   rig.show(plant_overlay_vm(rig.config, false));
   const auto& w = rig.w();
@@ -2418,9 +2463,11 @@ TEST_CASE("fewer than two samples: the overlay says No history yet, and draws no
   CHECK(hidden(w.overlay_sparkline));
   CHECK_FALSE(hidden(w.overlay_history_none));
   CHECK(text(w.overlay_history_none) == "No history yet");
+  CHECK(hidden(w.overlay_sparkline2));  // a plant keeps one series
+  CHECK(hidden(w.overlay_history2_title));
 }
 
-TEST_CASE("a plant overlay with history draws its sparkline: opaque, aligned, over the band") {
+TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque, aligned") {
   const std::size_t bulk_before = bulk_stats().in_use;
   Rig rig;
   rig.show(plant_overlay_vm(rig.config, true));
@@ -2428,65 +2475,133 @@ TEST_CASE("a plant overlay with history draws its sparkline: opaque, aligned, ov
   const auto& w = rig.w();
   CHECK_FALSE(hidden(w.overlay_sparkline));
   CHECK(hidden(w.overlay_history_none));
-  // On LVGL's 8 px grid in display coordinates, the series' width, inside the card.
-  lv_area_t a;
-  lv_obj_get_coords(w.overlay_sparkline, &a);
+  const lv_area_t a = coords(w.overlay_sparkline);
+  const lv_area_t card = coords(w.overlay_card);
+  CHECK(lv_area_get_height(&a) >= 180);
+  CHECK(lv_area_get_width(&a) == 592);
+  // As far from the card's left edge as from its right, on LVGL's 8 px grid.
+  CHECK(a.x1 - card.x1 == card.x2 - a.x2);
   CHECK(a.x1 % theme::kTileAlign == 0);
   CHECK(a.y1 % theme::kTileAlign == 0);
-  CHECK(lv_area_get_width(&a) == static_cast<std::int32_t>(Screen::sparkline_columns()));
-  CHECK(lv_area_get_width(&a) % theme::kTileAlign == 0);
   CHECK(lv_area_get_height(&a) % theme::kTileAlign == 0);
-  lv_area_t card;
-  lv_obj_get_coords(w.overlay_card, &card);
-  CHECK((a.x1 >= card.x1 && a.y1 >= card.y1 && a.x2 <= card.x2 && a.y2 <= card.y2));
-  // LVGL finds it covering its own area, so a repaint inside it draws nothing underneath.
+  CHECK((a.y2 <= card.y2 - 24));
+  // Inside it, nothing underneath is drawn.
   lv_area_t inside{a.x1 + 8, a.y1 + 8, a.x1 + 15, a.y1 + 15};
   CHECK(lv_refr_get_top_obj(&inside, rig.display.screen()) == w.overlay_sparkline);
-  // Its pixels are in the memory port (PSRAM on the panel), not on the default heap.
-  CHECK(bulk_stats().in_use >= bulk_before + Screen::sparkline_columns() * 2U * 8U);
-  // What is drawn on the glass is the line where the series says: column 100 at 500 of 300..700.
+  CHECK(bulk_stats().in_use >= bulk_before + 592U * 180U * 2U);
+  // The text around it: title, low and high, the time axis.
+  CHECK(text(w.overlay_history_title) == "Soil moisture, 7 days");
+  CHECK(text(w.overlay_history_range) == "low 40%  high 70%");
+  CHECK(text(w.overlay_history_start) == "-7d");
+  CHECK(text(w.overlay_history_now) == "now 50%");
+  std::size_t letters = 0;
+  for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
+  CHECK(letters >= 5);                            // the ticks clear of "-7d" and "now 50%"
+  CHECK(text(w.overlay_history_days[1]) == "T");  // Tuesday's tick
+  // The axis sits under the graph, the range on the title's line.
+  CHECK(coords(w.overlay_history_start).y1 > a.y2);
+  CHECK(coords(w.overlay_history_range).y2 < a.y1);
+  // The newest value is on the glass, at the right edge.
   rig.display.render();
-  const int row = (200 * (lv_area_get_height(&a) - 1) + 200) / 400;
-  const std::uint16_t line =
+  const int row = (400 * (lv_area_get_height(&a) - 1) + 300) / 600 + 1;  // 500 of 300..900
+  const std::uint16_t latest =
       rig.display.framebuffer()[static_cast<std::size_t>(a.y1 + row) * 1280U +
-                                static_cast<std::size_t>(a.x1 + 100)];
-  CHECK(line == to_rgb565(Rgb888{0xE6, 0xED, 0xF3}));  // theme::kTextPrimary
-  // The gap at the start has no line: card or band only.
-  const std::uint16_t* px = sparkline_pixels(w.overlay_sparkline);
-  REQUIRE(px != nullptr);
-  for (int y = 0; y < lv_area_get_height(&a); ++y) {
-    CHECK(px[static_cast<std::size_t>(y) * Screen::sparkline_columns() + 10] !=
-          to_rgb565(Rgb888{0xE6, 0xED, 0xF3}));
-  }
+                                static_cast<std::size_t>(a.x2 - 9)];
+  CHECK(latest == kPrimary565);
+  CHECK(hidden(w.overlay_sparkline2));
 }
 
-TEST_CASE("the sparkline is redrawn only when its series changes") {
+TEST_CASE("the overlay's text is one size step smaller, to give the graph the room") {
+  Rig rig;
+  rig.show(plant_overlay_vm(rig.config, true));
+  const auto& w = rig.w();
+  const Fonts f = builtin_fonts();
+  CHECK(lv_obj_get_style_text_font(w.overlay_title, LV_PART_MAIN) == f.px30);
+  CHECK(lv_obj_get_style_text_font(w.overlay_subtitle, LV_PART_MAIN) == f.px20);
+  CHECK(lv_obj_get_style_text_font(w.overlay_verdict, LV_PART_MAIN) == f.px24);
+  CHECK(lv_obj_get_style_text_font(w.overlay_stat_value[0], LV_PART_MAIN) == f.px26);
+}
+
+TEST_CASE("a climate pin shows its layer's quantity large and the other below, smaller") {
+  Rig rig;
+  rig.show(climate_overlay_vm(rig.config, 3));
+  lv_obj_update_layout(rig.display.screen());
+  const auto& w = rig.w();
+  CHECK_FALSE(hidden(w.overlay_sparkline));
+  CHECK_FALSE(hidden(w.overlay_sparkline2));
+  const lv_area_t a = coords(w.overlay_sparkline);
+  const lv_area_t b = coords(w.overlay_sparkline2);
+  const lv_area_t card = coords(w.overlay_card);
+  CHECK(lv_area_get_height(&a) >= 180);  // up to three stats: one row, room for a full graph
+  CHECK(lv_area_get_height(&b) < lv_area_get_height(&a));
+  CHECK(lv_area_get_height(&b) % theme::kTileAlign == 0);
+  CHECK(b.y1 % theme::kTileAlign == 0);
+  CHECK(b.x1 == a.x1);
+  CHECK(b.y1 > coords(w.overlay_history_start).y2);
+  CHECK((b.y2 <= card.y2 - 16));
+  CHECK(text(w.overlay_history_title) == "Temperature, 7 days");
+  CHECK(text(w.overlay_history_range) == "low 11.5\xC2\xB0  high 41.5\xC2\xB0");
+  CHECK(text(w.overlay_history_now) == "now 21.5\xC2\xB0");
+  CHECK(text(w.overlay_history2_title) == "Humidity");
+  CHECK(text(w.overlay_history2_range) == "low 40%  high 70%  now 50%");
+  // Six stats take two rows: the main graph gives way, still taller than the second.
+  rig.show(climate_overlay_vm(rig.config, 6));
+  lv_obj_update_layout(rig.display.screen());
+  const lv_area_t a2 = coords(w.overlay_sparkline);
+  CHECK(lv_area_get_height(&a2) < lv_area_get_height(&a));
+  CHECK(lv_area_get_height(&a2) > lv_area_get_height(&b));
+  CHECK(a2.y1 % theme::kTileAlign == 0);
+  // A pin with temperature only: one graph, no second title.
+  ViewModel one = climate_overlay_vm(rig.config, 3);
+  one.overlay_history[1] = HistoryView{};
+  rig.show(one);
+  CHECK(hidden(w.overlay_sparkline2));
+  CHECK(hidden(w.overlay_history2_title));
+  CHECK(hidden(w.overlay_history2_none));
+  // Kept but too short: the second says so in its own place.
+  ViewModel short2 = climate_overlay_vm(rig.config, 3);
+  short2.overlay_history[1].available = false;
+  short2.overlay_history[1].columns.clear();
+  rig.show(short2);
+  CHECK(hidden(w.overlay_sparkline2));
+  CHECK_FALSE(hidden(w.overlay_history2_none));
+  CHECK(text(w.overlay_history2_none) == "No history yet");
+}
+
+TEST_CASE("a graph is redrawn only when it changes") {
   Rig rig;
   ViewModel vm = plant_overlay_vm(rig.config, true);
   rig.show(vm, 1000);
   const auto& w = rig.w();
-  const std::uint16_t* px = sparkline_pixels(w.overlay_sparkline);
+  const std::uint16_t* px = graph_pixels(w.overlay_sparkline);
   REQUIRE(px != nullptr);
   const std::size_t before = rig.screen->writes();
-  // Time passing (the subtitle) and an identical series: the sparkline is not touched.
+  // Time passing (the subtitle) and an identical graph: nothing is touched.
   rig.show(vm, 1000);
   CHECK(rig.screen->writes() == before);
-  // A bucket lands: the last column moves; one redraw, from the same buffer.
-  const std::size_t last = Screen::sparkline_columns() - 1;
-  const std::uint16_t was = px[last];
-  vm.overlay_history[0].columns[last] = 700;
+  // A bucket lands: one column moves; one redraw, from the same buffer, no label rewritten.
+  const std::size_t c = 300;
+  const std::size_t x = static_cast<std::size_t>(8 + c);
+  const std::uint16_t was = px[x];  // row 0
+  vm.overlay_history[0].columns[c] = 900;
   rig.show(vm, 1000);
   CHECK(rig.screen->writes() == before + 1);
-  CHECK(sparkline_pixels(w.overlay_sparkline) == px);
-  CHECK(px[last] != was);  // row 0 now carries the line
+  CHECK(graph_pixels(w.overlay_sparkline) == px);
+  CHECK(px[x] != was);  // row 0 now carries the line
+  // The newest value changes its label too.
+  vm.overlay_history[0].latest = 550;
+  rig.show(vm, 1000);
+  CHECK(text(w.overlay_history_now) == "now 55%");
   // The history ages out: back to the text.
   vm.overlay_history[0] = HistoryView{};
+  vm.overlay_history[0].kept = true;
   rig.show(vm, 1000);
   CHECK(hidden(w.overlay_sparkline));
   CHECK_FALSE(hidden(w.overlay_history_none));
+  CHECK(hidden(w.overlay_history_start));
 }
 
-TEST_CASE("a sparkline the memory port refuses says so instead of claiming no history") {
+TEST_CASE("a graph the memory port refuses says so instead of claiming no history") {
   struct Refusing final : BulkMemory {
     bool refuse = false;
     void* allocate(std::size_t bytes, std::size_t align) override {
@@ -2511,4 +2626,19 @@ TEST_CASE("a sparkline the memory port refuses says so instead of claiming no hi
   }
   CHECK(bulk_stats().in_use == 0);
   REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("weekday letters sit in the middle of the day they name") {
+  Rig rig;
+  rig.show(plant_overlay_vm(rig.config, true));
+  lv_obj_update_layout(rig.display.screen());
+  const auto& w = rig.w();
+  const lv_area_t a = coords(w.overlay_sparkline);
+  // Ticks every 80 columns from 30: Tuesday runs from column 110 to 190.
+  lv_obj_t* tue = w.overlay_history_days[1];
+  REQUIRE_FALSE(hidden(tue));
+  const lv_area_t l = coords(tue);
+  const int centre = (l.x1 + l.x2 + 1) / 2 - (a.x1 + 8);
+  CHECK(centre >= 148);
+  CHECK(centre <= 152);
 }
