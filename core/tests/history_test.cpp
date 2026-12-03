@@ -191,6 +191,19 @@ TEST_CASE("observe_history: fresh moisture is observed as 1 - thirst; stale reco
   observe_history(config, readings, kFlatNow + kBucket, h);
   CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
   CHECK(k.ring(basil, Role::Moisture).code_at(1) == encode_moisture(30.0 / 55.0));
+  // Too old: a number, but not confirmed for longer than stale_after. Nothing observed either
+  // (PR 37 review: the Unavailable case above returns before the age is ever checked).
+  Reading& r = readings.by_entity["sensor.example_basil_moisture"];
+  r.state = ReadingState::Value;
+  r.value = 50;
+  const Timestamp later = kFlatNow + 2 * static_cast<Timestamp>(kBucket);
+  r.last_updated = later - config.stale_after - 60;
+  observe_history(config, readings, later, h);
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
+  // Positive control: the same number, just confirmed, is observed.
+  r.last_updated = later;
+  observe_history(config, readings, later, h);
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == encode_moisture(50.0 / 55.0));
 }
 
 TEST_CASE("seed_history converts raw values with the pin's calibration") {
