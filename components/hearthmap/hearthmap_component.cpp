@@ -846,6 +846,8 @@ void HearthmapComponent::log_perf_() {
   w.bulk_kib = static_cast<uint32_t>(b.in_use / 1024U);
   w.bulk_refused = b.failures;
   w.sprites_paused = this->sprites_paused_;
+  w.psram_free_kib = static_cast<uint32_t>(m.psram_free / 1024U);
+  w.psram_min_kib = static_cast<uint32_t>(m.psram_min / 1024U);
   w.heap_probe_max_us = take_heap_probe_max_us();
   char line[640];
   hearthmap_device::PerfStats::format(w, line, sizeof(line));

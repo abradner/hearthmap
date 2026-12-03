@@ -38,6 +38,7 @@ void read_counters(MemorySample& m) {
   m.internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   m.internal_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
   m.psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  m.psram_min = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
   m.failed_allocs = g_failed.load(std::memory_order_relaxed);
   m.failed_dma_allocs = g_failed_dma.load(std::memory_order_relaxed);
   m.last_failed_size = g_last_failed_size.load(std::memory_order_relaxed);

@@ -117,6 +117,8 @@ struct PerfWindow {
   std::uint32_t bulk_kib = 0;           ///< the UI's bulk storage held through the port
   std::uint32_t bulk_refused = 0;       ///< port allocations refused, since boot
   bool sprites_paused = false;          ///< the internal-RAM guard has paused sprite builds
+  std::uint32_t psram_free_kib = 0;     ///< PSRAM free now (a counter, D-067)
+  std::uint32_t psram_min_kib = 0;      ///< the lowest PSRAM free since boot
 };
 
 class PerfStats {

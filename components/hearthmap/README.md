@@ -337,7 +337,9 @@ many small buffers the link died with nothing in the log (D-063). So:
   network does not) until free RAM is back above the floor plus a quarter of it. `0` turns the
   guard off. The boot log has the same figures, and every perf window adds a second line,
   `perf mem: internal <K> KiB (lowest <K> KiB), largest DMA block <K> KiB|not probed | ui in
-  psram <K> KiB, refused <n> | sprite builds on|paused | heap probe max <us> us`.
+  psram <K> KiB, refused <n> | sprite builds on|paused | heap probe max <us> us | psram free <K>
+  KiB (lowest <K> KiB)`. The last two are PSRAM's own counters (everything in it, LVGL and
+  ESPHome included, not only hearthmap's port): the headroom a larger sprite budget would use.
 - **Counters, not walks** (`heap_probe`, D-067): the once-a-second check reads free and
   lowest-free (per-heap counters, no lock). A largest-free-block figure means walking the heap
   with interrupts off, which can make the panel's frame DMA miss its restart and flash the

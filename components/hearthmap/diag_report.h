@@ -29,6 +29,7 @@ struct MemorySample {
   std::size_t dma_internal_largest = 0;  ///< MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL
   std::size_t dma_largest = 0;           ///< MALLOC_CAP_DMA alone: what esp-hosted's packets ask
   std::size_t psram_free = 0;
+  std::size_t psram_min = 0;  ///< the lowest PSRAM free ever seen (heap_caps, a counter)
   std::size_t psram_largest = 0;
   std::uint32_t failed_allocs = 0;      ///< allocations that returned NULL, since boot
   std::uint32_t failed_dma_allocs = 0;  ///< of those, ones that asked for DMA-capable memory

@@ -242,6 +242,8 @@ int main() {
   f.bulk_refused = 2;
   f.sprites_paused = true;
   f.heap_probe_max_us = 1840;
+  f.psram_free_kib = 9216;
+  f.psram_min_kib = 8800;
   char line[640];
   const std::size_t n = PerfStats::format(f, line, sizeof(line));
   std::printf("%s\n", line);
@@ -258,6 +260,8 @@ int main() {
   CHECK(std::strstr(line, "perf mem: internal 180 KiB (lowest 150 KiB), largest DMA block 31 KiB "
                           "| ui in psram 9000 KiB, refused 2 | sprite builds paused "
                           "| heap probe max 1840 us") != nullptr);
+  // PSRAM free now and its lowest since boot (counters): what a larger sprite budget would use.
+  CHECK(std::strstr(line, "| heap probe max 1840 us | psram free 9216 KiB (lowest 8800 KiB)") != nullptr);
   CHECK(m < 512);
   // Counters only: the line says the block was not probed, never a 0.
   f.dma_largest_probed = false;
