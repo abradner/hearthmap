@@ -507,6 +507,21 @@ struct Screen::Impl {
     }
   }
 
+  // LVGL joins neighbouring invalidated areas before it renders, so a refresh can repaint an
+  // admitted piece that no single invalidation touched, from LVGL's own frame; and a push landing
+  // between that render and its flush would be overwritten by it. So every area the refresh is
+  // about to render revokes what it covers, here, after the join and before any drawing (D-082).
+  static void on_render_start(lv_event_t* e) {
+    auto* s = static_cast<Impl*>(lv_event_get_user_data(e));
+    lv_display_t* d = s->table_display;
+    if (s->deps.present_table == nullptr || d == nullptr) return;
+    for (std::uint32_t i = 0; i < d->inv_p; ++i) {
+      if (d->inv_area_joined[i] != 0U) continue;
+      const lv_area_t& a = d->inv_areas[i];
+      s->deps.present_table->revoke_area(a.x1, a.y1, a.x2, a.y2, 0);
+    }
+  }
+
   void start_table() {
     PresentTable* table = deps.present_table;
     if (table == nullptr || !pulses) return;
@@ -514,17 +529,22 @@ struct Screen::Impl {
     if (slots == 0 || !table->reserve(slots, slots) || !plan_rects.resize(slots) ||
         !plan_slots.resize(slots) || !plan_out.resize(slots) || !plan_batches_out.resize(slots) ||
         !plan_slot_list.resize(slots)) {
-      deps.present_table = nullptr;  // the port refused: frames are checked one by one, as before
+      // The port refused: frames are checked one by one, as before. The table is left empty
+      // (no slots), so the embedder starts no player over it (D-082).
+      table->release();
+      deps.present_table = nullptr;
       return;
     }
     pulses->set_present_table(table);
     table_display = lv_obj_get_display(w.root);
     lv_display_add_event_cb(table_display, on_invalidate, LV_EVENT_INVALIDATE_AREA, this);
+    lv_display_add_event_cb(table_display, on_render_start, LV_EVENT_RENDER_START, this);
   }
 
   void stop_table_events() {
     if (table_display == nullptr) return;
     lv_display_remove_event_cb_with_user_data(table_display, on_invalidate, this);
+    lv_display_remove_event_cb_with_user_data(table_display, on_render_start, this);
     table_display = nullptr;
   }
 

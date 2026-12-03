@@ -28,6 +28,7 @@
 #include "loop_breadcrumb.h"
 #include "panel_pipeline.h"
 #include "perf_stats.h"
+#include "present_gate.h"
 #include "presenter_task.h"
 #include "task_worker.h"
 #ifdef USE_TOUCHSCREEN
@@ -155,6 +156,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   std::unique_ptr<hm::ui::FramePlayer> player_;
   std::unique_ptr<PresenterTask> presenter_task_;
   bool presenter_task_enabled_ = true;
+  PresentGate present_gate_;  ///< closed while LVGL is paused (D-082)
   const char* present_by_ = "main";
   hm::ui::FramePlayer::Stats last_player_{};
   uint32_t watchdog_ms_ = 5000;

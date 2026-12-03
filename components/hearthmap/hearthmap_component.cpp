@@ -453,9 +453,17 @@ bool HearthmapComponent::start_screen_() {
 
 void HearthmapComponent::start_player_() {
   if (!this->present_table_) return;
+  if (this->present_table_->slots() == 0) {
+    // The Screen could not set the table up and released it: no player, no task. The main loop
+    // stays the presenter's owner, so frames are checked and presented one by one, as before
+    // D-082 (a task owning the presenter would refuse each of them).
+    ESP_LOGW(TAG, "present: no memory for the present table; frames are checked one by one");
+    this->present_by_ = "main (no present table)";
+    return;
+  }
   // The Screen sized the table; the player copies it (both from the memory port).
   this->player_ = std::make_unique<hm::ui::FramePlayer>(*this->present_table_, *this->presenter_);
-  if (!this->player_->ok() || this->present_table_->slots() == 0) {
+  if (!this->player_->ok()) {
     ESP_LOGW(TAG, "present: no memory for the frame player; frames are invalidated (D-082)");
     this->player_.reset();
     this->presenting_ = false;  // set_frames_deferred(false) below: nothing stays admitted
@@ -540,7 +548,12 @@ void HearthmapComponent::show_view_() {
 
 void HearthmapComponent::frame_slice_() {
   // Pulse frames LVGL's timer chose since the last pass: presented, or invalidated (D-058).
-  {
+  // LVGL paused: nothing is pushed over it and nothing is admitted until it resumes
+  // (present_gate.h).
+  if (this->present_table_ && this->present_gate_.update(this->lvgl_->is_paused())) {
+    this->present_table_->revoke_all();
+  }
+  if (this->present_gate_.open()) {
     const CrumbScope crumb(Crumb::HmFrames, millis());
     this->screen_->show_due_frames(*this->presenter_, &this->shown_frames_);
     if (this->player_ && !this->presenter_task_) {

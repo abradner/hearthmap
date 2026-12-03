@@ -115,6 +115,9 @@ class PresentTable {
   /// False when the port refused; the table then admits nothing.
   bool reserve(std::size_t slots, std::size_t batches);
   std::size_t slots() const { return pieces_.size(); }
+  /// Gives every buffer back and leaves the table with no slots (it admits nothing), for a
+  /// writer that cannot finish setting up. Before any player is made over it.
+  void release();
 
   // ---- the writer (LVGL's thread). Reads need no lock: it is the only writer. ----
   void publish(std::size_t slot, const AnimPiece& p);

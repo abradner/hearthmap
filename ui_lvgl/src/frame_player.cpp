@@ -168,6 +168,19 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   return true;
 }
 
+void PresentTable::release() {
+  const Locked hold(*lock_);
+  pieces_.release();
+  on_.release();
+  batch_of_.release();
+  batches_.release();
+  batch_slots_.release();
+  batch_count_ = 0;
+  batch_slot_count_ = 0;
+  ++generation_;
+  ++membership_;
+}
+
 void PresentTable::drop_batches_with(std::size_t slot) {
   const std::uint32_t b = batch_of_[slot];
   if (b == 0) return;

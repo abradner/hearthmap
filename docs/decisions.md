@@ -1738,7 +1738,8 @@ sprite frame sets, as before. (2) A **frame player** (`ui_lvgl/include/hearthmap
 portable) pushes animation frames: each admitted tile piece's frame is chosen from the clock
 (the pulse layer's own formula), so a late tick skips frames and never slows the animation. On
 the panel it runs on a FreeRTOS task (`components/hearthmap/presenter_task.h`, `presenter_task:
-true`, the default with `present: true`): pinned to the core the main loop does not use,
+true`, the default with `present: true`): pinned to the core the main loop does not use
+(ESPHome 2026.11.0 pins its loop task to core 1, so the presenter and the worker run on core 0),
 priority 2 (above the worker's 1, so a heat job delays a frame by at most a scheduler tick;
 below the Wi-Fi co-processor's tasks), ticking every 8 ms, sleeping between ticks so that core's
 idle task runs, with an 8 KiB internal-RAM stack taken only above the RAM floor plus margin
@@ -1753,7 +1754,17 @@ embedder's rounder), or the pulse layer moving, re-cutting, hiding, re-pointing 
 its next frame. **The bus lock:** exactly one writer on the display bus. Every table write and
 every push take one `BusLock` (a FreeRTOS mutex on the panel); the component takes it in LVGL's
 `FLUSH_START` display event and gives it back in `FLUSH_FINISH` (LVGL 9.6 sends both around each
-synchronous `flush_cb`). The player holds it for one push (one piece or one batch, at most a
+synchronous `flush_cb`). **The lock covers LVGL's flushes and the player's pushes, nothing
+else.** Other code that can draw to the display from the main loop, and why none is live: the
+display's own `update()` (the panel's display has `update_interval: never`, and the build checks
+that, and looks for `component.update` actions naming it), `fill()`/`clear()` (reached only from
+`update()`, with `auto_clear_enabled`, or from a display lambda), ESPHome's test card (from
+`update()`), and LVGL's snow while paused (`lvgl.pause` with `show_snow`: `write_random_()` from
+LVGL's `loop()`, with no flush events). The build looks for each of these
+(`hearthmap_codegen.display_writers_outside_lvgl()`); if it finds one it turns `presenter_task`
+off with a warning, so every writer is on the main loop. While LVGL is paused at all, every piece
+is revoked and none admitted until it resumes (`present_gate.h`): nothing is pushed over a paused
+screen. The player holds it for one push (one piece or one batch, at most a
 128 x 128 block: about 0.5 ms on the panel), never for a tick, so a tap's redraw waits at most
 one push. **Hand-over:** the player copies the table under the lock at a tick's start and checks
 under the lock, before each push, that the table's generation is unchanged; so once a write
@@ -1768,11 +1779,18 @@ a wall) is the case. **Single core:** the same player runs from `loop()` right a
 admissions, with a lock that does nothing (`presenter_task: false`, a single-core chip, or a task
 that could not start); the host tests drive both. **Trades:** a repaint LVGL does for reasons of
 its own (an area it joined past what was invalidated) draws the frame the pulse clock chose at
-its last tick, at most one frame from the player's, until the player's next push (D-058 said a
-stale frame never returns; now: at most one frame, for at most one frame time); pieces covered
+its last tick, at most one frame from the player's: so every area a refresh is about to render
+revokes the pieces it covers, at `LV_EVENT_RENDER_START`, after LVGL joins its areas and before
+it draws (which also stops a push landing between a render and its flush), and the piece is
+admitted again at its next frame (found in review; screen test "an admitted piece inside an area
+LVGL joined for its refresh is revoked before it draws", red without it); pieces covered
 by an open overlay are checked every frame while it stays open, as before (they are refused, so
 never admitted); the first frame of a newly admitted piece reaches the panel at the player's next
-tick (within 8 ms) rather than in the same pass. **Rejected:** LVGL off the main loop (ESPHome
+tick (within 8 ms) rather than in the same pass. If the Screen cannot finish setting the table up
+(the port refuses a planning buffer after the table was sized) it releases the table, and the
+component starts no player: the main loop keeps the presenter and frames are checked one by one,
+as before (review finding; screen test "a present table the Screen cannot finish setting up is
+released", red before). **Rejected:** LVGL off the main loop (ESPHome
 runs LVGL there and LVGL is not thread-safe: every widget update would need the lock);
 pushing from the worker (frames would wait behind heat jobs, and the worker's hand-off rule
 gives it nothing the main loop changes meanwhile, which the table is); batches with holes filled
@@ -1804,9 +1822,18 @@ by a new reading while rings pulse under the card: no admitted piece under the c
 the panel equal to LVGL's render; without the invalidation revoke, 3,906 piece-steps under the
 card), and `memory_budget_test.cpp`'s long walk with the table and player (the same default-heap
 budget as without them).
-**Not verified on the panel:** all of it; the device code (presenter task, bus mutex, flush
+**Measured on the panel (2026-12-03, 4cf4ac1, real config, 30 plants, soil layer, first 120 s):**
+the loop at 48-59 passes a second (13-19 before); `perf present: by presenter core 0`, about
+1,444 pushes per 5 s at 380-450 us each (rotate about 270, draw about 120; longest 2.6-7.6 ms),
+`checks` 0-59 per window taking 0-90 ms, `frames on main` 11-166 ms, `player ... 2736 frames, 0
+skipped, 0 refused, 0-12 restarts`, `admitted 0-35, batches 13, stack free 7264 B`; sprites still
+`rate /2` with 0 dropped; internal RAM 306 KiB free (lowest 239); PSRAM 10,382 KiB free (lowest
+9,878). This bears out the reading above: the walk was the cost, and a push is about 0.4 ms
+(more than the bench's 0.17 ms for one 64 px tile: pushes here are pieces and batches up to
+128 x 128).
+**Not verified on the panel (as first written):** all of it; the device code (presenter task, bus mutex, flush
 hooks, batch push) has not run on hardware. What would show it working: `perf present: by
-presenter core 1`, `checks` in the tens per window rather than per frame, `frames on main` and
+presenter core 0`, `checks` in the tens per window rather than per frame, `frames on main` and
 the loop rate back near idle (60/s), `refused 0`, `stack free` well above 0. What would refute
 it: `checks` still near `pushes` (pieces revoked every frame: then name the invalidation), the
 loop rate unchanged with `frames on main` small (the cost was elsewhere: read `unaccounted`), or

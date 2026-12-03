@@ -342,7 +342,19 @@ async def to_code(config: dict) -> None:
         cg.add(var.set_ui_storage_psram(False))
     if not config[CONF_WORKER]:
         cg.add(var.set_worker_enabled(False))
-    if not config[CONF_PRESENTER_TASK]:
+    presenter_task = config[CONF_PRESENTER_TASK]
+    if presenter_task and config[CONF_PRESENT]:
+        # The presenter task's bus lock covers LVGL's flushes only (D-082): with any other writer
+        # to the display on the main loop, the frame player runs there too.
+        writers = gen.display_writers_outside_lvgl(CORE.config, str(config[CONF_DISPLAY_ID]))
+        if writers:
+            _LOGGER.warning(
+                "hearthmap: presenter_task off: %s draws to the display outside LVGL's flush, so "
+                "pulse frames are pushed from loop() instead (D-082)",
+                "; ".join(writers),
+            )
+            presenter_task = False
+    if not presenter_task:
         cg.add(var.set_presenter_task_enabled(False))
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")

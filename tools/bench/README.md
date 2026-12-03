@@ -168,6 +168,26 @@ set-up (PPA rotate call, DMA2D, cache write-back, the semaphore wait), before an
 | 96x96 | 1921 / 2370 | 1329 / 1745 | 306 | 473 | 209 | 1436 |
 | 128x128 | 4747 / 4961 | 2664 / 3082 | 497 | 774 | 368 | 2225 |
 
+### The present path in the running UI (device, 2026-12-03, 30 plants)
+
+Not the bench firmware: the hearthmap component at 4cf4ac1 (present table, frame player on its
+own task, D-082) on the owner's panel, real config, soil layer, 30 plant pins of which 12-18
+pulse, first 120 s after a flash, read from the component's perf lines (5 s windows).
+
+| Figure | Before (D-058 path, same day) | 4cf4ac1 |
+|---|---|---|
+| Main loop passes | 18-20/s (31-33 with fewer pulses) | 48-59/s |
+| Pushes | 547-728/s, one check each | about 289/s (1,444 per 5 s), on the presenter task (core 0) |
+| One push | not timed | 380-450 us mean (rotate about 270, draw about 120), longest 2.6-7.6 ms |
+| present_check() | per push | 0-59 per 5 s, 0-90 ms |
+| Main loop time showing frames | not timed | 11-166 ms per 5 s |
+| Piece frames pushed | | 2,736 per 5 s, 0 skipped, 0 refused, 13 batches |
+| Sprites | rate /2, 8,403 KiB | rate /2, 0 dropped |
+| Free memory | | internal 306 KiB (lowest 239), PSRAM 10,382 KiB (lowest 9,878) |
+
+A push here is one piece or one batch of up to 128 x 128 px from PSRAM frames, so it costs more
+than the single 64 px tile in the "Tiles" table above.
+
 ### Checks
 
 - `blitter_check`: copy and fill through the PPA are identical to `SoftwareBlitter`; blend differs

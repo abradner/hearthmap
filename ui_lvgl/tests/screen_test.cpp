@@ -1897,6 +1897,133 @@ struct CountingPresenter final : Presenter {
 
 }  // namespace
 
+namespace {
+
+// A ring pulsing on a Rig with a present table, run until its pieces are admitted. Returns a
+// published slot whose piece is the ring's, or table.slots() when none was admitted.
+std::size_t admit_ring(Rig& rig, PresentTable& table, Presenter& presenter, std::uint32_t& t) {
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  rig.display.render();
+  for (; t <= 400; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter);
+  }
+  for (std::size_t s = 0; s < table.slots(); ++s) {
+    if (table.published(s)) return s;
+  }
+  return table.slots();
+}
+
+bool meets(const AnimPiece& p, const lv_area_t& a) {
+  return p.x <= a.x2 && a.x1 < p.x + p.w && p.y <= a.y2 && a.y1 < p.y + p.h;
+}
+
+}  // namespace
+
+TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  const AnimPiece p = table.piece(slot);
+  lv_display_t* disp = rig.display.display();
+  // Far from the piece: it stays admitted (the positive control for the probe below).
+  const lv_area_t far{1200, 760, 1279, 799};
+  REQUIRE_FALSE(meets(p, far));
+  lv_inv_area(disp, &far);
+  CHECK(table.published(slot));
+  // One pixel of the piece: revoked at once, before any refresh draws there.
+  const lv_area_t touch{p.x + p.w - 1, p.y, p.x + p.w + 20, p.y + 3};
+  lv_inv_area(disp, &touch);
+  CHECK_FALSE(table.published(slot));
+}
+
+TEST_CASE(
+    "an admitted piece inside an area LVGL joined for its refresh is revoked before it draws") {
+  // Two invalidations that each miss the piece, placed so LVGL joins them into one rectangle
+  // that covers it (joined area smaller than the two together): the refresh repaints the piece
+  // from LVGL's own frame, so it must not stay admitted.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  const AnimPiece p = table.piece(slot);
+  constexpr std::int32_t kArm = 300;
+  // Arms towards the side with room: a horizontal band past one end of the piece's rows and a
+  // vertical band past one side of its columns, meeting in the corner beyond both.
+  const bool left = p.x >= kArm, up = p.y >= kArm;
+  const std::int32_t cx = left ? p.x - kArm : p.x + p.w;  // the far corner's x range
+  const std::int32_t cx2 = left ? p.x - 1 : p.x + p.w + kArm - 1;
+  const std::int32_t cy = up ? p.y - kArm : p.y + p.h;
+  const std::int32_t cy2 = up ? p.y - 1 : p.y + p.h + kArm - 1;
+  const lv_area_t band_h{std::min(cx, p.x), cy, std::max(cx2, p.x + p.w - 1), cy2};
+  const lv_area_t band_v{cx, std::min(cy, p.y), cx2, std::max(cy2, p.y + p.h - 1)};
+  REQUIRE_FALSE(meets(p, band_h));
+  REQUIRE_FALSE(meets(p, band_v));
+  lv_display_t* disp = rig.display.display();
+  lv_inv_area(disp, &band_h);
+  lv_inv_area(disp, &band_v);
+  REQUIRE(table.published(slot));  // neither invalidation touched it
+  REQUIRE(disp->inv_p >= 2);
+  lv_refr_now(disp);  // LVGL joins the two and repaints the joined rectangle (no other area)
+  CHECK_FALSE(table.published(slot));
+}
+
+TEST_CASE("a present table the Screen cannot finish setting up is released, not left half made") {
+  // The table's own reservation succeeds, then the Screen's planning buffers are refused: the
+  // Screen must not keep a table it will never admit into, and must leave it empty, so the
+  // embedder sees no slots and starts no player (a player owning the presenter would refuse
+  // every frame the Screen then presents itself).
+  std::size_t slots = 0;
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    slots = table.slots();
+  }
+  REQUIRE(slots > 0);
+  struct RefusePlanRects final : BulkMemory {
+    std::size_t refuse_bytes = 0;
+    std::size_t refused = 0;
+    void* allocate(std::size_t bytes, std::size_t align) override {
+      if (bytes == refuse_bytes) {
+        ++refused;
+        return nullptr;
+      }
+      return system_bulk_memory().allocate(bytes, align);
+    }
+    void deallocate(void* p, std::size_t bytes) override {
+      system_bulk_memory().deallocate(p, bytes);
+    }
+  } mem;
+  mem.refuse_bytes = slots * sizeof(PlanRect);
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    CHECK(mem.refused >= 1);
+    CHECK(table.slots() == 0);
+    // Frames then take the path without a table: presented one by one, as before D-082.
+    CountingPresenter presenter;
+    std::uint32_t t = 0;
+    (void)admit_ring(rig, table, presenter, t);
+    CHECK(presenter.calls > 0);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("deferred pulse frames are presented when nothing covers them, without invalidating") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);

@@ -458,3 +458,33 @@ def test_yaml_off_reads_a_bare_off_as_the_option_value(gen):
     assert gen.yaml_off("off") == "off"
     assert gen.yaml_off("still") == "still"
     assert gen.yaml_off(True) is True  # `on` is no option value: left for the enum to refuse
+
+
+class _Ms:
+    def __init__(self, ms):
+        self.total_milliseconds = ms
+
+
+def test_display_writers_outside_lvgl(gen):
+    """D-082: the bus lock covers LVGL's flushes; anything else that draws to the display from
+    loop() would meet the presenter task inside the display driver."""
+    never = _Ms(4294967295)  # update_interval: never (ESPHome's SCHEDULER_DONT_RUN)
+    base = {
+        "display": [{"id": "main_display", "update_interval": never}, {"id": "other", "update_interval": _Ms(1000)}],
+        "lvgl": [{"on_idle": [{"timeout": _Ms(60000), "then": [{"lvgl.pause": {"show_snow": False}}]}]}],
+    }
+    assert gen.display_writers_outside_lvgl(base, "main_display") == []
+    # Snow while paused: drawn from LVGL's loop() with no flush events.
+    snow = {**base, "lvgl": [{"on_idle": [{"then": [{"lvgl.pause": {"show_snow": True}}]}]}]}
+    assert any("show_snow" in w for w in gen.display_writers_outside_lvgl(snow, "main_display"))
+    # The display's own update() on a timer.
+    timed = {**base, "display": [{"id": "main_display", "update_interval": _Ms(1000)}]}
+    assert any("update_interval" in w for w in gen.display_writers_outside_lvgl(timed, "main_display"))
+    assert gen.display_writers_outside_lvgl(
+        {**base, "display": [{"id": "main_display", "update_interval": "never"}]}, "main_display") == []
+    # An update action on it anywhere (component.update with its id).
+    action = {**base, "interval": [{"then": [{"component.update": {"id": "main_display"}}]}]}
+    assert any("component.update" in w for w in gen.display_writers_outside_lvgl(action, "main_display"))
+    # Another display's update is not this one's writer.
+    other = {**base, "interval": [{"then": [{"component.update": {"id": "other"}}]}]}
+    assert gen.display_writers_outside_lvgl(other, "main_display") == []

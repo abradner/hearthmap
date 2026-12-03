@@ -311,7 +311,11 @@ Measured on the panel with `tools/bench` (its README has every number):
   pushes each admitted piece's frame chosen from the clock (neighbours that change together in
   one push of up to 128 x 128), from a task on the other core (`presenter_task: true`, the
   default) or from `loop()` (`false`, or a single-core chip). Any LVGL invalidation touching a
-  piece revokes it, and LVGL's flushes and the player share one lock on the display bus.
+  piece revokes it, and LVGL's flushes and the player share one lock on the display bus. That lock
+  covers LVGL's flushes only: if the build finds anything else drawing to that display from the
+  main loop (`lvgl.pause` with `show_snow`, an `update_interval` other than `never`, a
+  `component.update` on it), it turns `presenter_task` off with a warning. While LVGL is paused
+  nothing is pushed.
 - Not used, with reasons: LVGL's own PPA draw unit and ESP-IDF 6 (D-060), PIE SIMD (D-057).
 
 `dump_config` logs `hearthmap blitter: <kind>, present: <state>, stall monitor: <state>`.

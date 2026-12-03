@@ -883,3 +883,47 @@ def hosted_warnings_hidden(full_config: dict) -> bool:
     framework = full_config.get("esp32", {}).get("framework", {}) or {}
     level = str(framework.get("log_level", "ERROR")).upper()
     return _IDF_LOG_RANKS.get(level, 1) < _IDF_LOG_RANKS["WARN"]
+
+
+_SCHEDULER_DONT_RUN_MS = 4294967295
+
+
+def _never(interval: Any) -> bool:
+    if interval is None:
+        return False
+    if str(interval).strip().lower() == "never":
+        return True
+    ms = getattr(interval, "total_milliseconds", None)
+    return ms is not None and ms >= _SCHEDULER_DONT_RUN_MS
+
+
+def _walk(node: Any):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            yield from _walk(v)
+
+
+def display_writers_outside_lvgl(full_config: dict, display_id: str) -> list[str]:
+    """What, besides LVGL's flush, would draw to display `display_id` from the main loop: the
+    presenter task's bus lock covers only LVGL's flushes (D-082), so with any of these the frame
+    player must run on the main loop instead. Looks for LVGL's paused snow (`lvgl.pause` with
+    `show_snow`, drawn from LVGL's loop() with no flush events), the display's own update() on a
+    timer (an `update_interval` other than `never`), and `component.update` actions naming it."""
+    found: list[str] = []
+    for entry in full_config.get("display", []) or []:
+        if str(entry.get("id")) == display_id and not _never(entry.get("update_interval")):
+            found.append(f"display {display_id} has an update_interval other than never")
+    for node in _walk(full_config):
+        pause = node.get("lvgl.pause")
+        if isinstance(pause, dict) and pause.get("show_snow"):
+            found.append("lvgl.pause with show_snow (snow is drawn outside LVGL's flush)")
+        update = node.get("component.update")
+        if isinstance(update, dict) and str(update.get("id")) == display_id:
+            found.append(f"component.update on {display_id}")
+        elif update is not None and not isinstance(update, dict) and str(update) == display_id:
+            found.append(f"component.update on {display_id}")
+    return found

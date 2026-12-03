@@ -1580,6 +1580,31 @@ int main() {
 """
 
 
+PRESENT_GATE_TEST = r"""
+#include <cstdio>
+#include "present_gate.h"
+using esphome::hearthmap_panel::PresentGate;
+int main() {
+  int failures = 0;
+  PresentGate g;
+  if (!g.open() || g.update(false) || !g.open()) { std::printf("FAIL running\n"); ++failures; }
+  if (!g.update(true)) { std::printf("FAIL pause not reported\n"); ++failures; }  // revoke now
+  if (g.open()) { std::printf("FAIL open while paused\n"); ++failures; }
+  if (g.update(true)) { std::printf("FAIL pause reported twice\n"); ++failures; }
+  if (g.update(false) || !g.open()) { std::printf("FAIL resume\n"); ++failures; }
+  if (!g.update(true)) { std::printf("FAIL second pause\n"); ++failures; }
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_present_gate_revokes_once_on_pause_and_reopens(tmp_path):
+    (tmp_path / "gate_test.cpp").write_text(PRESENT_GATE_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "gate_test.cpp")], [COMPONENT])
+    assert "0 failures" in out
+
+
 def test_panel_rotation_matches_the_lvgl_component(tmp_path):
     (tmp_path / "rot_test.cpp").write_text(PANEL_ROTATION_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "rot_test.cpp")], [COMPONENT])
