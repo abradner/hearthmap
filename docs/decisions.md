@@ -878,6 +878,54 @@ with the old ladder: /2, 24 frames) and `host/tests/present_table_test.cpp` "rat
 panel's scale" (`plant_rows()`, 18 rings: needs 35,605 / 27,628 / 19,651 KiB at /1, 4/3, /2; a
 budget between /1 and 4/3 gives 4/3 with every ring animated). Goldens unchanged.
 
+**Amended (D-082 follow-up, 2026-12-03): tables are held only while their tile is composed.**
+The need at every step was a fixed part C (captures at 4 bytes a pixel, a table per pulse
+reaching each tile at 2 bytes a pixel, the two staging buffers) plus frames. On the panel C was
+about 2.4 MB of a budget of about 11.5 MB, and it grows with every pulsing pin, which is why the
+rate stepped down (15 frames/s to 7.5) as more pins pulsed. The tables (a ring's distance table,
+a room's coverage and keyline) are read only while a tile's frames are composed: a playing set
+never reads them, a kept set (D-071) needs only the list of which pulses reach the tile and in
+what colour, and the next build allocates and fills them again anyway (`plan_ring()` cleared and
+reallocated them at every build already). **Default:** when the job comes back from the worker,
+built or discarded, `collect_job()` frees the tile's tables on the main loop and keeps the lists
+(`free_tables()`); the next build allocates them in `submit_job()` as before. Who allocates and
+who frees is unchanged (the main loop, never the worker or the presenter task), and nothing reads
+a table outside a build: `verify_shown()`, a test check, fills a tile's tables again for its
+reference frames and frees them before returning. The worker builds one job at a time, so at
+most one tile holds tables: `need_at()` counts every tile's captures and frames, plus the largest
+pair of one tile's replacement set and its tables (the old "largest set once more" term, now with
+that tile's tables). Its table count now uses the test `plan_ring()` and `plan_cell()` use (some
+stroke of the room reaches the tile, not just the room's bounding box), so the need is the exact
+peak of a rebuild: before, a ring inside a pulsing room but away from its walls was counted a
+table it never got. A table refused at a rebuild starves the tile exactly as a refused set does
+(it gives its memory back, steps aside and waits for the next change); that path is unchanged,
+since the tables were reallocated at every build before too. Peak memory during a rebuild is
+lower than before: the other tiles hold no tables. **Captures stay:** D-071 keeps a set only when
+a recapture equals, pixel for pixel, the captures it was built from, so each tile's two captures
+are read after the build. Replacing them with a digest would make the keep a hash comparison,
+which D-071 rejected (a kept set must be the set that would be built); not done. **Measured**
+(`plant_rows()`, 30 plants, 18 pulsing, soil, host): C was 3,681 KiB (staging 60, captures
+1,459, tables counted 2,162.5, of which 1,622.5 were allocated and 540 were the bounding-box
+overcount); it is now 1,519 KiB held plus 90 KiB of tables for the tile in composition. The
+needs at /1, 4/3, /2, /4, /8 went from 35,605 / 27,628 / 19,651 / 11,674 / 7,686 KiB to 33,533 /
+25,556 / 17,579 / 9,602 / 5,613 KiB, and the sprites built at 4/3 hold 24,385 KiB instead of
+26,008. Read against the panel's boot line at 33 plants (budget 11,765 KiB; /2 12,268 KiB, so
+rings at /4), C there is about 2,351 KiB (from the needs at /1 and /2), of which roughly
+1.4-1.5 MB would be tables: /2 should need about 10.9 MB and fit. **Not verified on the panel.**
+**Guard:** `ui_lvgl/tests/screen_test.cpp` "a built pulse set holds no tables; the need counts
+them for one tile in composition" (one ring: the sprites hold staging, two captures and frames,
+and the memory port's held bytes agree; the need is that plus one set and one table, and a
+rebuild peaks at exactly the need; frames rebuilt from refilled tables equal the first ones; red
+before: one table more held), "the need is the exact peak of a rebuild with overlapping rings and
+outlines" (red before: the need was 62 KiB over the peak; red with the old ring-room test alone),
+"a table the port refuses at a rebuild fails safe as a refused set does", "a reference frame
+whose tables the port refuses fails the check and holds nothing";
+`host/tests/present_table_test.cpp` "tables held only while composed bring /2 into 18 MiB"
+(`plant_rows()` at 18 MiB runs /2 with all 18 rings; red before: /4). Goldens unchanged. The
+cell half of the new table count cannot change the need in practice (a cell's set, 24 steps of
+at most 64 x 64, is never the largest pair while a ring tile exists); it is there to match
+`plan_cell()`.
+
 ### D-054 The renderer is built to port: one pixel interface, budgets from memory, regions from one table (provisional)
 
 **Question:** a later follow-up ports the renderer to an ESP32-S3 with a 480 x 480 parallel-RGB
@@ -1872,8 +1920,10 @@ allocator to internal RAM for good, and the panel's lowest free has run 1-3 MiB 
 figure. The panel runs 85: a budget of about 11,765 KiB, so /2 fits at 33 plants (10,960 KiB),
 with about 8.2 MB free expected at steady state. The boot line and `dump_config` print the share.
 It would change with a larger budget share or reserve ruling, fewer kept heat-layer images
-(D-055, 1.35 MB each), fewer pulsing pins, or cheaper frames (D-082's stage D variants). This
-bears out the reading above: the walk was the cost, and a push is about 0.4 ms
+(D-055, 1.35 MB each), fewer pulsing pins, or cheaper frames (D-082's stage D variants). Later
+the same day the sprites stopped holding composition tables between builds (D-053, "tables are
+held only while their tile is composed"), which lowers every step's need by roughly the tables'
+share of C. This bears out the reading above: the walk was the cost, and a push is about 0.4 ms
 (more than the bench's 0.17 ms for one 64 px tile: pushes here are pieces and batches up to
 128 x 128).
 **Not verified on the panel (as first written):** all of it; the device code (presenter task, bus mutex, flush

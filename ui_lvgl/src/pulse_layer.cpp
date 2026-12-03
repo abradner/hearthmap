@@ -572,10 +572,24 @@ std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
   return n;
 }
 
-// What every allocated pulse needs once all its frames exist at `div`, at the peak: captures,
-// a table per pulse reaching the tile (2 bytes a pixel each: a ring's distance table, or a room's
-// coverage and keyline), the frames, and room for one replacement set (a set is recomposed while
-// the old one plays). An upper bound of bytes_in_use() whenever every set is at `div` or coarser.
+bool PulseLayer::reaches(const Room& room, const lv_area_t& area) {
+  for (const Segment& e : room.segments) {
+    const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
+    if (intersects(b, area)) return true;
+  }
+  return false;
+}
+
+// What every allocated pulse needs once all its frames exist at `div`, at the peak: every tile's
+// captures and frames, and room for one tile in composition: its replacement set (a set is
+// recomposed while the old one plays) and its tables (2 bytes a pixel each: a ring's distance
+// table, or a room's coverage and keyline). Tables exist only while their tile is composed, one
+// tile at a time (collect_job() frees them), so only the largest such pair counts; they are
+// counted as plan_ring() / plan_cell() allocate them. bytes_in_use() never passes this whenever
+// every set is at `div` or coarser.
 std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
   // The two capture staging buffers, held whatever pulses (D-071).
   std::size_t n = staging_px_ * 2U * sizeof(std::uint16_t), largest = 0;
@@ -584,8 +598,8 @@ std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
     // The frames, their guard words and the row of padding after them (FrameSet::pad).
     const std::size_t frames = px * 2U * ((ring ? kRingFrames : kRoomSteps) * 3U / rate3) +
                                (2U * kGuardWords + static_cast<std::size_t>(t.w)) * 2U;
-    n += px * 4U + px * 2U * tables + frames;
-    largest = std::max(largest, frames);
+    n += px * 4U + frames;
+    largest = std::max(largest, frames + px * 2U * tables);
   };
   for (const Ring& r : rings_) {
     if (!r.allocated) continue;
@@ -598,7 +612,10 @@ std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
       if (o.on && o.allocated && intersects(reach, r.t.area)) ++tables;
     }
     for (const Room& room : rooms_) {
-      if (room.on && room.allocated && intersects(room.extent, r.t.area)) ++tables;
+      if (room.on && room.allocated && intersects(room.extent, r.t.area) &&
+          reaches(room, r.t.area)) {
+        ++tables;
+      }
     }
     add(r.t, true, tables);
   }
@@ -606,7 +623,10 @@ std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
     for (const Cell& c : cells_) {
       if (!cell_live(c)) continue;
       std::size_t tables = 0;
-      for (std::size_t k : c.rooms) tables += (rooms_[k].on && rooms_[k].allocated) ? 1U : 0U;
+      for (std::size_t k : c.rooms) {
+        const Room& room = rooms_[k];
+        tables += (room.on && room.allocated && reaches(room, c.t.area)) ? 1U : 0U;
+      }
       add(c.t, false, tables);
     }
   }
@@ -1017,16 +1037,7 @@ bool PulseLayer::plan_cell(const Cell& c) {
   // Only rooms listed for the cell can reach it: their strokes are what made it a cell.
   for (std::size_t k : c.rooms) {
     const Room& room = rooms_[k];
-    if (!room.on || !room.allocated) continue;
-    bool any = false;
-    for (const Segment& seg : room.segments) {
-      const lv_area_t box{static_cast<std::int32_t>(std::min(seg.ax, seg.bx)) - kRoomHaloWidth,
-                          static_cast<std::int32_t>(std::min(seg.ay, seg.by)) - kRoomHaloWidth,
-                          static_cast<std::int32_t>(std::max(seg.ax, seg.bx)) + kRoomHaloWidth,
-                          static_cast<std::int32_t>(std::max(seg.ay, seg.by)) + kRoomHaloWidth};
-      any = any || intersects(box, c.t.area);
-    }
-    if (!any) continue;
+    if (!room.on || !room.allocated || !reaches(room, c.t.area)) continue;
     RoomRef ref;
     ref.room = k;
     ref.colour = room.colour;
@@ -1034,6 +1045,69 @@ bool PulseLayer::plan_cell(const Cell& c) {
     if (!ref.coverage.resize(px) || !ref.halo.resize(px)) return false;
     job_.rooms.push_back(std::move(ref));
   }
+  return true;
+}
+
+void PulseLayer::fill_table(RingRef& ref, std::int32_t x0, std::int32_t y0, std::int32_t w,
+                            std::int32_t h) const {
+  const Ring& o = rings_[ref.ring];
+  fill_distance(x0, y0, w, h, o.cx, o.cy, ref.distance.data());
+}
+
+void PulseLayer::fill_table(RoomRef& ref, std::int32_t x0, std::int32_t y0, std::int32_t w,
+                            std::int32_t h) const {
+  const std::size_t px = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+  std::fill_n(ref.coverage.data(), px, std::uint8_t{0});
+  std::fill_n(ref.halo.data(), px, std::uint8_t{0});
+  const lv_area_t area{x0, y0, x0 + w - 1, y0 + h - 1};
+  for (const Segment& e : rooms_[ref.room].segments) {
+    const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
+                      static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
+    if (!intersects(b, area)) continue;
+    accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomWidth),
+                       ref.coverage.data());
+    accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomHaloWidth),
+                       ref.halo.data());
+  }
+}
+
+void PulseLayer::free_tables(Tile& t) {
+  // The lists stay (unchanged() reads which pulses they name, and in what colour); only the
+  // tables' pixels go. The next build allocates and fills them again (plan_ring(), plan_cell()).
+  if (Ring* ring = ring_of(&t)) {
+    for (RingRef& ref : ring->rings) ref.distance.release();
+    for (RoomRef& ref : ring->rooms) {
+      ref.coverage.release();
+      ref.halo.release();
+    }
+  } else if (Cell* cell = cell_of(&t)) {
+    for (RoomRef& ref : cell->refs) {
+      ref.coverage.release();
+      ref.halo.release();
+    }
+  }
+}
+
+bool PulseLayer::refill_tables(Tile& t) {
+  const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
+  const std::int32_t x0 = t.area.x1, y0 = t.area.y1;
+  auto rooms = [&](BulkVector<RoomRef>& refs) {
+    for (RoomRef& ref : refs) {
+      if (!ref.coverage.resize(px) || !ref.halo.resize(px)) return false;
+      fill_table(ref, x0, y0, t.w, t.h);
+    }
+    return true;
+  };
+  if (Ring* ring = ring_of(&t)) {
+    for (RingRef& ref : ring->rings) {
+      if (!ref.distance.resize(px)) return false;
+      fill_table(ref, x0, y0, t.w, t.h);
+    }
+    return rooms(ring->rooms);
+  }
+  if (Cell* cell = cell_of(&t)) return rooms(cell->refs);
   return true;
 }
 
@@ -1048,27 +1122,11 @@ bool PulseLayer::Job::step() {
     return true;
   }
   if (table < rings.size()) {
-    RingRef& ref = rings[table++];
-    const Ring& o = layer->rings_[ref.ring];
-    fill_distance(x0, y0, w, h, o.cx, o.cy, ref.distance.data());
+    layer->fill_table(rings[table++], x0, y0, w, h);
     return true;
   }
   if (table < rings.size() + rooms.size()) {
-    RoomRef& ref = rooms[table++ - rings.size()];
-    std::fill_n(ref.coverage.data(), px, std::uint8_t{0});
-    std::fill_n(ref.halo.data(), px, std::uint8_t{0});
-    const lv_area_t area{x0, y0, x0 + w - 1, y0 + h - 1};
-    for (const Segment& e : layer->rooms_[ref.room].segments) {
-      const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
-      if (!intersects(b, area)) continue;
-      accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomWidth),
-                         ref.coverage.data());
-      accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomHaloWidth),
-                         ref.halo.data());
-    }
+    layer->fill_table(rooms[table++ - rings.size()], x0, y0, w, h);
     return true;
   }
   if (frame >= next.count) return false;
@@ -1140,6 +1198,9 @@ void PulseLayer::collect_job(bool completed) {
   } else if (cell != nullptr) {
     cell->refs.swap(job_.rooms);
   }
+  // Composing is over, built or not: nothing reads the tables until the next build, which
+  // allocates and fills them again (need_at() counts them for one tile in composition).
+  free_tables(t);
   if (completed && job_.gen == t.gen) {
     ++stats_.sets_built;
     finish_job();
@@ -1147,7 +1208,7 @@ void PulseLayer::collect_job(bool completed) {
   }
   if (job_.stage == Job::Stage::Work) ++stats_.sets_discarded;
   t.captures_match = false;  // the captures it took back are newer than the playing set
-  // Not wanted any more (released while out): its captures and tables go back too.
+  // Not wanted any more (released while out): its captures and lists go back too.
   const bool needed =
       ring != nullptr ? (ring->on && ring->allocated) : (cell != nullptr && cell_live(*cell));
   if (!needed) {
@@ -1541,19 +1602,9 @@ bool PulseLayer::unchanged(Tile& t) const {
   }
   const BulkVector<RoomRef>& refs = ring != nullptr ? ring->rooms : cell->refs;
   at = 0;
-  auto room_reaches = [&t](const Room& room) {
-    for (const Segment& e : room.segments) {
-      const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
-                        static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
-      if (intersects(b, t.area)) return true;
-    }
-    return false;
-  };
   auto check_room = [&](std::size_t k) {
     const Room& room = rooms_[k];
-    if (!room.on || !room.allocated || !room_reaches(room)) return true;
+    if (!room.on || !room.allocated || !reaches(room, t.area)) return true;
     if (at >= refs.size() || refs[at].room != k || refs[at].colour != room.colour) return false;
     ++at;
     return true;
@@ -1712,14 +1763,21 @@ bool PulseLayer::verify_tile(Tile& t, const char** why) {
   if (distinct > 0 && !t.dirty && t.captures_match && job_.tile != &t && !t.below.empty() &&
       !t.full.empty()) {
     if (!reference_.resize(px)) return fail("no memory to compose a reference frame");
-    for (std::size_t n = 0; n < distinct; ++n) {
+    // The tables went when the set was built (collect_job()): filled again here, from the same
+    // lists, for the comparison only, and given back before returning.
+    if (!refill_tables(t)) {
+      free_tables(t);
+      return fail("no memory for the tables of a reference frame");
+    }
+    bool same = true;
+    for (std::size_t n = 0; n < distinct && same; ++n) {
       const std::uint16_t* f = shown_frames[n];
       const auto k = static_cast<std::uint32_t>(static_cast<std::size_t>(f - b) / px);
       compose_frame(tile_inputs(t), k, t.shown.frame_ms, reference_.data());
-      if (!std::equal(reference_.begin(), reference_.end(), f)) {
-        return fail("a shown frame differs from the same frame composed again");
-      }
+      same = std::equal(reference_.begin(), reference_.end(), f);
     }
+    free_tables(t);
+    if (!same) return fail("a shown frame differs from the same frame composed again");
   }
   return true;
 }

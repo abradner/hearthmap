@@ -2786,6 +2786,236 @@ TEST_CASE("staging the port refused at start-up is asked for again at the next c
   (void)set_bulk_memory(nullptr);
 }
 
+namespace {
+
+/// The system heap, counting the bytes it holds for the port's users now.
+struct CountingMemory final : BulkMemory {
+  std::size_t held = 0;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    void* p = system_bulk_memory().allocate(bytes, align);
+    if (p != nullptr) held += bytes;
+    return p;
+  }
+  void deallocate(void* p, std::size_t bytes) override {
+    if (p != nullptr) held -= bytes;
+    system_bulk_memory().deallocate(p, bytes);
+  }
+};
+
+/// The frame pin `pin`'s ring tile shows now (whole: nothing over it), copied out.
+std::vector<std::uint16_t> ring_frame(const Rig& rig, std::size_t pin) {
+  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[pin]));
+  std::vector<std::uint16_t> out;
+  if (dsc == nullptr || dsc->data == nullptr) return out;
+  const auto* px = reinterpret_cast<const std::uint16_t*>(dsc->data);
+  for (std::uint32_t y = 0; y < dsc->header.h; ++y) {
+    const std::uint16_t* row = px + static_cast<std::size_t>(y) * dsc->header.stride / 2U;
+    out.insert(out.end(), row, row + dsc->header.w);
+  }
+  return out;
+}
+
+ViewModel one_ring(const Rig& rig) {
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  return vm;
+}
+
+}  // namespace
+
+TEST_CASE("a built pulse set holds no tables; the need counts them for one tile in composition") {
+  // One ring, nothing else pulsing: its tile has exactly one table, its own distance table (2
+  // bytes a pixel). Once its set is built, the sprites hold the staging, the tile's two captures
+  // and its frames, and the port agrees; the table is back. The need at /1 adds one replacement
+  // set and that table, and a rebuild reaches exactly that (D-053's need, amended).
+  CountingMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    Rig rig(test::small_config(), 64U * 1024U * 1024U, 1);
+    rig.show(test::temperature_vm(rig.config));  // the same scene, nothing pulsing
+    const std::size_t idle = rig.screen->pulse_counters().tile_bytes;
+    const std::size_t held0 = mem.held;
+    rig.show(one_ring(rig));
+    lv_obj_update_layout(rig.w().root);
+    const auto w = static_cast<std::size_t>(lv_obj_get_width(rig.w().pin_pulse[0]));
+    const auto h = static_cast<std::size_t>(lv_obj_get_height(rig.w().pin_pulse[0]));
+    const std::size_t px = w * h;
+    // 48 frames at /1, 16 guard words either side, a row of padding (FrameSet).
+    const std::size_t frames = (px * 48U + 32U + w) * 2U;
+    PulseCounters c = rig.screen->pulse_counters();
+    REQUIRE(c.rings_shown == 1);
+    REQUIRE(c.frame_rate3 == 3);
+    CHECK(c.tile_bytes == idle + px * 4U + frames);  // no table: px * 2 more before
+    CHECK(mem.held - held0 == c.tile_bytes - idle);  // what the port really holds
+    CHECK(c.need_bytes[0] == c.tile_bytes + frames + px * 2U);
+
+    // A frame before any rebuild, to compare with the same scene rebuilt from refilled tables.
+    rig.display.set_time_ms(400);
+    rig.display.run_timers();
+    const std::vector<std::uint16_t> before = ring_frame(rig, 0);
+    REQUIRE(before.size() == px);
+
+    // A new heat image under the ring, then the old one back: two rebuilds, each with its table
+    // allocated again and freed after. The peak is exactly the need: old set, new set, table.
+    std::size_t peak = 0, peak_held = 0;
+    for (int round = 0; round < 2; ++round) {
+      rig.new_heat();  // the XOR twice gives the first image back
+      bool more = true;
+      while (more) {
+        more = rig.screen->prepare_step();
+        peak = std::max(peak, rig.screen->pulse_counters().tile_bytes);
+        peak_held = std::max(peak_held, mem.held - held0);
+      }
+    }
+    c = rig.screen->pulse_counters();
+    CHECK(c.sets_built >= 3);
+    CHECK(peak == c.need_bytes[0]);
+    CHECK(peak_held == c.need_bytes[0] - idle);
+    CHECK(c.tile_bytes == idle + px * 4U + frames);
+    CHECK(mem.held - held0 == c.tile_bytes - idle);
+    rig.display.set_time_ms(400 + 1584);  // the same moment of the next cycle
+    rig.display.run_timers();
+    CHECK(ring_frame(rig, 0) == before);
+    const char* why = "";
+    const bool ok = rig.screen->verify_pulse_frames(&why);
+    INFO(std::string(why));
+    CHECK(ok);
+    CHECK(rig.screen->pulse_counters().tile_bytes == c.tile_bytes);  // its tables went again
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("the need is the exact peak of a rebuild with overlapping rings and outlines") {
+  // Rings that reach each other's tiles and pulsing rooms: tiles with several tables of both
+  // kinds. A heat change rebuilds every tile while the old sets play; the largest tile in
+  // composition (its new set and its tables) is the peak, and the need must be exactly it.
+  Config cfg = test::small_config();
+  cfg.pins[1].position = MapPoint{cfg.pins[0].position.x + 0.03, cfg.pins[0].position.y};
+  Rig rig(cfg, 64U * 1024U * 1024U, 1);
+  ViewModel vm = one_ring(rig);
+  vm.pins[1].on_active_layer = true;
+  vm.pins[1].active_value = 33.0;
+  vm.pins[1].active_severity = Severity::Danger;
+  for (auto& r : vm.rooms) r.pulse = Severity::Danger;
+  rig.show(vm);
+  PulseCounters c = rig.screen->pulse_counters();
+  REQUIRE(c.rings_shown == 2);
+  REQUIRE(c.frame_rate3 == 3);
+  const std::size_t built = c.tile_bytes;
+  rig.new_heat();
+  std::size_t peak = 0;
+  bool more = true;
+  while (more) {
+    more = rig.screen->prepare_step();
+    peak = std::max(peak, rig.screen->pulse_counters().tile_bytes);
+  }
+  c = rig.screen->pulse_counters();
+  CHECK(c.sets_kept == 0);
+  CHECK(c.tile_bytes == built);  // tables back after every build
+  CHECK(peak == c.need_bytes[0]);
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
+TEST_CASE("a table the port refuses at a rebuild fails safe as a refused set does") {
+  // The ring's set is built; at the rebuild after a heat change its distance table (px * 2 bytes,
+  // the only allocation of that size then: the captures and staging are already held) is
+  // refused. As with a refused set, the tile gives its memory back and steps aside, and waits for
+  // the next change; nothing reads a table that is not there. The next change builds it again.
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    Rig rig(test::small_config(), 64U * 1024U * 1024U, 1);
+    const std::size_t idle = rig.screen->pulse_counters().tile_bytes;
+    rig.show(one_ring(rig));
+    lv_obj_update_layout(rig.w().root);
+    const std::size_t px = static_cast<std::size_t>(lv_obj_get_width(rig.w().pin_pulse[0])) *
+                           static_cast<std::size_t>(lv_obj_get_height(rig.w().pin_pulse[0]));
+    REQUIRE(rig.screen->pulse_counters().rings_shown == 1);
+    const std::uint32_t failures = rig.screen->pulse_counters().alloc_failures;
+    mem.size = px * sizeof(std::uint16_t);
+    mem.armed = true;
+    rig.new_heat();
+    while (rig.screen->prepare_step()) {
+    }
+    mem.armed = false;
+    PulseCounters c = rig.screen->pulse_counters();
+    CHECK(mem.refused == 1);
+    CHECK(c.alloc_failures == failures + 1);
+    CHECK(c.rings_shown == 0);
+    CHECK(hidden(rig.w().pin_pulse[0]));
+    CHECK(c.tile_bytes == idle);                      // captures, set and tables all given back
+    for (std::uint32_t t = 16; t <= 1600; t += 16) {  // the clock runs over it: nothing shown
+      rig.display.set_time_ms(t);
+      rig.display.run_timers();
+    }
+    rig.display.render();
+    const char* why = "";
+    CHECK(rig.screen->verify_pulse_frames(&why));
+    rig.new_heat();  // the next change under it
+    while (rig.screen->prepare_step()) {
+    }
+    c = rig.screen->pulse_counters();
+    CHECK(c.rings_shown == 1);
+    CHECK_FALSE(hidden(rig.w().pin_pulse[0]));
+    const bool ok = rig.screen->verify_pulse_frames(&why);
+    INFO(std::string(why));
+    CHECK(ok);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("a reference frame whose tables the port refuses fails the check and holds nothing") {
+  // verify_pulse_frames() composes reference frames from tables filled again for the purpose.
+  // Refused, it reports so (rather than reading a freed table) and keeps nothing.
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    Config cfg = test::small_config();
+    cfg.pins[0].position = MapPoint{0.47, 0.25};  // its ring reaches the west room's east wall
+    Rig rig(cfg, 64U * 1024U * 1024U, 1);
+    rig.show(one_ring(rig));
+    lv_obj_update_layout(rig.w().root);
+    const std::size_t px = static_cast<std::size_t>(lv_obj_get_width(rig.w().pin_pulse[0])) *
+                           static_cast<std::size_t>(lv_obj_get_height(rig.w().pin_pulse[0]));
+    const char* why = "";
+    REQUIRE(rig.screen->verify_pulse_frames(&why));  // its reference buffer is held from here
+    const std::size_t held = rig.screen->pulse_counters().tile_bytes;
+    mem.size = px * sizeof(std::uint16_t);
+    mem.armed = true;
+    const bool refused_ok = rig.screen->verify_pulse_frames(&why);
+    mem.armed = false;
+    CHECK(mem.refused == 1);
+    CHECK_FALSE(refused_ok);
+    CHECK(std::string(why).find("tables of a reference frame") != std::string::npos);
+    CHECK(rig.screen->pulse_counters().tile_bytes == held);
+    CHECK(rig.screen->verify_pulse_frames(&why));
+
+    // A second table refused after a first was granted: the first goes back too. Every room
+    // pulses, so the ring's tile has its distance table (granted) and a room's coverage (px
+    // bytes, refused).
+    ViewModel vm = one_ring(rig);
+    for (auto& r : vm.rooms) r.pulse = Severity::Danger;
+    rig.show(vm);
+    REQUIRE(rig.screen->verify_pulse_frames(&why));
+    const std::size_t held2 = rig.screen->pulse_counters().tile_bytes;
+    mem.refused = 0;
+    mem.size = px;
+    mem.armed = true;
+    const bool second_ok = rig.screen->verify_pulse_frames(&why);
+    mem.armed = false;
+    REQUIRE(mem.refused >= 1);
+    CHECK_FALSE(second_ok);
+    CHECK(std::string(why).find("tables of a reference frame") != std::string::npos);
+    CHECK(rig.screen->pulse_counters().tile_bytes == held2);
+    CHECK(rig.screen->verify_pulse_frames(&why));
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("pulse invalidations stay under LVGL's area limit when tiles show through pieces") {
   // Not deferred: every tile whose frame moves is invalidated in the tick, a call per piece.
   // Rings by every room's corners cut many outline cells into pieces.

@@ -415,3 +415,24 @@ TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {
   CHECK(c.rings_shown == 18);
   CHECK(c.tile_bytes <= need[1]);
 }
+
+TEST_CASE(
+    "rate ladder at the panel's scale: tables held only while composed bring /2 into 18 MiB") {
+  // plant_rows(), 18 rings. Each tile's tables (2 bytes a pixel per pulse reaching it) are freed
+  // once its set is built, so the need counts them for one tile in composition, not for every
+  // tile. Measured: /2 needs 17,579 KiB (19,651 KiB while every tile kept its tables, when this
+  // budget gave /4). An 18 MiB budget must now run /2 with every ring animated, and what the
+  // sprites hold once built must be inside it.
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 18U * 1024U * 1024U);
+  app.set_layer(Layer::Soil);
+  const ui::PulseCounters c = app.screen().pulse_counters();
+  std::printf("  18 MiB: rate3 %u, %zu rings animated, holding %zu KiB; need /2 %zu KiB\n",
+              c.frame_rate3, c.rings_shown, c.tile_bytes / 1024, c.need_bytes[2] / 1024);
+  CHECK(c.frame_rate3 == 6);
+  CHECK(c.rings_shown == 18);
+  CHECK(c.need_bytes[2] <= c.budget_bytes);
+  CHECK(c.tile_bytes <= c.need_bytes[2]);
+}
