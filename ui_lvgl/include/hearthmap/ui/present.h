@@ -64,6 +64,16 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc);
 
 enum class TileShown : std::uint8_t { Presented, Invalidated };
 
+/// Where show_tile_frame()'s time went, for an embedder's perf log: added to, never reset.
+/// Without a clock nothing is timed (the counts still are).
+struct ShowTiming {
+  std::uint32_t (*micros)() = nullptr;  ///< a microsecond clock; nullptr: no times
+  std::uint32_t checks = 0;             ///< present_check() calls
+  std::uint64_t check_us = 0;           ///< in present_check()
+  std::uint64_t present_us = 0;         ///< in Presenter::present(), whether it accepted or not
+  std::uint64_t presented_px = 0;       ///< pixels of the frames the presenter accepted
+};
+
 /// Shows the next frame of an animated opaque tile. `image` is an lv_image whose source is
 /// `dsc`, which the caller owns for the image's lifetime with a fixed header (RGB565, w, h, and
 /// a stride of at least w * 2: a piece of a larger frame reads its rows at that frame's stride,
@@ -71,8 +81,10 @@ enum class TileShown : std::uint8_t { Presented, Invalidated };
 /// then presents the frame when present_check() is Ok and the presenter succeeds; otherwise
 /// invalidates the image so LVGL's next refresh draws it. Either way any later LVGL repaint of
 /// that area draws `frame` too, so a stale frame never returns. Call from LVGL's thread (the main
-/// loop), outside LVGL callbacks. `why`, when given, receives present_check()'s verdict.
+/// loop), outside LVGL callbacks. `why`, when given, receives present_check()'s verdict;
+/// `timing`, when given, is added to.
 TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint16_t* frame,
-                          Presenter& presenter, PresentBlock* why = nullptr);
+                          Presenter& presenter, PresentBlock* why = nullptr,
+                          ShowTiming* timing = nullptr);
 
 }  // namespace hearthmap::ui

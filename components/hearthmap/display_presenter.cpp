@@ -37,15 +37,25 @@ bool DisplayPresenter::present(int x, int y, const ui::View565& tile) {
   const int turns = rotation_ == display::DISPLAY_ROTATION_90_DEGREES    ? 1
                     : rotation_ == display::DISPLAY_ROTATION_270_DEGREES ? 3
                                                                          : 0;
+  const uint32_t t0 = micros();
   const NativeBlock b = to_native(buf_, tile.px, tile.stride, x, y, w, h, turns, nw, nh);
   if (b.w <= 0 || b.h <= 0 || b.x < 0 || b.y < 0 || b.x + b.w > nw || b.y + b.h > nh) {
     refused_++;
     return false;
   }
-  const CrumbScope crumb(Crumb::Present, millis());
-  display_->draw_pixels_at(b.x, b.y, b.w, b.h, reinterpret_cast<const uint8_t*>(buf_),
-                           display::COLOR_BITNESS_565, false);
+  const uint32_t t1 = micros();
+  {
+    const CrumbScope crumb(Crumb::Present, millis());
+    display_->draw_pixels_at(b.x, b.y, b.w, b.h, reinterpret_cast<const uint8_t*>(buf_),
+                             display::COLOR_BITNESS_565, false);
+  }
+  const uint32_t t2 = micros();
   presented_++;
+  stats_.pushes++;
+  stats_.px += static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+  stats_.rotate_us += t1 - t0;
+  stats_.draw_us += t2 - t1;
+  if (t2 - t0 > stats_.max_us) stats_.max_us = t2 - t0;
   return true;
 }
 

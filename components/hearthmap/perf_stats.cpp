@@ -180,4 +180,31 @@ std::size_t PerfStats::format_work(const PerfWork& w, char* out, std::size_t siz
   return static_cast<std::size_t>(n) < size ? static_cast<std::size_t>(n) : size - 1;
 }
 
+std::size_t PerfStats::format_present(const PerfPresent& p, char* out, std::size_t size) {
+  if (out == nullptr || size == 0) return 0;
+  const std::uint64_t push_us = p.rotate_us + p.draw_us;
+  const std::uint64_t mean = p.pushes == 0 ? 0 : push_us / p.pushes;
+  const int n = std::snprintf(
+      out, size,
+      "perf present: by %s, %" PRIu32 " pushes, %" PRIu64 " ms, mean %" PRIu64 " us, max %" PRIu32
+      " us, %" PRIu64 " kpx, rotate %" PRIu64 " ms, draw %" PRIu64 " ms | checks %" PRIu32
+      ", %" PRIu64 " ms | frames on main %" PRIu64 " ms | unaccounted %" PRIu32 " ms",
+      p.by != nullptr ? p.by : "main", p.pushes, push_us / 1000U, mean, p.max_us, p.px / 1000U,
+      p.rotate_us / 1000U, p.draw_us / 1000U, p.checks, p.check_us / 1000U, p.frames_us / 1000U,
+      p.unaccounted_us / 1000U);
+  if (n < 0) {
+    out[0] = '\0';
+    return 0;
+  }
+  return static_cast<std::size_t>(n) < size ? static_cast<std::size_t>(n) : size - 1;
+}
+
+std::uint32_t PerfStats::unaccounted_us(const PerfWindow& w, std::uint64_t frames_us,
+                                        std::uint32_t log_us) {
+  const std::uint64_t window = static_cast<std::uint64_t>(w.window_ms) * 1000U;
+  const std::uint64_t accounted = static_cast<std::uint64_t>(w.own_view) + w.own_heat +
+                                  w.refresh_total + w.sprite_frame_us + frames_us + log_us;
+  return accounted >= window ? 0U : static_cast<std::uint32_t>(window - accounted);
+}
+
 }  // namespace hearthmap_device

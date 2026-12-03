@@ -285,6 +285,46 @@ int main() {
                             "stack free 5120 B | sprite sets 12 built, 60 kept, 1 discarded | perf log 950 us") != nullptr);
     CHECK(PerfStats::format_work(k, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
   }
+  {
+    // The present line: every push timed, rotate and draw apart, the checks, and what the
+    // main loop spent that no line accounts for.
+    hearthmap_device::PerfPresent pr;
+    pr.window_ms = 5000;
+    pr.by = "main";
+    pr.pushes = 2736;
+    pr.px = 11204000;
+    pr.rotate_us = 257000;
+    pr.draw_us = 208400;
+    pr.max_us = 912;
+    pr.checks = 2740;
+    pr.check_us = 3900000;
+    pr.frames_us = 4400000;
+    pr.unaccounted_us = 120500;
+    const std::size_t q = PerfStats::format_present(pr, line, sizeof(line));
+    std::printf("%s\n", line);
+    CHECK(q == std::strlen(line));
+    CHECK(std::strstr(line, "perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, "
+                            "11204 kpx, rotate 257 ms, draw 208 ms | checks 2740, 3900 ms "
+                            "| frames on main 4400 ms | unaccounted 120 ms") != nullptr);
+    CHECK(q < 400);
+    pr.pushes = 0;  // no division by zero
+    PerfStats::format_present(pr, line, sizeof(line));
+    CHECK(std::strstr(line, "0 pushes, 465 ms, mean 0 us") != nullptr);
+    CHECK(PerfStats::format_present(pr, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
+
+    // Unaccounted: the window less everything the lines account for on the main loop.
+    PerfWindow u;
+    u.window_ms = 5000;
+    u.own_view = 48000;
+    u.own_heat = 22000;
+    u.refresh_total = 300000;
+    u.sprite_frame_us = 28000;
+    CHECK(PerfStats::unaccounted_us(u, 4400000, 2000) ==
+          5000000u - 48000u - 22000u - 300000u - 28000u - 4400000u - 2000u);
+    CHECK(PerfStats::unaccounted_us(u, 6000000, 0) == 0);  // never negative
+    u.window_ms = 0;
+    CHECK(PerfStats::unaccounted_us(u, 0, 0) == 0);
+  }
   CHECK(PerfStats::format(f, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
   CHECK(PerfStats::format_memory(f, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
   std::printf("perf checks done, %d failures\n", failures);

@@ -44,6 +44,21 @@ class DisplayPresenter final : public ::hearthmap::ui::Presenter {
   uint32_t presented() const { return presented_; }
   uint32_t refused() const { return refused_; }
 
+  /// Every accepted push since the last take, timed in its two parts (the perf log's present
+  /// line): undoing LVGL's rotation into the buffer, and Display::draw_pixels_at().
+  struct PushStats {
+    uint32_t pushes = 0;
+    uint64_t px = 0;
+    uint64_t rotate_us = 0;
+    uint64_t draw_us = 0;
+    uint32_t max_us = 0;  ///< the longest push, both parts
+  };
+  PushStats take_stats() {
+    const PushStats s = stats_;
+    stats_ = PushStats{};
+    return s;
+  }
+
  private:
   display::Display* display_;
   display::DisplayRotation rotation_;
@@ -51,6 +66,7 @@ class DisplayPresenter final : public ::hearthmap::ui::Presenter {
   void* task_ = nullptr;
   uint32_t presented_ = 0;
   uint32_t refused_ = 0;
+  PushStats stats_;
 };
 
 }  // namespace esphome::hearthmap_panel

@@ -162,6 +162,7 @@ void HearthmapComponent::setup() {
     auto direct =
         std::make_unique<DisplayPresenter>(this->present_display_, this->lvgl_->get_rotation());
     if (direct->begin()) {
+      this->display_presenter_ = direct.get();
       this->presenter_ = std::move(direct);
       this->presenter_name_ = "display";
       this->presenting_ = true;
@@ -729,6 +730,11 @@ void HearthmapComponent::log_perf_() {
   // Timed whole (formatting and the three log calls), reported in the next window's work line.
   const uint32_t log_t0 = micros();
   hearthmap_device::PerfWindow w = this->perf_.take(now);
+  // The present line's half from the Screen, read before the tally is reset below.
+  hearthmap_device::PerfPresent pr;
+  pr.checks = this->shown_frames_.checks;
+  pr.check_us = this->shown_frames_.check_us;
+  pr.frames_us = this->shown_frames_.elapsed_us;
   if (this->screen_) {
     const hm::ui::PulseCounters c = this->screen_->pulse_counters();
     w.sprite_frames = c.frames - this->last_sprite_frames_;
@@ -796,6 +802,22 @@ void HearthmapComponent::log_perf_() {
   k.window_ms = w.window_ms;
   k.log_us = this->last_log_us_;
   hearthmap_device::PerfStats::format_work(k, line, sizeof(line));
+  ESP_LOGD(TAG, "%s", line);
+  // Every push timed, and what the main loop did that no line accounts for: a fourth line,
+  // since the first is already near the logger's 512 bytes.
+  pr.window_ms = w.window_ms;
+  pr.by = "main";
+  if (this->display_presenter_ != nullptr) {
+    const DisplayPresenter::PushStats ps = this->display_presenter_->take_stats();
+    pr.pushes = ps.pushes;
+    pr.px = ps.px;
+    pr.rotate_us = ps.rotate_us;
+    pr.draw_us = ps.draw_us;
+    pr.max_us = ps.max_us;
+  }
+  pr.unaccounted_us =
+      hearthmap_device::PerfStats::unaccounted_us(w, pr.frames_us, this->last_log_us_);
+  hearthmap_device::PerfStats::format_present(pr, line, sizeof(line));
   ESP_LOGD(TAG, "%s", line);
   this->last_log_us_ = micros() - log_t0;
 }

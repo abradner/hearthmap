@@ -406,6 +406,25 @@ perf 5000 ms: loop 41/s, gap max 380 ms | lvgl 12 refr, 2900 ms (58%), max 402 m
   worst time from a read to LVGL seeing the press; `click>drawn` the worst time from a click to
   the end of the first refresh after the component applied it, with the number of clicks timed.
 
+A fourth line (its own because the first is close to the logger's 512-byte buffer) follows every
+pulse frame to the panel:
+
+```
+perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, 11204 kpx, rotate 257 ms, draw 208 ms | checks 2740, 3900 ms | frames on main 4400 ms | unaccounted 120 ms
+```
+
+- `by`: the task that pushed (`main`, or the presenter task and its core).
+- `pushes`: `Display::draw_pixels_at` calls the presenter made, their total time, mean and longest
+  (rotation and draw together), the pixels pushed, and the two parts apart: `rotate` (undoing
+  LVGL's rotation into the push buffer) and `draw` (inside `draw_pixels_at`).
+- `checks`: `present_check()` calls (the LVGL-side conditions for a present, D-058) and their
+  time.
+- `frames on main`: all of `Screen::show_due_frames()` on the main loop, checks and pushes
+  included.
+- `unaccounted`: the window less what the lines account for on the main loop (`hm view`, `hm
+  heat`, LVGL's refreshes, `frames`, `frames on main` and the previous window's logging): other
+  components, ESPHome's own loop and its idle wait.
+
 First reading (c182d6b, real config of the panel-sized shape, temperature layer, nobody
 touching): `loop 13/s, gap max 86 ms | lvgl 64 refr, 3902 ms (76%), max 67 ms, flush 989 ms in
 64, 2642 kpx/s flushed`. That is about 4.5 Mpx/s of software rendering and about 13 Mpx/s through

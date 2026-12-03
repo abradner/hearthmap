@@ -1629,6 +1629,22 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   // limit is on what is pending now (whatever invalidated it): past kMaxPendingAreas the
   // remaining frames wait for a call after the next refresh.
   constexpr std::uint32_t kMaxPendingAreas = 20;
+  ShowTiming timing;
+  timing.micros = impl_->deps.micros;
+  const std::uint32_t t0 = timing.micros != nullptr ? timing.micros() : 0U;
+  struct Totals {
+    ShownFrames* tally;
+    ShowTiming& timing;
+    std::uint32_t t0;
+    ~Totals() {
+      if (tally == nullptr) return;
+      tally->checks += timing.checks;
+      tally->check_us += timing.check_us;
+      tally->present_us += timing.present_us;
+      tally->presented_px += timing.presented_px;
+      if (timing.micros != nullptr) tally->elapsed_us += timing.micros() - t0;
+    }
+  } totals{tally, timing, t0};
   lv_display_t* disp = lv_obj_get_display(impl_->w.root);
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
@@ -1637,7 +1653,7 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       continue;
     }
     PresentBlock why = PresentBlock::Ok;
-    const TileShown shown = show_tile_frame(d.image, *d.dsc, d.frame, presenter, &why);
+    const TileShown shown = show_tile_frame(d.image, *d.dsc, d.frame, presenter, &why, &timing);
     if (tally == nullptr) continue;
     if (shown == TileShown::Presented) {
       ++tally->presented;

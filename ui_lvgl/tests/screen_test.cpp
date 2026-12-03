@@ -87,6 +87,7 @@ struct Rig {
   std::size_t pulse_memory = 0;
   std::uint32_t pulse_min_divisor = 1;
   Worker* worker = nullptr;
+  std::uint32_t (*micros)() = nullptr;
 
   Rig() { init(); }
   explicit Rig(Config c) : config(std::move(c)) { init(); }
@@ -109,6 +110,7 @@ struct Rig {
     deps.pulse_memory_bytes = pulse_memory;
     deps.pulse_min_divisor = pulse_min_divisor;
     deps.worker = worker;
+    deps.micros = micros;
     screen = std::make_unique<Screen>(display.screen(), config, &heat_dsc, deps);
   }
   const ScreenWidgets& w() const { return screen->widgets(); }
@@ -1837,6 +1839,59 @@ TEST_CASE("deferred pulse frames are presented when nothing covers them, without
   CHECK(refused.presented == 0);
   CHECK(refused.invalidated >= 10);
   CHECK(g_invalidated > 0);
+}
+
+namespace {
+
+// A clock that moves one microsecond every time it is read, so each timed span reads 1 us.
+std::uint32_t g_fake_us = 0;
+std::uint32_t fake_micros() {
+  return ++g_fake_us;
+}
+
+}  // namespace
+
+TEST_CASE("showing due frames counts and times every check and push for the perf log") {
+  Rig rig;
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen.reset();  // a Screen with a clock, on the same display
+  rig.micros = fake_micros;
+  rig.init();
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  rig.display.render();
+  CountingPresenter presenter;
+  Screen::ShownFrames tally;
+  for (std::uint32_t t = 0; t <= 1600; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+  }
+  REQUIRE(tally.presented >= 10);
+  // One check per frame shown either way; each check and each push timed (1 us on this clock).
+  CHECK(tally.checks == tally.presented + tally.invalidated);
+  CHECK(tally.check_us == tally.checks);
+  CHECK(tally.present_us == static_cast<std::uint64_t>(presenter.calls));
+  const ScreenWidgets& w = rig.w();
+  const std::uint64_t ring_px = static_cast<std::uint64_t>(lv_obj_get_width(w.pin_pulse[0])) *
+                                static_cast<std::uint64_t>(lv_obj_get_height(w.pin_pulse[0]));
+  CHECK(tally.presented_px == ring_px * tally.presented);
+  CHECK(tally.elapsed_us > tally.check_us + tally.present_us);
+
+  // A presenter that refuses: still checked and timed, nothing counted as pushed.
+  NoPresenter none;
+  Screen::ShownFrames refused;
+  for (std::uint32_t t = 1616; t <= 2400; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(none, &refused);
+  }
+  CHECK(refused.checks >= 10);
+  CHECK(refused.presented_px == 0);
+  CHECK(refused.present_us == refused.checks);  // refused calls are timed too
 }
 
 namespace {

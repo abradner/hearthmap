@@ -126,6 +126,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   display::Display* present_display_ = nullptr;
   std::unique_ptr<hm::ui::Presenter> presenter_;
   const char* presenter_name_ = "off";
+  DisplayPresenter* display_presenter_ = nullptr;  ///< presenter_ when it is one: its push times
   uint32_t watchdog_ms_ = 5000;
   bool stall_monitor_ = false;
   Crumb crumb_before_refresh_ = Crumb::Elsewhere;

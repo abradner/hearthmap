@@ -188,6 +188,13 @@ class Screen {
     std::uint32_t invalidated = 0;
     /// Per PresentBlock value, how often it stopped a present.
     std::array<std::uint32_t, 16> blocked{};
+    /// present_check() calls and the time in them, the time in Presenter::present() and the
+    /// pixels it accepted, and the whole of show_due_frames() (times with ScreenDeps::micros).
+    std::uint32_t checks = 0;
+    std::uint64_t check_us = 0;
+    std::uint64_t present_us = 0;
+    std::uint64_t presented_px = 0;
+    std::uint64_t elapsed_us = 0;
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows
   /// them (D-058): call it from the main loop, outside LVGL callbacks. Without (the default),
