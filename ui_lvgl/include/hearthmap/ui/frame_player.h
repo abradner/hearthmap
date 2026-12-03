@@ -207,8 +207,10 @@ class FramePlayer {
   BulkBuffer<std::uint32_t> batch_slots_;
   std::size_t batch_count_ = 0;
   BulkBuffer<std::uint8_t> in_batch_;
-  BulkBuffer<std::int32_t> last_;             ///< per slot: the frame last pushed, -1 none
-  BulkBuffer<const std::uint16_t*> last_px_;  ///< per slot: the piece it was pushed for
+  BulkBuffer<std::int32_t> last_;  ///< per slot: the frame last pushed, -1 none
+  /// Per slot: the address of the piece it was pushed for, as a number: that set may since have
+  /// been freed, and an invalid pointer may not even be compared.
+  BulkBuffer<std::uintptr_t> last_px_;
   BulkBuffer<PresentPart> parts_;
   // Written by tick() alone (a relaxed load and store, no read-modify-write, as D-069's worker
   // does), read by stats() from any thread.

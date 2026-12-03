@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -1736,6 +1737,7 @@ TEST_CASE("worker: pulse frames pushed from a presenter thread while sets are bu
   });
   const char* why = "";
   bool ok = true;
+  int waypoints = 0, acked = 0;
   std::uint32_t t = 0;
   for (std::size_t k = 0; t < 12000 && ok; ++k) {
     t += 16;
@@ -1752,16 +1754,42 @@ TEST_CASE("worker: pulse frames pushed from a presenter thread while sets are bu
     for (int i = 0; i < 20000 && rig.screen->prepare_step(); ++i) std::this_thread::yield();
     rig.screen->show_due_frames(presenter);
     ok = rig.screen->verify_pulse_frames(&why) && rig.screen->pulse_canary_failures() == 0;
+    if (k % 5 == 0) {
+      // A waypoint, so the player's progress is checked rather than hoped for: with a piece
+      // admitted, the player's clock moves 66 ms past this step's (a new frame for every ring
+      // and outline piece, whatever it last pushed), and the main loop waits, bounded, for the
+      // player to push one. Nothing in the table changes meanwhile.
+      bool any = false;
+      for (std::size_t s = 0; s < table.slots() && !any; ++s) any = table.published(s);
+      if (any) {
+        ++waypoints;
+        const FramePlayer::Stats before = player.stats();
+        clock.store(t + 66);
+        // After one timeout the rest do not wait: a stuck player fails in seconds, not hours.
+        const auto give_up = std::chrono::steady_clock::now() +
+                             std::chrono::seconds(acked == waypoints - 1 ? 10 : 0);
+        bool pushed = false;
+        do {
+          const FramePlayer::Stats now = player.stats();
+          pushed = now.pushes > before.pushes && now.ticks - before.ticks >= 2U;
+          if (!pushed) std::this_thread::yield();
+        } while (!pushed && std::chrono::steady_clock::now() < give_up);
+        acked += pushed ? 1 : 0;
+      }
+    }
     if (k % 3 == 0) rig.display.render();
   }
   stop.store(true);
   presenter_task.join();
   INFO("first problem: " << std::string(why) << " at " << t << " ms");
   CHECK(ok);
-  MESSAGE("player pushes " << presenter.calls.load() << ", restarts " << player.stats().restarts);
-  CHECK(presenter.calls.load() > 100);
-  // The player's own pushes, apart from anything the main loop presented itself.
-  CHECK(player.stats().pushes > 100U);
+  MESSAGE("player pushes " << presenter.calls.load() << ", restarts " << player.stats().restarts
+                           << ", waypoints " << waypoints << ", acknowledged " << acked);
+  CHECK(waypoints >= 50);
+  CHECK(acked == waypoints);  // at every waypoint the player pushed from the table
+  // The player's own pushes, apart from anything the main loop presented itself: at least one
+  // per waypoint, whatever the scheduler did between them.
+  CHECK(player.stats().pushes >= static_cast<std::uint32_t>(waypoints));
   CHECK(presenter.uncomposed.load() == 0);
 }
 
@@ -1975,6 +2003,57 @@ bool meets(const AnimPiece& p, const lv_area_t& a) {
 }
 
 }  // namespace
+
+TEST_CASE("frames listed before deferral is turned off are invalidated, never admitted again") {
+  // Deferred, the pulse clock lists every changed frame for show_due_frames(). Turned off, LVGL
+  // owns presentation: what was listed meanwhile must go to LVGL (descriptor moved, tile
+  // invalidated), not to the table, or the player would push again (review, round 3).
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  REQUIRE(admit_ring(rig, table, presenter, t) < table.slots());
+  // The clock moves on: admitted pieces' frames are listed again, waiting for the next call.
+  rig.display.set_time_ms(t + 100);
+  rig.display.run_timers();
+  rig.screen->set_frames_deferred(false);
+  rig.screen->show_due_frames(presenter);
+  std::size_t published = 0;
+  for (std::size_t s = 0; s < table.slots(); ++s) published += table.published(s) ? 1U : 0U;
+  CHECK(published == 0);
+  // And the tile shows the frame its clock chose: descriptor and the layer's own check agree.
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
+TEST_CASE("a Screen moved after it was built admits no piece at its old position") {
+  // The library never moves its tree, and an embedder must not move the Screen's parent (the
+  // captures and pieces are in display coordinates from construction). If one does, the guard
+  // stops the present path: nothing stays or becomes admitted, frames fall back to LVGL.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  REQUIRE(admit_ring(rig, table, presenter, t) < table.slots());  // admitted before the move
+  lv_obj_set_pos(rig.w().root, 8, 0);
+  lv_obj_update_layout(rig.w().root);
+  std::size_t published = 0;
+  Screen::ShownFrames tally;
+  for (std::uint32_t end = t + 400; t <= end; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+    for (std::size_t s = 0; s < table.slots(); ++s) published += table.published(s) ? 1U : 0U;
+    rig.display.render();
+  }
+  CHECK(tally.invalidated > 0);  // frames were due, and went to LVGL
+  CHECK(tally.admitted == 0);
+  CHECK(published == 0);
+}
 
 TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
   NoBusLock lock;

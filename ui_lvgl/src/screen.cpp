@@ -312,6 +312,9 @@ struct Screen::Impl {
   std::uint32_t planned_membership = 0;
   bool planned = false;
   std::uint32_t last_batches = 0;
+  /// The map's display position when the pulse layer was built: the pieces' positions are taken
+  /// from it. show_due_frames() admits nothing once the map is elsewhere (the parent moved).
+  lv_point_t map_at_build{};
   BulkBuffer<PlanRect> plan_rects;
   BulkBuffer<std::uint32_t> plan_slots;
   BulkBuffer<PlannedBatch> plan_out;
@@ -854,6 +857,7 @@ struct Screen::Impl {
     CanvasRect a = config.canvas.map_area;
     a.x = map_coords.x1;
     a.y = map_coords.y1;
+    map_at_build = lv_point_t{a.x, a.y};
     std::vector<lv_point_t> centres;
     for (const Pin& pin : config.pins) {
       const lv_point_precise_t c = map_px(pin.position);
@@ -2118,7 +2122,15 @@ bool Screen::bake_rows(std::uint16_t* image, std::int32_t stride, std::int32_t r
 void Screen::set_frames_deferred(bool deferred) {
   // Undeferred, the pulse clock invalidates tiles itself: nothing may stay admitted.
   if (!deferred && impl_->deps.present_table != nullptr) impl_->deps.present_table->revoke_all();
-  if (impl_->pulses) impl_->pulses->set_defer(deferred);
+  if (!impl_->pulses) return;
+  impl_->pulses->set_defer(deferred);
+  if (deferred) return;
+  // Frames the clock listed while deferred go to LVGL now, as an undeferred tick shows them
+  // (descriptor moved, tile invalidated): left listed, show_due_frames() would admit them again.
+  for (const detail::PulseLayer::Due& d : impl_->pulses->take_due()) {
+    d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+    if (impl_->w.root != nullptr && d.image != nullptr) lv_obj_invalidate(d.image);
+  }
 }
 
 void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
@@ -2146,6 +2158,16 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   } totals{tally, timing, t0};
   lv_display_t* disp = lv_obj_get_display(impl_->w.root);
   PresentTable* table = impl_->deps.present_table;
+  // The pieces' positions were taken when the layer was built; a map that has moved since (the
+  // embedder moved the Screen's parent, which it must not) would have them pushed where the map
+  // was. Then nothing is admitted and every frame falls back to invalidation.
+  bool moved = false;
+  if (table != nullptr) {
+    lv_area_t now;
+    lv_obj_get_coords(impl_->w.map, &now);
+    moved = now.x1 != impl_->map_at_build.x || now.y1 != impl_->map_at_build.y;
+    if (moved) table->revoke_all();
+  }
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
     if (table != nullptr && table->published(d.slot)) {
@@ -2168,7 +2190,7 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       ++timing.checks;
       if (timing.micros != nullptr) timing.check_us += timing.micros() - c0;
       AnimPiece piece;
-      if (why == PresentBlock::Ok && impl_->pulses->anim_piece(d.slot, piece) &&
+      if (why == PresentBlock::Ok && !moved && impl_->pulses->anim_piece(d.slot, piece) &&
           presenter.accepts(piece.x, piece.y, piece.w, piece.h)) {
         table->publish(d.slot, piece);
         if (tally != nullptr) {

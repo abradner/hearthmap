@@ -317,8 +317,10 @@ Measured on the panel with `tools/bench` (its README has every number):
   covers LVGL's flushes only: if the build finds anything else drawing to that display from the
   main loop (`lvgl.pause` with `show_snow`, an `update_interval` other than `never`, a
   `component.update` on it, a `component.resume` on it with an interval, `lvgl:
-  update_when_display_idle`), it turns `presenter_task` off with a warning. While LVGL is paused
-  nothing is pushed. The build reads YAML keys only: with the presenter task on, nothing else may
+  update_when_display_idle`), it turns `presenter_task` off with a warning. Once the component's
+  next `loop()` sees LVGL paused it revokes every piece, and nothing is pushed again until LVGL
+  resumes; between the pause and that pass (and for a push already in flight then) the presenter
+  task can still push (D-082). The build reads YAML keys only: with the presenter task on, nothing else may
   draw to that display, including from lambdas (no lambda that pauses LVGL with snow or calls the
   display's `update()`); otherwise set `presenter_task: false`.
 - Not used, with reasons: LVGL's own PPA draw unit and ESP-IDF 6 (D-060), PIE SIMD (D-057).

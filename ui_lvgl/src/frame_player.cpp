@@ -288,7 +288,7 @@ FramePlayer::FramePlayer(PresentTable& table, Presenter& presenter)
   const std::size_t parts = slots + kMaxBatchHoles * table.batch_capacity();
   ok_ = slots > 0 && pieces_.resize(slots) && on_.assign(slots, 0) &&
         batches_.resize(table.batch_capacity()) && batch_slots_.resize(slots) &&
-        in_batch_.assign(slots, 0) && last_.assign(slots, -1) && last_px_.assign(slots, nullptr) &&
+        in_batch_.assign(slots, 0) && last_.assign(slots, -1) && last_px_.assign(slots, 0U) &&
         parts_.resize(parts);
 }
 
@@ -315,9 +315,10 @@ bool FramePlayer::snapshot() {
     pieces_[s] = table_->pieces()[s];
     in_batch_[s] = 0;
     // A slot that now holds another piece (or none) starts again: its next frame is pushed.
-    if (on_[s] == 0 || last_px_[s] != pieces_[s].px) {
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(pieces_[s].px);
+    if (on_[s] == 0 || last_px_[s] != at) {
       last_[s] = -1;
-      last_px_[s] = on_[s] != 0 ? pieces_[s].px : nullptr;
+      last_px_[s] = on_[s] != 0 ? at : 0U;
     }
   }
   batch_count_ = std::min(table_->batch_count(), batches_.size());
@@ -403,6 +404,11 @@ bool FramePlayer::push_batch(std::size_t b, std::uint32_t now_ms) {
     due = due || index != last_[s];
   }
   if (!due) return true;
+  const Locked hold(table_->lock());
+  if (table_->generation() != seen_gen_) return false;
+  // The views are formed only once the copy is known current: before the check a member's
+  // pointer may name a set the writer has since freed, and even offsetting it is not allowed.
+  // The cost under the lock is an index and an offset per member (at most parts_.size()).
   std::size_t n = 0;
   std::uint32_t animated = 0;
   for (std::uint32_t i = 0; i < batch.parts && n < parts_.size(); ++i) {
@@ -412,8 +418,6 @@ bool FramePlayer::push_batch(std::size_t b, std::uint32_t now_ms) {
     parts_[n++] = PresentPart{p.x, p.y, frame_view(p, index)};
     animated += p.frame_ms != 0 ? 1U : 0U;
   }
-  const Locked hold(table_->lock());
-  if (table_->generation() != seen_gen_) return false;
   const bool ok = presenter_->present_parts(batch.x, batch.y, batch.w, batch.h, parts_.data(), n);
   if (ok) {
     bump(pushes_);
