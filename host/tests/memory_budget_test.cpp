@@ -230,6 +230,20 @@ void long_walk(hearthmap::ui::Worker* worker) {
     HeadlessDisplay display(1280, 800);
     SizedPhotos photos;
     App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory, worker);
+    // A week of moisture for every plant, so each overlay the walk opens draws a sparkline
+    // (D-081): its pixels must come from the port too.
+    {
+      FixtureHistory week;
+      for (const Pin& pin : s.config.pins) {
+        for (const EntityBinding& b : pin.entities) {
+          if (b.role != Role::Moisture) continue;
+          std::vector<std::optional<double>>& v = week[b.entity_id];
+          for (int k = 0; k < 336; ++k) v.emplace_back(20.0 + (k * 7) % 50);
+        }
+      }
+      app.seed_history(week);
+    }
+    std::size_t sparklines = 0;
     app.screen().set_frames_deferred(true);
     Accepting presenter;
     std::uint32_t t = 0;
@@ -303,6 +317,7 @@ void long_walk(hearthmap::ui::Worker* worker) {
         sprite_peak = std::max(sprite_peak, app.screen().pulse_counters().tile_bytes);
       }
       tap_pin(8 + static_cast<std::size_t>(round));
+      sparklines += app.view_model().overlay_history[0].available ? 1U : 0U;
       run(300);
       display.tap(20, 780);
       (void)app.process_events();
@@ -347,6 +362,7 @@ void long_walk(hearthmap::ui::Worker* worker) {
     CHECK(end <= baseline + kGrowthBudget);
     // The walk did the work the budget is about, and that work went through the port.
     CHECK(sprite_peak > 1024U * 1024U);
+    CHECK(sparklines == 3U);
     CHECK(bulk.peak > bulk_baseline + 1024U * 1024U);
   }
   ui::set_bulk_memory(nullptr);
@@ -365,4 +381,74 @@ TEST_CASE("memory: the UI's bulk storage stays off the default heap through a lo
 TEST_CASE("memory: with sprites built on a worker thread, the default heap's budget still holds") {
   hearthmap::ui::ThreadWorker worker;
   long_walk(&worker);
+}
+
+namespace {
+
+// The owner's house as the history budget counts it (D-081): 30 plants, and 8 climate pins that
+// bind temperature and humidity. Fictional ids, like every house here.
+Config house_for_history() {
+  Config c;
+  c.rooms.push_back(Room{"room_a", "Room A", {{0, 0}, {1, 0}, {1, 1}, {0, 1}}, false});
+  for (int k = 0; k < 30; ++k) {
+    Pin p;
+    p.id = "plant_" + std::to_string(k);
+    p.kind = PinKind::Plant;
+    p.name = "Plant " + std::to_string(k);
+    p.position = MapPoint{0.5, 0.5};
+    p.room_id = "room_a";
+    p.calibration = Calibration{0.0, 100.0, std::nullopt, std::nullopt};
+    p.entities = {{Role::Moisture, "sensor.example_m_" + std::to_string(k)}};
+    c.pins.push_back(p);
+  }
+  for (int k = 0; k < 8; ++k) {
+    Pin p;
+    p.id = "clim_" + std::to_string(k);
+    p.kind = PinKind::Temperature;
+    p.name = "Climate " + std::to_string(k);
+    p.position = MapPoint{0.5, 0.5};
+    p.room_id = "room_a";
+    p.entities = {{Role::Temperature, "sensor.example_t_" + std::to_string(k)},
+                  {Role::Humidity, "sensor.example_h_" + std::to_string(k)}};
+    c.pins.push_back(p);
+  }
+  return c;
+}
+
+}  // namespace
+
+TEST_CASE("memory: the house's 46 history rings live in the port; their bookkeeping is stated") {
+  HeapCounter& heap = counter();
+  CountingBulk bulk;
+  ui::set_bulk_memory(&bulk);
+  {
+    const Config config = house_for_history();
+    const std::size_t heap_before = heap.in_use.load();
+    const std::size_t small_before = heap.small_in_use.load();
+    const std::size_t bulk_before = bulk.in_use;
+    // What the panel's component and the host App do at boot (start_history_, App()).
+    History history;
+    history_series(config, history.series);
+    const std::size_t each = HistoryRing::storage_size(kDefaultHistoryBuckets);
+    ui::BulkVector<HistoryCode> storage;
+    storage.assign(history.series.size() * each, kHistoryMissing);
+    for (std::size_t i = 0; i < history.series.size(); ++i) {
+      history.series[i].ring = HistoryRing(
+          storage.data() + i * each, kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds,
+          history_encoding(history.series[i].role, config.temperature_unit));
+    }
+    REQUIRE(history.series.size() == 46);
+    // The samples: 337 two-byte buckets a ring, in the port (PSRAM on the panel), nothing else.
+    CHECK(bulk.in_use - bulk_before == 46U * 337U * 2U);
+    // The bookkeeping: one block on the default heap, exactly one series record per ring.
+    const std::size_t heap_delta = heap.in_use.load() - heap_before;
+    CHECK(history.series.capacity() == 46);
+    CHECK(heap_delta == 46U * sizeof(HistorySeries));
+    CHECK(heap.small_in_use.load() - small_before == heap_delta);  // internal RAM on the panel
+    std::printf(
+        "history for 46 rings: %zu B in the port (PSRAM), %zu B on the default heap "
+        "(internal RAM; %zu B a series record on this host)\n",
+        bulk.in_use - bulk_before, heap_delta, sizeof(HistorySeries));
+  }
+  ui::set_bulk_memory(nullptr);
 }

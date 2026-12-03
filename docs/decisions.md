@@ -349,7 +349,10 @@ Each is reversible and visible in the golden images.
 - **The HUD's empty state** reads "Nothing needs water" and hides the count.
 - **The overlay's sparkline** section says "No history yet": no source of history exists in the
   contract. The plant overlay always shows its three stats (soil temp, air humidity, battery),
-  with "none" where the pin binds no such sensor.
+  with "none" where the pin binds no such sensor. **Amended (D-081):** plant and soil pins now
+  keep a week of moisture (the panel remembers it, seeded from Home Assistant's statistics), and
+  the section draws it as a sparkline over the plant's happy band once two completed buckets
+  exist; "No history yet" remains for fewer, and for pins of other kinds, which keep none.
 - **Thirst verdicts**: danger dry "water now", warn dry "water soon", warn or danger wet (thirst
   below comfort) "too wet", ok "happy", stale "no data".
 - **Fonts**: built-in Montserrat at even sizes, so the spec's 21 px is 20 px.
@@ -1540,3 +1543,166 @@ otherwise), so a pin or vertex exactly on an edge can land a rounding error to i
 and the half-open edge rule assigns left/top and right/bottom edges differently once turned;
 validate()'s plan-frame verdict is the one that counts. **Would change if:** the panel gains
 free rotation or zoom/pan (then a view transform replaces the map area, D-001).
+
+### D-081 Plant history: the panel remembers a week, seeded from Home Assistant at connect (provisional)
+
+**Question:** the overlay's sparkline had no source (D-031). Where does a plant's recent
+moisture come from, and what does the panel hold? (Numbered after D-080; PR 36 holds
+D-069..D-072.) **Default (the owner's choice: "panel remembers, seeded from Home Assistant"):**
+(1) **Core** (`history.h`): a `HistoryRing` per plant and soil pin over storage the embedder
+owns: 336 buckets of 30 minutes (7 days) plus the bucket in progress, one byte each, the
+moisture fraction (1 - thirst, against the pin's own calibration) in steps of 1/250, 255 for no
+data; both sizes are constructor parameters (an ESP32-S3 port can pass fewer buckets or longer
+ones). **Bucket rule: the mean**, of observations made at a fixed cadence (the panel observes
+every plant once a minute from its current readings), which makes it the time-weighted mean of
+the reading as it stood: the quantity Home Assistant's statistics record, so seeded and observed
+buckets mean the same thing. "Last value" was rejected: it depends on when a bucket happened to
+close and does not match the seed. Observing on every state update was rejected: Home Assistant
+pushes a state only when it changes, so a steady plant would leave every bucket a gap. Only
+Fresh readings are observed (`assess()`), and on the panel only while Home Assistant is
+connected: a reading inside its `stale_after` would otherwise stay Fresh through an outage and
+be recorded as a flat line the seed cannot repair (it fills only empty buckets), so while
+disconnected the rings only advance. A bucket with no observation stays a gap; a clock stepping
+back within the window rewrites nothing (observations wait until time reaches the present
+again, at most that long); a step back of more than the window (a clock that was far ahead,
+corrected) clears the ring so it works again at once; a forward jump or silence longer than the
+window clears it. `build_view_model()` takes a
+`HistorySource` and fills `ViewModel::overlay_history` for the open pin: the window completed by
+`now` reduced to the UI's columns (the mean of a column's buckets, or the bucket under a
+column's centre when there are more columns than buckets), a vertical scale holding the samples
+and the band (at least 10 %, padded by a tenth), and the happy band the overlay's bar marks.
+Fewer than two completed samples: "No history yet". Its columns live in `ViewModel`, reserved
+once and kept, not in `OverlayView`, which closing the overlay frees (D-022; host.memory failed
+on 1168 B blocks while they did). (2) **UI**: a 584 x 72 opaque RGB565 image drawn by integer
+code into a buffer from the memory port (card colour, the band as the bar's green at 35 %
+blended in advance, a two-row line broken at gaps), on the 8 px grid with a cover check (D-053),
+redrawn only when the series changes: never animated. (3) **Seed**: at each native API
+connection (15 s after it, so Home Assistant has subscribed to actions), the component sends one
+`recorder.get_statistics` action per plant, one at a time (fields: `statistic_ids` the plant's
+moisture entity, `start_time` the hour at or before now - 7 days in UTC, `end_time` an hour
+more than the window after it, `period: hour`, `types: mean`; `build_seed_request()`, pinned by
+a test), with `wants_response` and a constant `response_template` that turns the reply into
+"hm1 <statistic id> <start epoch>:<mean> ..." keeping only the newest 170 rows, so the reply
+stays under about 3 KiB whatever the panel's clock says (the API takes 32 KiB on the ESP32; an
+unbounded reply over that would fail the connection on every reconnect). No round starts without
+a valid clock. A reply naming another statistic, and rows outside the window, seed nothing.
+Statistics are assumed to be in the sensor's current unit, the same as its readings (Home
+Assistant converts them to the statistic's unit, which follows the sensor's; a unit changed
+since would mix scales until the old hours age out).
+Each hourly mean seeds the hour's two buckets where they are still empty: observed data always
+wins, and a reconnect fills the gap an outage left. Each request waits at most 20 s. **Failure
+behaviour:** a refused action (an error from Home Assistant, such as a field its schema rejects) or a reply with
+no rows (the sensor has no `state_class`, so no statistics) leaves that plant unseeded and logs
+one warning naming it; an unreadable reply delivers nothing (the parser checks every token
+before it hands over any; tokens are separated by single spaces exactly). No reply in time
+ends the round with one warning listing the causes: the device option "Allow the device to
+perform Home Assistant actions" is off (Home Assistant then raises a repair issue and replies
+nothing, `esphome/manager.py`), the action was sent before Home Assistant subscribed to actions
+(ESPHome drops it with its own warning), or the action failed in Home Assistant with an error
+its handler does not catch (no reply either). Asking for the other plants would likely wait as
+long again for each. A request that cannot be built (a clock beyond year 9999) is not sent and
+not waited for. Without the option the panel works as before:
+each ring fills from live readings, a sparkline appears within about an hour of boot, and a
+reflash starts empty. `history_seed: false` compiles the request out. Nothing blocks the loop: the request is a
+handful of constant strings, and the reply's one string is parsed in place. **Memory:** samples
+337 B per plant in one PSRAM block from the component's port (`psram_memory()`, never internal
+RAM, whatever `ui_storage` says): 5,392 B for 16 plants. Internal RAM: each pin's ring header
+(about 48 B on the ESP32) and the overlay's 584 columns (1,168 B, once). The reply's JSON is
+parsed by ESPHome into PSRAM (its json allocator and receive buffer both try PSRAM first).
+**Rejected:** panel-only memory (empty after every reflash or power cut, and a week to fill);
+Home Assistant template sensors or a statistics helper per plant (configuration on the Home
+Assistant box for every plant, outside this repo and the config file); 5-minute statistics
+(13 times the reply for a week); Home Assistant's state history (its `history` integration
+registers no action in 2026.11.3, only websocket and REST APIs, and the device can only call
+actions). **Verified:** the
+ESPHome 2026.11.0 API source (request fields, the response callback, the defines a C++ caller
+needs: `USE_API_HOMEASSISTANT_SERVICES`, `..._ACTION_RESPONSES`, `..._ACTION_RESPONSES_JSON`,
+plus the `json` component); Home Assistant 2026.11.3's source for the action (schema, response
+shape, admin service with no user on the device's call) and for the integration's handling
+(the template rendered in strict mode with the response as `response`, the result wrapped as
+`{"response": ...}`); the template rendered by Jinja2 3.1.6 in a sandbox like Home Assistant's
+(`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
+**Costs:** ESPHome's API server drops a reply callback only when a reply with its call id
+arrives (`api_server.cpp`, `handle_action_response`): not on a timeout, a disconnect, or an
+action it dropped before Home Assistant subscribed. So the seeder keeps the call id of a request
+that got no reply and reuses it for the next round's first request instead of registering
+another callback; the callback captures only the call id. At most one callback is registered at
+any time for the life of the firmware: one entry in ESPHome's vector, a call id and a
+`std::function` (about 20 B of internal RAM on the ESP32; the 8 B capture fits the function's
+in-place storage, by the C++ library's rules, not measured). A reuse happens only after a
+reconnect, when a reply to the old request can no longer arrive.
+**Risk:** the device option lets the firmware call any action, not just this one (R-005).
+**Would change if:** Home Assistant offers a per-action grant or a history action; the panel
+wants finer seeded data; or the owner wants the history to survive a reboot without Home
+Assistant (then persist the rings in flash).
+**Amended (round 2, the owner's first look on the panel: the graph was too flat to read, and
+climate sensors had none).** (1) **Climate series.** Temperature and humidity pins keep a series
+for temperature and for humidity where they bind them, in the same ring shape (7 days of 30-minute
+buckets, one byte each, 255 for no data). Each quantity has a fixed range of 251 steps
+(`history_encoding()`): moisture 0..1 of the calibrated span in steps of 0.004; temperature
+-10 to 52.5 °C in 0.25 °C steps (a Fahrenheit config stores the same physical range, 14 to
+126.5 °F in 0.45 °F steps; core does not convert units, D-011, so the range follows
+`temperature_unit`); humidity 0 to 100 % in 0.4 % steps. Core had no range that fits: the layer
+bands' scales are comfort-centred and narrower than an outdoor sensor's week. Values beyond a
+range are clamped to its end. `history_series()` lists every series, plants first, then climate
+pins in pin order, temperature before humidity; the panel stores and seeds them in that order.
+`History` is now a list of (pin, role, ring), found by `find(pin, role)`. Climate graphs
+auto-range to the window's samples with a minimum span (4 °C or 7.2 °F; 20 %) and shade the
+layer's comfort band where it falls in range, not pulling it into the scale (moisture still
+always shows the happy band); a pin in an outdoor room gets no band (D-006).
+(2) **Two graphs.** `ViewModel::overlay_history` holds two graphs. A climate pin's main graph is
+the quantity of the layer being looked at (or its primary role's on a layer it does not feed),
+the second the other quantity, drawn smaller. Chosen over two equal stacked graphs: the tap came
+from a layer, so its quantity deserves the size a plant's graph gets, and the other stays visible
+without halving both. (3) Each graph also carries the window's low, high and newest samples and
+the columns they fall in, and the local midnights inside the window with their weekdays (the
+embedder passes the UTC offset: ESPHome's `ESPTime::timezone_offset()` on the panel). The gap
+marker is now -32768 (temperatures have negative tenths). Columns are tenths of each quantity's
+display unit (moisture in permille, as before). (4) **Drawing** (the owner: "very vertically
+narrow and doesn't offer much visual information"). The main graph is 592 x 192 px (was
+584 x 72), centred on the card at 34 px from each edge (the old one sat 2 px from the left and
+10 px from the right); a climate pin with more than three stats gets 136 px, and its second
+graph is 592 x 56. Room came from the card's text dropping one size step (title 34 to 30 px,
+subtitle 22 to 20, verdict 26 to 24, stat values 30 to 26, the "Soil moisture" label 22 to 20;
+20 px stays the floor) and tighter rows (header from 24 px down, stat rows 58 px apart); the
+card stays 660 x 600. The plant disc stays 128 px, because the device's photos are pre-sized for
+it and the panel never scales an RGB565 image (D-039). Each graph draws the band with its dry and
+wet edges stronger than the band, a faint line and a foot tick at every local midnight, the
+line 3 px (2 in the small graph), dots on the window's low and high, and the newest sample as a
+ringed dot; labels give the low and high, "-7d", the weekday letters that clear the ends and
+"now". Still opaque RGB565 from the memory port, drawn only when the graph changes, on the 8 px
+grid with a cover check (D-053). Rejected: growing the card (it would reach the top bar or past
+the map's bottom), two equal stacked climate graphs (above). (5) **Budget for the owner's house**
+(30 plants, 8 climate pins binding temperature and humidity: 46 series). PSRAM: 46 x 337 B =
+15,502 B of samples in one block (`host.memory` checks the port carries exactly that), plus the
+two graph images (227,328 B and 66,304 B, taken when first shown). Internal RAM, once at boot:
+the series records, one block of exactly one record per series (72 B each on the ESP32-P4,
+measured with the toolchain's headers: 3,312 B; `host.memory` checks one record per series and
+no growth slack), the two graphs' 576 columns (2 x 1,152 B), and the seed targets (12 B each,
+552 B): about 6.3 KiB. Seed duration: 46 requests one at a time, each a round trip to Home
+Assistant (a week of hourly statistics for one entity; tens to a few hundred milliseconds,
+estimated, not measured) plus 250 ms spacing, after the 15 s start delay: about 30 to 40 s per
+connection in the usual case, 46 x 20 s at worst if every reply took the full timeout without
+one ever being missed (a missed reply ends the round). An entity with no statistics (unknown to
+the recorder, or no `state_class`) gets an empty answer, counted as answered, and the round goes
+on to the next: only silence ends a round.
+**Amended (round 3, the owner's rulings).** (1) **Two bytes per bucket, every series**
+(supersedes "one byte" above, and the 251-step ranges in (1) of round 2): at 192 px the
+one-byte steps drew visible stairs (0.25 °C was 12 px on a 4 °C scale), and one shape for every
+series is simpler than two. Missing is 0xFFFF. Ranges, in steps finer than any sensor reports:
+moisture 0..1 of the calibrated span in 0.001 (0.1 %); humidity 0..100 % in 0.1 %; temperature
+-40 to 85 °C in 0.01 °C (12,500 codes), and with a Fahrenheit config -40 to 185 °F in 0.01 °F
+(22,500 codes). Graph values are now hundredths of the display unit (moisture 0..10000), so the
+drawing keeps the stored resolution. Home Assistant's hourly means still fill two buckets each
+and are drawn as they are, not interpolated. Memory for 46 series: 46 x 337 x 2 = 31,004 B of
+PSRAM; a series record is 80 B on the ESP32-P4 (3,680 B internal). (2) **Moisture graphs
+auto-range like climate:** the scale fits the window's samples with a minimum span of 20 % and a
+tenth of headroom each side, within 0..100 %; the happy band is shaded only where it falls in
+range, its dry and wet edges drawn only when in range. Before, the band was always kept in view,
+so a plant sitting inside it showed its slope squeezed into the middle; now drying slopes and
+watering jumps use the full height. Because the scale moves, each graph's top and bottom values
+are labelled at its left (20 px), in a gutter that takes the plot from 576 to 520 columns: the
+images are 536 px wide (main 536 x 192, second 536 x 56), 34 px from the card's right edge.
+Internal RAM once at boot for 46 series is then about 6.2 KiB (records 3,680 B, the two graphs'
+columns 2 x 1,040 B, seed targets 552 B); the images are 205,824 B and 60,032 B of PSRAM when
+first shown.

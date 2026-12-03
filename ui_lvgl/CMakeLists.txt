@@ -17,6 +17,7 @@ set(HEARTHMAP_UI_SOURCES
   src/memory.cpp
   src/pulse_layer.cpp
   src/screen.cpp
+  src/sparkline.cpp
   src/sprites.cpp
   src/worker.cpp
 )

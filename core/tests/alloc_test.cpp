@@ -175,3 +175,50 @@ TEST_CASE("a warmed-up heat_samples does not allocate") {
   CHECK(allocations_during(frame, &ctx) == 0);
   CHECK(ctx.out.size() == 7);
 }
+
+// The sparkline (D-081): its columns are reserved when the overlay opens, so a warm rebuild
+// with history does not allocate, including on the frame where the history becomes available.
+struct HistCtx {
+  Config config = flat_config();
+  Readings readings = flat_all_ok();
+  UiState ui{Layer::Soil, std::string("plant_basil")};
+  ViewModel vm;
+  std::vector<HistoryCode> storage;
+  History history;  // every series of the example, as the panel keeps them
+  Timestamp now = kFlatNow;
+};
+
+void hist_frame(void* c) {
+  auto* x = static_cast<HistCtx*>(c);
+  build_view_model(x->config, x->readings, x->now, x->ui, x->vm,
+                   HistorySource{&x->history, 592, 0});
+}
+
+TEST_CASE("a warmed-up overlay with a sparkline does not allocate, as it fills or empties") {
+  HistCtx ctx;
+  const std::size_t basil = pin_index(ctx.config, "plant_basil");
+  history_series(ctx.config, ctx.history.series);
+  const std::size_t each = HistoryRing::storage_size(kDefaultHistoryBuckets);
+  ctx.storage.resize(ctx.history.series.size() * each);
+  for (std::size_t i = 0; i < ctx.history.series.size(); ++i) {
+    ctx.history.series[i].ring = HistoryRing(
+        ctx.storage.data() + i * each, kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds,
+        history_encoding(ctx.history.series[i].role, ctx.config.temperature_unit));
+  }
+  hist_frame(&ctx);  // warm up (opening may allocate): no history yet
+  REQUIRE(ctx.vm.overlay.has_value());
+  CHECK_FALSE(ctx.vm.overlay_history[0].available);
+  CHECK(allocations_during(hist_frame, &ctx) == 0);
+  // Two buckets of data land: the sparkline appears, with no allocation.
+  HistoryRing& ring = *ctx.history.find(basil, Role::Moisture);
+  ring.observe(kFlatNow, 0.4);
+  ring.observe(kFlatNow + 1800, 0.5);
+  ctx.now = kFlatNow + 2 * 1800;
+  CHECK(allocations_during(hist_frame, &ctx) == 0);
+  CHECK(ctx.vm.overlay_history[0].available);
+  CHECK(ctx.vm.overlay_history[0].columns.size() == 592);
+  // A week later the samples have aged out: it goes again, still with no allocation.
+  ctx.now = kFlatNow + 400 * 1800;
+  CHECK(allocations_during(hist_frame, &ctx) == 0);
+  CHECK_FALSE(ctx.vm.overlay_history[0].available);
+}

@@ -3,7 +3,8 @@
 
 Checks, for every examples/<name>/:
   1. config.json against schema/hearthmap.schema.json (JSON Schema 2020-12);
-  2. every readings/*.json against schema/readings.schema.json;
+  2. every readings/*.json against schema/readings.schema.json (its history keys must be pins'
+     kept series: plants' moisture, temperature and humidity pins' temperature and humidity);
   3. the cross-references a schema cannot express: room and pin ids unique, every pin's room
      exists, and every entity a fixture mentions is bound by some pin in the config (a fixture
      naming an unknown entity is a typo that would silently test nothing). The entity check runs
@@ -85,6 +86,17 @@ def check_example(directory: Path, config_v, readings_v) -> tuple[int, int]:
         if not errs and config_ok:
             unknown = sorted(set(fixture["readings"]) - entities)
             errs += [f"/readings/{e}: not bound by any pin in config.json" for e in unknown]
+            # History is kept for plants' and soil pins' moisture, and for temperature and
+            # humidity pins' temperature and humidity (docs/decisions.md D-081).
+            kept = set()
+            for p in config.get("pins", []):
+                ents = p.get("entities", {})
+                roles = ("moisture",) if p.get("kind") in ("plant", "soil") else (
+                    ("temperature", "humidity") if p.get("kind") in ("temperature", "humidity") else ())
+                kept.update(ents[r] for r in roles if r in ents)
+            errs += [f"/history/{e}: not a kept series (a plant's moisture, or a temperature or "
+                     "humidity pin's temperature or humidity) of any pin in config.json"
+                     for e in sorted(set(fixture.get("history", {})) - kept)]
         checked += 1
         failures += report(fixture_path, errs)
     return checked, failures

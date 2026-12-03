@@ -322,6 +322,7 @@ void HearthmapComponent::boot_slice_() {
         ESP_LOGW(TAG, "config %s: %s", issue.path.c_str(), issue.message.c_str());
       }
       if (!this->start_screen_()) return;
+      this->start_history_();
       ESP_LOGI(TAG, "boot: complete in %u ms",
                static_cast<unsigned>(millis() - this->boot_started_ms_));
       this->ui_state_ = hm::initial_ui_state(this->pipeline_->config());
@@ -456,7 +457,14 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
   const hm::Timestamp now = this->clock_->timestamp_now();
   // R8: confirmed while the HA connection that subscribed to states is up; aging otherwise.
   hearthmap_device::restamp(this->readings_, connected, now);
-  this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms);
+  hm::HistorySource history;
+  if (this->history_storage_ != nullptr) {
+    history.history = &this->history_;
+    history.columns = hm::ui::Screen::sparkline_columns();
+    // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
+    history.utc_offset_seconds = ESPTime::timezone_offset();
+  }
+  this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
   this->connected_ = connected;
   this->dirty_ = false;
   this->last_view_ms_ = start_ms;
@@ -506,6 +514,8 @@ void HearthmapComponent::frame_slice_() {
     this->show_view_();
     this->handle_publish_();  // a tab change to a kept image is shown in this same call
   }
+  this->observe_history_(connected);
+  this->seed_history_step_();
   if (touched) {
     const bool changed = this->screen_->writes() != writes_before;
     this->perf_.events_applied(millis(), changed);
@@ -800,6 +810,212 @@ void HearthmapComponent::log_perf_() {
   this->last_log_us_ = micros() - log_t0;
 }
 
+// ---- history (D-081) ----------------------------------------------------------------------------
+
+namespace {
+// The panel observes each plant's reading once a minute: a bucket's value is then the
+// time-weighted mean of the reading as it stood (core's history.h).
+constexpr uint32_t kHistoryObserveMs = 60000;
+}  // namespace
+
+// One ring per kept series (each plant's moisture, then each climate pin's temperature and
+// humidity: core's history_series()), 674 bytes each (337 two-byte buckets), in one block from
+// PSRAM, never internal
+// RAM: an earlier build exhausted internal RAM with many sub-16 KiB buffers and killed the hosted
+// Wi-Fi link (D-063, D-064). psram_memory() refuses rather than fall back, whatever `ui_storage`
+// says. Without the block the panel runs on with no history (the overlay says "No history yet").
+// Seed targets follow the same order, so plants are asked for first.
+void HearthmapComponent::start_history_() {
+  const hm::Config& config = this->pipeline_->config();
+  hm::history_series(config, this->history_.series);
+  const std::size_t rings = this->history_.series.size();
+  if (rings == 0) return;
+  const std::size_t ring_codes = hm::HistoryRing::storage_size(hm::kDefaultHistoryBuckets);
+  const std::size_t bytes = rings * ring_codes * sizeof(hm::HistoryCode);
+  this->history_storage_ = static_cast<hm::HistoryCode*>(psram_memory().allocate(bytes, 4));
+  if (this->history_storage_ == nullptr) {
+    ESP_LOGW(TAG, "history: no PSRAM for %u bytes (%u series); the overlay will show no history",
+             static_cast<unsigned>(bytes), static_cast<unsigned>(rings));
+    this->history_.series.clear();
+    return;
+  }
+  this->history_bytes_ = bytes;
+  std::size_t plants = 0;
+  for (std::size_t i = 0; i < rings; ++i) {
+    hm::HistorySeries& s = this->history_.series[i];
+    s.ring = hm::HistoryRing(this->history_storage_ + i * ring_codes, hm::kDefaultHistoryBuckets,
+                             hm::kDefaultHistoryBucketSeconds,
+                             hm::history_encoding(s.role, config.temperature_unit));
+    plants += s.role == hm::Role::Moisture ? 1U : 0U;
+    for (const hm::EntityBinding& b : config.pins[s.pin].entities) {
+      if (b.role == s.role) this->seed_targets_.push_back({s.pin, s.role, b.entity_id.c_str()});
+    }
+  }
+  ESP_LOGI(
+      TAG,
+      "history: %u series (%u plants, %u climate), 7 days of 30 min buckets, %u bytes in PSRAM",
+      static_cast<unsigned>(rings), static_cast<unsigned>(plants),
+      static_cast<unsigned>(rings - plants), static_cast<unsigned>(bytes));
+#ifdef HEARTHMAP_HISTORY_SEED  // `history_seed: true`, the default
+  this->seeder_ = std::make_unique<HistorySeeder>(this->seed_targets_.size());
+#endif
+}
+
+void HearthmapComponent::observe_history_(bool connected) {
+  if (this->history_storage_ == nullptr) return;
+  const uint32_t now_ms = millis();
+  if (this->observed_once_ && now_ms - this->last_observe_ms_ < kHistoryObserveMs) return;
+  this->observed_once_ = true;
+  this->last_observe_ms_ = now_ms;
+  // Observed only while Home Assistant confirms the readings; while it is away the rings only
+  // advance, so the outage is a gap the next connection's seed fills (history_seed.h).
+  record_history(this->pipeline_->config(), this->readings_, this->clock_->timestamp_now(),
+                 connected, this->history_);
+}
+
+void HearthmapComponent::seed_history_step_() {
+#ifdef HEARTHMAP_HISTORY_SEED
+  if (!this->seeder_) return;
+  const uint32_t now_ms = millis();
+  const bool before = this->seeder_->in_round();
+  // No round without a valid clock: the request's times come from it.
+  this->seeder_->set_connected(api::global_api_server->is_connected_with_state_subscription() &&
+                                   this->clock_->now().is_valid(),
+                               now_ms);
+  if (this->seeder_->in_round() && !before) {
+    this->seed_ok_ = 0;
+    this->seed_buckets_ = 0;
+    this->seed_failed_ = 0;
+    this->seed_empty_ = 0;
+    this->seed_started_ms_ = now_ms;
+  }
+  const HistorySeeder::Step step = this->seeder_->step(now_ms);
+  switch (step.kind) {
+    case HistorySeeder::Step::Kind::Idle: break;
+    case HistorySeeder::Step::Kind::Send: this->send_seed_request_(step); break;
+    case HistorySeeder::Step::Kind::TimedOut:
+      ESP_LOGW(TAG,
+               "history: no reply from Home Assistant to recorder.get_statistics for %s within "
+               "20 s; not asking for the other plants on this connection. Likely causes: the "
+               "device option \"Allow the device to perform Home Assistant actions\" is off; Home "
+               "Assistant had not yet subscribed to actions (ESPHome then logs the action as "
+               "dropped); or the action failed in Home Assistant without a reply (see its log). "
+               "Each plant's history fills from live readings meanwhile",
+               this->seed_targets_[step.target].entity);
+      break;
+    case HistorySeeder::Step::Kind::Done:
+      ESP_LOGI(TAG,
+               "history: asked Home Assistant for %u series in %u s: %u seeded (%u buckets), %u "
+               "with no statistics, %u failed",
+               static_cast<unsigned>(this->seed_targets_.size()),
+               static_cast<unsigned>((now_ms - this->seed_started_ms_) / 1000U),
+               static_cast<unsigned>(this->seed_ok_), static_cast<unsigned>(this->seed_buckets_),
+               static_cast<unsigned>(this->seed_empty_), static_cast<unsigned>(this->seed_failed_));
+      break;
+  }
+#endif
+}
+
+#ifdef HEARTHMAP_HISTORY_SEED
+// One recorder.get_statistics action for one plant. Its content is build_seed_request()'s
+// (history_seed.h, tested on the host): this only copies it into ESPHome's message. Nothing
+// large is allocated. The reply's JSON is parsed by ESPHome's API into a document in PSRAM
+// (json_util.cpp's SpiRamAllocator, PSRAM first) from a receive buffer that is PSRAM first too
+// (APIBuffer's RAMAllocator); parse_seed_reply() reads its one string in place.
+void HearthmapComponent::send_seed_request_(const HistorySeeder::Step& step) {
+  const SeedTarget& target = this->seed_targets_[step.target];
+  SeedRequest built;
+  if (!build_seed_request(target.entity, this->clock_->timestamp_now(), built)) {
+    // Nothing is sent, so nothing is awaited.
+    this->seeder_->stop();
+    ESP_LOGW(TAG,
+             "history: the clock's time cannot be written as a date; not asking Home Assistant");
+    return;
+  }
+  auto ref = [](const char* s) { return ProgmemStringRef(s, strlen(s)); };
+  api::HomeassistantActionRequest req;
+  req.service = ref(built.action);
+  req.is_event = false;
+  req.data.init(built.fields.size());
+  for (const SeedRequest::Field& kv : built.fields) {
+    auto& f = req.data.emplace_back();
+    f.key = ref(kv.key);
+    f.value = ref(kv.value);
+  }
+  req.call_id = step.call_id;
+  req.wants_response = true;
+  req.response_template = StringRef(built.response_template, strlen(built.response_template));
+  if (step.register_callback) {
+    // Captures only the call id (the target is the seeder's to know), and is registered only
+    // when no earlier one is still waiting: at most one is ever outstanding (history_seed.h).
+    const uint32_t call_id = step.call_id;
+    api::global_api_server->register_action_response_callback(
+        call_id, [this, call_id](const api::ActionResponse& response) {
+          this->on_seed_reply_(call_id, response);
+        });
+  }
+  ESP_LOGD(TAG, "history: asking Home Assistant for %s from %s to %s", target.entity, built.start,
+           built.end);
+  api::global_api_server->send_homeassistant_action(req);
+}
+
+void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionResponse& response) {
+  if (!this->seeder_) return;
+  // A reply after its timeout, or after the connection dropped, is not awaited any more.
+  const std::optional<std::size_t> target = this->seeder_->on_reply(call_id, millis());
+  if (!target) return;
+  const char* entity = this->seed_targets_[*target].entity;
+  if (!response.is_success()) {
+    ++this->seed_failed_;
+    const StringRef& err = response.get_error_message();
+    ESP_LOGW(TAG, "history: Home Assistant refused recorder.get_statistics for %s: %.*s", entity,
+             static_cast<int>(err.size()), err.c_str());
+    return;
+  }
+  const char* text = response.get_json()["response"].as<const char*>();
+  if (text == nullptr) {
+    ++this->seed_failed_;
+    ESP_LOGW(TAG, "history: Home Assistant's reply for %s carries no text", entity);
+    return;
+  }
+  const hm::Config& config = this->pipeline_->config();
+  const std::size_t pin = this->seed_targets_[*target].pin;
+  const hm::Role role = this->seed_targets_[*target].role;
+  const hm::Timestamp now = this->clock_->timestamp_now();
+  // Checked before any row is used: a reply naming another statistic seeds nothing.
+  const SeedParse check = parse_seed_reply(text, [](const SeedRow&) {});
+  if (check.ok && !check.entity.empty() && check.entity != std::string_view(entity)) {
+    ++this->seed_failed_;
+    ESP_LOGW(TAG, "history: a reply for %.*s arrived while asking for %s; ignored",
+             static_cast<int>(check.entity.size()), check.entity.data(), entity);
+    return;
+  }
+  std::size_t buckets = 0;
+  const SeedParse p = parse_seed_reply(text, [&](const SeedRow& row) {
+    buckets += hm::seed_history(config, pin, role, now, row.start, kSeedPeriodSeconds, row.mean,
+                                this->history_);
+  });
+  if (!p.ok) {
+    ++this->seed_failed_;
+    ESP_LOGW(TAG, "history: unreadable reply for %s (%s)", entity, p.error);
+  } else if (p.rows == 0) {
+    // Answered, with nothing in it: the round goes on (an unknown entity, or one without a
+    // state_class, gets {} from recorder.get_statistics, not an error).
+    ++this->seed_empty_;
+    ESP_LOGI(TAG,
+             "history: Home Assistant has no statistics for %s (it keeps them only for sensors "
+             "with a state_class); its history fills from live readings",
+             entity);
+  } else {
+    ++this->seed_ok_;
+    this->seed_buckets_ += static_cast<uint32_t>(buckets);
+    ESP_LOGD(TAG, "history: %s: %u hours, %u buckets filled", entity, static_cast<unsigned>(p.rows),
+             static_cast<unsigned>(buckets));
+    this->dirty_ = true;  // the open overlay's sparkline may have changed
+  }
+}
+#endif
+
 void HearthmapComponent::show_status_(const char* text) {
   if (this->status_ == nullptr) {
     // The top layer of the display this component's LVGL instance drives (not LVGL's default
@@ -861,6 +1077,13 @@ void HearthmapComponent::dump_config() {
                 hearthmap_gen::kPhotoCount, static_cast<unsigned>(this->refresh_interval_ms_),
                 static_cast<unsigned>(this->min_redraw_interval_ms_),
                 static_cast<unsigned>(this->heat_refresh_interval_ms_));
+#ifdef HEARTHMAP_HISTORY_SEED
+  ESP_LOGCONFIG(TAG,
+                "  History: seeded from Home Assistant's statistics at each connection (needs "
+                "\"Allow the device to perform Home Assistant actions\", D-081)");
+#else
+  ESP_LOGCONFIG(TAG, "  History: from live readings only (history_seed: false, D-081)");
+#endif
   if (this->phase_ == Phase::Failed)
     ESP_LOGCONFIG(TAG, "  FAILED: config refused or out of memory, see errors above");
 }

@@ -50,3 +50,62 @@ TEST_CASE("end to end: a tap on a plant opens its overlay; the scrim closes it")
   // No events: nothing to do.
   CHECK(app.process_events() == 0);
 }
+
+TEST_CASE("a fixture's history reaches the overlay's sparkline through core's seeding") {
+  const std::string dir = std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/";
+  const Config config = *JsonConfigSource(slurp(dir + "config.json")).load().config;
+  ReadingsFixture fx = *parse_readings(slurp(dir + "readings/all-ok.json")).fixture;
+  // Ten buckets ending at the one just completed; basil is calibrated 0..55.
+  std::vector<std::optional<double>> basil;
+  for (int k = 0; k < 10; ++k) basil.emplace_back(20.0 + k);
+  fx.history["sensor.example_basil_moisture"] = basil;
+  {
+    HeadlessDisplay display(1280, 800);
+    App app(display.screen(), config, fx.readings, fx.now, 0, nullptr);
+    app.seed_history(fx.history);
+    display.tap(580, 119);  // basil
+    CHECK(app.process_events() == 1);
+    REQUIRE(app.view_model().overlay.has_value());
+    const HistoryView& h = app.view_model().overlay_history[0];
+    CHECK(h.available);
+    CHECK(h.samples == 10);
+    CHECK(h.columns.size() == ui::Screen::sparkline_columns());
+    CHECK(h.columns.back() == encode_moisture(29.0 / 55.0) * 10);  // hundredths of a percent
+    CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().overlay_sparkline));
+  }
+
+  // One value is not a sparkline.
+  ReadingsFixture one = fx;
+  one.history["sensor.example_basil_moisture"] = {std::optional<double>(30.0)};
+  HeadlessDisplay display2(1280, 800);
+  App app2(display2.screen(), config, one.readings, one.now, 0, nullptr);
+  app2.seed_history(one.history);
+  display2.tap(580, 119);
+  app2.process_events();
+  REQUIRE(app2.view_model().overlay.has_value());
+  CHECK_FALSE(app2.view_model().overlay_history[0].available);
+  CHECK(lv_obj_is_hidden(app2.screen().widgets().overlay_sparkline));
+}
+
+TEST_CASE("the host samples history once per minute of its clock, as the panel does") {
+  // The panel observes once a minute however often it redraws; extra refreshes at the same
+  // time (taps, tab changes) must not weight a reading again.
+  const std::string dir = std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/";
+  const Config config = *JsonConfigSource(slurp(dir + "config.json")).load().config;
+  const ReadingsFixture fx = *parse_readings(slurp(dir + "readings/all-ok.json")).fixture;
+  std::size_t basil = config.pins.size();
+  for (std::size_t i = 0; i < config.pins.size(); ++i) {
+    if (config.pins[i].id == "plant_basil") basil = i;
+  }
+  REQUIRE(basil < config.pins.size());
+  HeadlessDisplay display(1280, 800);
+  App app(display.screen(), config, fx.readings, fx.now, 0, nullptr);  // observes 30 (of 0..55)
+  app.refresh();
+  app.set_layer(Layer::Soil);  // two more refreshes at the same time: no new observations
+  Readings wetter = fx.readings;
+  wetter.by_entity["sensor.example_basil_moisture"].value = 40;
+  app.set_readings(wetter, fx.now + 60);  // the next minute, same bucket: observed once more
+  const HistoryRing* ring = app.history().find(basil, Role::Moisture);
+  REQUIRE(ring != nullptr);
+  CHECK(ring->code_at(0) == encode_moisture(35.0 / 55.0));  // (30 + 40) / 2, not (30*3 + 40) / 4
+}
