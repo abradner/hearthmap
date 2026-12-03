@@ -117,7 +117,9 @@ std::size_t PerfStats::format(const PerfWindow& w, char* out, std::size_t size) 
   // Per-second rates, from the window's length (one decimal of seconds is plenty).
   auto per_s = [secs_x10](std::uint64_t v) { return (v * 10U + secs_x10 / 2) / secs_x10; };
   // The rate divisor: whole (1, 2, 4, 8), or the 4/3 step as /1.33 (D-053's ladder).
-  char rate[12];
+  // Sized for any std::uint32_t the type allows ("4294967295.99" and its NUL: 14), not only the
+  // ladder's steps, so no compiler can find a value it would truncate.
+  char rate[16];
   const std::uint32_t r3 = w.sprite_rate3 != 0 ? w.sprite_rate3 : w.sprite_divisor * 3U;
   if (r3 % 3U == 0U) {
     std::snprintf(rate, sizeof(rate), "%" PRIu32, r3 / 3U);
