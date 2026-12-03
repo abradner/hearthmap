@@ -186,7 +186,10 @@ class Screen {
  public:
   /// Builds the tree under `parent` (normally lv_screen_active()), at the parent's origin, sized
   /// to config.canvas. `config` must outlive the Screen. `heat_image` describes the caller's
-  /// RGB565 buffer (HeatRasterizer's size); the Screen shows it but never writes it.
+  /// RGB565 buffer (HeatRasterizer's size); the Screen shows it but never writes it. The parent
+  /// must not move afterwards: the pulse sprites' captures, the map bake and the pieces a
+  /// present table holds are in display coordinates taken here. If it does move, no piece is
+  /// admitted to the present table any more (every frame falls back to invalidation).
   Screen(lv_obj_t* parent, const Config& config, const lv_image_dsc_t* heat_image, ScreenDeps deps);
   ~Screen();
   Screen(const Screen&) = delete;
@@ -241,7 +244,8 @@ class Screen {
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows
   /// them (D-058): call it from the main loop, outside LVGL callbacks. Without (the default),
-  /// each frame is shown by invalidating its tile at once.
+  /// each frame is shown by invalidating its tile at once. Turning it off revokes every admitted
+  /// piece and shows the frames already listed that way too, so none is admitted again.
   void set_frames_deferred(bool deferred);
   /// For bisecting a fault on the panel, not for normal use (D-063). Animated (the default) is
   /// the normal behaviour. Still composes and keeps every frame as usual but never advances them:

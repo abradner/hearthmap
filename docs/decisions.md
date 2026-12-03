@@ -1838,8 +1838,9 @@ stop a push already in flight. A panel running the presenter task must have no o
 writers, including from lambdas. Hardening it would need ESPHome's pause path to take the bus
 lock before LVGL draws snow, which ESPHome 2026.11.0 offers no hook for (its pause trigger is a
 single YAML slot), so it is not built. While LVGL is paused at all, every piece
-is revoked and none admitted until it resumes (`present_gate.h`): nothing is pushed over a paused
-screen. The player holds it for one push (one piece or one batch, at most a
+is revoked and none admitted until it resumes (`present_gate.h`): from the first `loop()` pass
+that sees the pause, nothing is pushed over a paused screen (before that pass, and for a push in
+flight, the limit above applies). The player holds it for one push (one piece or one batch, at most a
 128 x 128 block: about 0.5 ms on the panel), never for a tick, so a tap's redraw waits at most
 one push. **Hand-over:** the player copies the table under the lock at a tick's start and checks
 under the lock, before each push, that the table's generation is unchanged; so once a write
@@ -1865,7 +1866,14 @@ tick (within 8 ms) rather than in the same pass. If the Screen cannot finish set
 (the port refuses a planning buffer after the table was sized) it releases the table, and the
 component starts no player: the main loop keeps the presenter and frames are checked one by one,
 as before (review finding; screen test "a present table the Screen cannot finish setting up is
-released", red before). **Rejected:** LVGL off the main loop (ESPHome
+released", red before). Turning deferral off sends frames already listed to LVGL rather than
+leaving them for `show_due_frames()` to admit again (review round 3; screen test "frames listed
+before deferral is turned off are invalidated, never admitted again", red before; nothing in the
+component turns it off after the first frame). Pieces carry display positions taken when the
+pulse layer was built, so the Screen's parent must not move afterwards (no part of this library
+moves it); if the map is found elsewhere, `show_due_frames()` revokes everything and admits
+nothing (screen test "a Screen moved after it was built admits no piece at its old position").
+**Rejected:** LVGL off the main loop (ESPHome
 runs LVGL there and LVGL is not thread-safe: every widget update would need the lock);
 pushing from the worker (frames would wait behind heat jobs, and the worker's hand-off rule
 gives it nothing the main loop changes meanwhile, which the table is); batches with holes filled
@@ -1878,7 +1886,9 @@ bench's rotate and draw rates). **Guard:** `ui_lvgl/tests/frame_player_test.cpp`
 choice, skipped frames, revocation, batches as one push, a table change between copy and push
 stopping that push: removing the generation re-check fails it; on a real second thread with a
 mutex, every push reads a live whole frame while the main loop republishes and poisons old
-sets, under ThreadSanitizer in CI as a `worker:*` case: clean); `host/tests/present_table_test.cpp`
+sets, under ThreadSanitizer in CI as a `worker:*` case: clean; a gate on the bus lock forces
+1,500 replacements between two pushes of one tick and the test asserts 1,500 restarts: without
+the generation re-check, 0 restarts and 3,570 poisoned pixels pushed); `host/tests/present_table_test.cpp`
 on `plant_rows()` (30 plants, 18 pulsing, two rows of 8): 90 checks for 1188 piece frames in
 6 s; 54 pushes per tick alone, 24.5 batched; the panel (the display's framebuffer, written by
 LVGL's refreshes and the presenters in order) equals LVGL's own full render at the end, alone,
@@ -1917,7 +1927,14 @@ share of the PSRAM left past the 6 MiB reserve and the bake is now `sprite_memor
 is unchanged. The top bound keeps a tenth of the spare for what allocates PSRAM after boot
 (LVGL's objects, the history graphs, ESPHome): one failed PSRAM allocation moves ESPHome's LVGL
 allocator to internal RAM for good, and the panel's lowest free has run 1-3 MiB under its steady
-figure. The panel runs 85: a budget of about 11,765 KiB, so /2 fits at 33 plants (10,960 KiB),
+figure. That tenth holds only above the budget's floor: `sprite_budget_bytes()` never returns
+less than 256 KiB (since 3bcd667), so with less than about 284 KiB spare at 90 (341 KiB at 75)
+the budget is the floor, more than the share, and below 256 KiB spare more than the spare
+itself: the difference comes out of the 6 MiB reserve. No panel is near it (spare there is
+about 13.8 MB); a budget that small admits no ring of the panel's size anyway (one 128 px ring
+at /8 needs more), so the floor buys outlines at most. Whether the layer should rather get no
+budget below it is left open (an issue), since the staging buffers (64 KiB) are held whatever
+the budget. The panel runs 85: a budget of about 11,765 KiB, so /2 fits at 33 plants (10,960 KiB),
 with about 8.2 MB free expected at steady state. The boot line and `dump_config` print the share.
 It would change with a larger budget share or reserve ruling, fewer kept heat-layer images
 (D-055, 1.35 MB each), fewer pulsing pins, or cheaper frames (D-082's stage D variants). Later

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -272,27 +273,68 @@ TEST_CASE("a table change between a tick's copy and a push stops that push") {
 
 namespace {
 
-/// The bus, as the panel has it: a real mutex.
-struct MutexBusLock final : BusLock {
+/// Set on the player's thread only: the gate below holds back that thread, never the writer.
+thread_local bool t_is_player = false;
+
+/// The bus, as the panel has it: a real mutex. Plus a gate for the test's hand-off: once armed
+/// (by the presenter, inside a push), the player thread's next lock() waits, before taking the
+/// mutex, until the writer opens it. So the writer takes the bus between two pushes of one tick,
+/// every time it is asked to, with no timing luck. The waits are bounded and counted.
+struct GatedBusLock final : BusLock {
   std::mutex m;
-  void lock() override { m.lock(); }
+  std::mutex gm;
+  std::condition_variable cv;
+  bool armed = false;  // guarded by gm
+  bool open = false;   // guarded by gm
+  std::atomic<int> gate_timeouts{0};
+  void lock() override {
+    if (t_is_player) {
+      std::unique_lock<std::mutex> g(gm);
+      if (armed) {
+        if (!cv.wait_for(g, std::chrono::seconds(10), [this] { return open; })) ++gate_timeouts;
+        armed = false;
+        open = false;
+      }
+    }
+    m.lock();
+  }
   void unlock() override { m.unlock(); }
+  void arm() {
+    const std::lock_guard<std::mutex> g(gm);
+    armed = true;
+    open = false;
+  }
+  void release() {
+    {
+      const std::lock_guard<std::mutex> g(gm);
+      open = true;
+    }
+    cv.notify_all();
+  }
 };
 
 /// Checks every pixel it is given against its frame's own value: a push from freed (poisoned)
-/// or half-written frames fails.
+/// or half-written frames fails. When `interleave` is set and it pushes the piece at x = 0
+/// (slot 0, pushed first in a tick), it arms the bus gate and tells the writer it is mid-tick.
 struct CheckingPresenter final : Presenter {
+  GatedBusLock* gate = nullptr;
+  std::atomic<bool> interleave{false};
+  std::atomic<bool> mid_tick{false};
   std::atomic<int> pushes{0};
   std::atomic<int> bad{0};
-  bool present(int, int, const View565& tile) override {
+  bool present(int x, int, const View565& tile) override {
     const std::uint16_t want = tile.px[0];
     if (want == 0xDEAD) ++bad;
     for (int y = 0; y < tile.h; ++y) {
-      for (int x = 0; x < tile.w; ++x) {
-        if (tile.px[y * tile.stride + x] != want) ++bad;
+      for (int xx = 0; xx < tile.w; ++xx) {
+        if (tile.px[y * tile.stride + xx] != want) ++bad;
       }
     }
     ++pushes;
+    if (x == 0 && gate != nullptr && interleave.exchange(false)) {
+      gate->arm();  // the player's next lock() (its push of slot 1) waits for the writer
+      mid_tick.store(true);
+    }
     // Hold the bus a while, as a real push does, so the writer queues on the lock and changes
     // the table between two pushes of one tick: the window a stale copy would be read in.
     const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(30);
@@ -308,52 +350,89 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
   // The main loop republishes slots with new frame sets and poisons and frees the old ones as
   // soon as publish() returns, while the player ticks on its own thread. Every push must read a
   // live, whole frame. ThreadSanitizer runs this in CI (the worker:* cases).
-  MutexBusLock lock;
+  //
+  // Even rounds force the case the generation re-check exists for: the player has copied the
+  // table and pushed slot 0 in this tick; the gate then holds it before its push of slot 1 while
+  // the writer replaces slot 1 and poisons the old frames. The re-check must refuse the stale
+  // copy and the tick start again (a restart), pushing the replacement. Odd rounds churn slots 2
+  // and 3 (and revoke them) without waiting, so other publishes land wherever they land.
+  GatedBusLock lock;
   PresentTable table(lock);
   REQUIRE(table.reserve(4, 4));
   CheckingPresenter presenter;
+  presenter.gate = &lock;
   FramePlayer player(table, presenter);
   REQUIRE(player.ok());
+  constexpr int kRounds = 3000;
+  constexpr int kForced = kRounds / 2;
+  std::vector<std::unique_ptr<Frames>> live(4);
+  for (std::size_t slot = 0; slot < 2; ++slot) {
+    live[slot] = std::make_unique<Frames>(16, 16, 8, static_cast<std::uint16_t>(60000 + slot * 8));
+    table.publish(slot, piece(static_cast<std::int32_t>(slot) * 16, 0, 16, 16, *live[slot], 8, 33));
+  }
   std::atomic<bool> stop{false};
   std::atomic<std::uint32_t> clock{0};
   std::thread presenter_task([&] {
+    t_is_player = true;
     while (!stop.load()) {
       player.tick(clock.load());
       std::this_thread::yield();
     }
   });
-  std::vector<std::unique_ptr<Frames>> live(4);
-  int timeouts = 0;
-  for (int round = 0; round < 3000; ++round) {
-    const std::size_t slot = static_cast<std::size_t>(round) % 4;
+  auto replace = [&](std::size_t slot, int round) {
     auto next = std::make_unique<Frames>(16, 16, 8, static_cast<std::uint16_t>(round * 8));
     table.publish(slot, piece(static_cast<std::int32_t>(slot) * 16, 0, 16, 16, *next, 8, 33));
-    if (live[slot]) {
-      for (auto& p : live[slot]->px) p = 0xDEAD;  // freed: whatever reads it now sees poison
-    }
+    for (auto& p : live[slot]->px) p = 0xDEAD;  // freed: whatever reads it now sees poison
     live[slot] = std::move(next);
-    if (round % 7 == 0) table.revoke((slot + 1) % 4);
-    clock.store(clock.load() + 11);
+  };
+  int timeouts = 0;
+  int forced = 0;
+  for (int round = 0; round < kRounds; ++round) {
     if (round % 2 == 0) {
-      // A bounded hand-off on even rounds: wait until a whole tick has run after this publish
-      // (the tick counter moved by two), so that tick copied the table and pushed the new piece.
-      // Odd rounds publish without waiting, so publishes still land mid-tick.
-      const std::uint32_t t0 = player.stats().ticks;
+      // The clock moves a whole frame (33 ms), so slots 0 and 1 are both due in the next tick;
+      // slot 0 goes first and arms the gate.
+      presenter.interleave.store(true);
+      clock.store(clock.load() + 33);
       const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-      while (player.stats().ticks - t0 < 2U) {
-        if (std::chrono::steady_clock::now() > give_up) {
-          ++timeouts;
-          break;
-        }
+      bool mid = false;
+      while (!(mid = presenter.mid_tick.exchange(false))) {
+        if (std::chrono::steady_clock::now() > give_up) break;
         std::this_thread::yield();
       }
+      if (!mid) {
+        ++timeouts;
+        presenter.interleave.store(false);
+        lock.release();
+        continue;
+      }
+      replace(1, round);  // the player is inside the tick, its copy of slot 1 now stale
+      ++forced;
+      lock.release();
+    } else {
+      const std::size_t slot = 2 + static_cast<std::size_t>(round / 2) % 2;
+      if (live[slot]) {
+        replace(slot, round);
+      } else {
+        live[slot] = std::make_unique<Frames>(16, 16, 8, static_cast<std::uint16_t>(round * 8));
+        table.publish(slot,
+                      piece(static_cast<std::int32_t>(slot) * 16, 0, 16, 16, *live[slot], 8, 33));
+      }
+      if (round % 7 == 0) table.revoke(5 - slot);  // the other churned slot
+      clock.store(clock.load() + 11);
     }
   }
   stop.store(true);
   presenter_task.join();
-  MESSAGE("pushes " << presenter.pushes.load() << ", restarts " << player.stats().restarts);
+  const FramePlayer::Stats st = player.stats();
+  MESSAGE("forced " << forced << ", pushes " << presenter.pushes.load() << ", restarts "
+                    << st.restarts << ", refused " << st.refused);
   CHECK(timeouts == 0);
-  // Every even round's piece was pushed at least once: no scheduler luck needed.
-  CHECK(presenter.pushes.load() >= 1500);
+  CHECK(lock.gate_timeouts.load() == 0);
+  CHECK(forced == kForced);  // every even round replaced slot 1 between two pushes of one tick
+  // Each forced replacement was caught by the generation re-check: the tick started again. (A
+  // refusal is the presenter's, not the re-check's: this presenter takes everything.)
+  CHECK(st.restarts >= static_cast<std::uint32_t>(kForced));
+  CHECK(st.refused == 0);
+  CHECK(presenter.pushes.load() >= 2 * kForced);
   CHECK(presenter.bad.load() == 0);
 }

@@ -550,8 +550,8 @@ void HearthmapComponent::show_view_() {
 
 void HearthmapComponent::frame_slice_() {
   // Pulse frames LVGL's timer chose since the last pass: presented, or invalidated (D-058).
-  // LVGL paused: nothing is pushed over it and nothing is admitted until it resumes
-  // (present_gate.h).
+  // LVGL paused: from this pass on nothing is pushed over it and nothing is admitted until it
+  // resumes (present_gate.h; a push already in flight on the presenter task still completes).
   if (this->present_table_ && this->present_gate_.update(this->lvgl_->is_paused())) {
     this->present_table_->revoke_all();
   }
