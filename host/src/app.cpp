@@ -43,6 +43,17 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
                      luts_[i]);
   }
   heat_pixels_.assign(raster_.pixel_count(), 0);
+  // One ring per kept series (plants' moisture, climate pins' temperature and humidity), all in
+  // one block from the memory port, as the device holds them.
+  const std::size_t ring_codes = HistoryRing::storage_size(kDefaultHistoryBuckets);
+  history_series(config_, history_.series);
+  history_storage_.assign(history_.series.size() * ring_codes, kHistoryMissing);
+  for (std::size_t i = 0; i < history_.series.size(); ++i) {
+    HistorySeries& s = history_.series[i];
+    s.ring = HistoryRing(history_storage_.data() + i * ring_codes, kDefaultHistoryBuckets,
+                         kDefaultHistoryBucketSeconds,
+                         history_encoding(s.role, config_.temperature_unit));
+  }
   describe_rgb565(heat_dsc_, heat_pixels_, raster_.width(), raster_.height());
   ui::ScreenDeps deps;
   deps.fonts = ui::builtin_fonts();
@@ -69,7 +80,19 @@ void App::render_heat(Layer layer) {
 }
 
 void App::refresh() {
-  build_view_model(config_, readings_, now_, state_, vm_);
+  // As the device does: the readings go into each plant's ring once per minute of the clock.
+  // Other refreshes in the same minute (taps, tab changes) only advance, so a reading is not
+  // weighted again in its bucket's mean.
+  const Timestamp minute = now_ / 60 - (now_ % 60 < 0 ? 1 : 0);
+  if (observed_minute_ != minute) {
+    observe_history(config_, readings_, now_, history_);
+    observed_minute_ = minute;
+  } else {
+    advance_history(history_, now_);
+  }
+  build_view_model(
+      config_, readings_, now_, state_, vm_,
+      HistorySource{&history_, ui::Screen::sparkline_columns(), utc_offset_minutes_ * 60});
   if (heat_layer_ != vm_.active_layer) render_heat(vm_.active_layer);
   ui::HeaderText header{clock_text(now_, utc_offset_minutes_), ui::summary_text(vm_.summary)};
   ui::SourceStatus status;
@@ -86,6 +109,27 @@ std::size_t App::process_events() {
   for (const UiEvent& e : events) state_ = apply(config_, state_, e);
   if (!events.empty()) refresh();
   return events.size();
+}
+
+void App::seed_history(const FixtureHistory& history) {
+  const auto bucket = static_cast<Timestamp>(kDefaultHistoryBucketSeconds);
+  const Timestamp present = now_ - (((now_ % bucket) + bucket) % bucket);  // now's bucket start
+  for (const HistorySeries& s : history_.series) {
+    for (const EntityBinding& b : config_.pins[s.pin].entities) {
+      if (b.role != s.role) continue;
+      const auto it = history.find(b.entity_id);
+      if (it == history.end()) continue;
+      // The last value is the bucket completed just before now's.
+      const auto n = static_cast<Timestamp>(it->second.size());
+      for (Timestamp k = 0; k < n; ++k) {
+        const std::optional<double>& v = it->second[static_cast<std::size_t>(k)];
+        if (!v) continue;
+        hearthmap::seed_history(config_, s.pin, s.role, now_, present - (n - k) * bucket,
+                                kDefaultHistoryBucketSeconds, *v, history_);
+      }
+    }
+  }
+  refresh();
 }
 
 void App::set_layer(Layer layer) {

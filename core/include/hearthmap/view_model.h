@@ -9,6 +9,7 @@
 // this file as much as of the drawing.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "hearthmap/config.h"
 #include "hearthmap/geometry.h"
 #include "hearthmap/heat_field.h"
+#include "hearthmap/history.h"
 #include "hearthmap/readings.h"
 #include "hearthmap/severity.h"
 
@@ -196,6 +198,15 @@ struct ViewModel {
   std::optional<OverlayView> overlay;
   /// house_summary(config, readings, now).
   HouseSummary summary;
+  /// The open overlay's graphs (history.h, D-081): [0] the main one, [1] a second, smaller one.
+  /// A plant or soil pin keeps one series (moisture, in [0]). A temperature or humidity pin keeps
+  /// temperature and humidity where it binds them: [0] is the one feeding the active layer, or,
+  /// on a layer it feeds neither, its primary role's (the other one where that is not kept); [1]
+  /// the other. A pin of another kind, no overlay, or no HistorySource: neither is kept. A graph
+  /// is available when at least two completed samples lie in its window; otherwise the UI says
+  /// "No history yet". Kept here rather than in OverlayView so the columns' storage outlives
+  /// closing the overlay (see the allocation contract below).
+  std::array<HistoryView, 2> overlay_history;
 };
 
 /// Everything the screen shows for (config, readings, now, ui_state), written into `out`,
@@ -207,9 +218,12 @@ struct ViewModel {
 /// unit is still shown in full but may allocate. Opening an overlay may allocate once (each row's
 /// unit is reserved to kOverlayUnitCapacity then); closing it releases its rows. If
 /// ui_state.active_layer is disabled, the view model uses config.default_layer instead
-/// (ViewModel::active_layer says which).
+/// (ViewModel::active_layer says which). `history` fills ViewModel::overlay_history
+/// (history_view() at `now`). Both graphs' columns are reserved to history.columns on the first
+/// build into `out` that has a HistorySource and kept, so the contract above holds with it from
+/// then on, through overlays opening and closing and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
-                      const UiState& ui_state, ViewModel& out);
+                      const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
 
 /// Returning form of build_view_model(); allocates.
 ViewModel build_view_model(const Config& config, const Readings& readings, Timestamp now,

@@ -183,6 +183,7 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   host::App app(display.screen(), config, readings.fixture->readings, readings.fixture->now,
                 static_cast<int>(utc_offset), photos.get(), host::kPanelPulseMemory);
+  if (!readings.fixture->history.empty()) app.seed_history(readings.fixture->history);
   const auto t1 = std::chrono::steady_clock::now();
   if (layer) app.set_layer(*layer);
   display.run_timers();

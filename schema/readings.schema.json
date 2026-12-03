@@ -21,6 +21,16 @@
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$" },
       "additionalProperties": { "$ref": "#/$defs/reading" }
+    },
+    "history": {
+      "description": "Optional. Entity id of a kept series (a plant's or soil pin's moisture, a temperature or humidity pin's temperature or humidity) -> its past values, one per 30-minute bucket, oldest first, the last one the bucket completed just before 'now'; null is a gap. Raw sensor units, like 'value'. The host seeds each plant's history ring from it as the panel seeds from Home Assistant's statistics (docs/decisions.md D-081).",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$" },
+      "additionalProperties": {
+        "type": "array",
+        "maxItems": 336,
+        "items": { "type": ["number", "null"] }
+      }
     }
   },
   "$defs": {

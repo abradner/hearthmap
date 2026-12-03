@@ -220,8 +220,42 @@ TEST_CASE("readings fixtures: numbers, unavailable, unknown, timestamps as given
   CHECK_FALSE(parse_readings("[").fixture.has_value());
 }
 
+TEST_CASE("readings fixtures: an optional history, one raw value or null per bucket") {
+  const ReadingsLoadResult r = parse_readings(R"({
+    "now": "2026-01-15T09:00:00Z",
+    "readings": {},
+    "history": {"sensor.example_a": [30, null, 31.5], "sensor.example_b": []}})");
+  REQUIRE(r.fixture.has_value());
+  REQUIRE(r.fixture->history.size() == 2);
+  const auto& a = r.fixture->history.at("sensor.example_a");
+  REQUIRE(a.size() == 3);
+  CHECK(a[0] == doctest::Approx(30.0));
+  CHECK_FALSE(a[1].has_value());
+  CHECK(a[2] == doctest::Approx(31.5));
+  CHECK(r.fixture->history.at("sensor.example_b").empty());
+  // Absent: no history.
+  const ReadingsLoadResult none =
+      parse_readings(R"({"now": "2026-01-15T09:00:00Z", "readings": {}})");
+  REQUIRE(none.fixture.has_value());
+  CHECK(none.fixture->history.empty());
+  // Malformed: refused with its path.
+  for (const char* bad : {R"("history": [])", R"("history": {"sensor.example_a": 30})",
+                          R"("history": {"sensor.example_a": [30, "dry"]})"}) {
+    const ReadingsLoadResult f = parse_readings(
+        std::string(R"({"now": "2026-01-15T09:00:00Z", "readings": {}, )") + bad + "}");
+    CHECK_FALSE_MESSAGE(f.fixture.has_value(), bad);
+    CHECK_MESSAGE(f.error.find("history") != std::string::npos, bad << ": " << f.error);
+  }
+  CHECK_FALSE(parse_readings(R"({"now": "2026-01-15T09:00:00Z", "readings": {},
+      "history": {"sensor.example_a": [1e400]}})")
+                  .fixture.has_value());
+}
+
 TEST_CASE("every example fixture parses") {
-  for (const char* name : {"all-ok", "thirsty-many", "stale-sensors", "humid-bathroom"}) {
+  for (const char* name :
+       {"all-ok", "thirsty-many", "stale-sensors", "humid-bathroom", "history-week", "history-gaps",
+        "history-single", "history-watering", "history-climate-week", "history-climate-gaps",
+        "history-climate-flat", "history-climate-single"}) {
     const auto r = parse_readings(
         slurp(std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/readings/" + name + ".json"));
     CHECK_MESSAGE(r.fixture.has_value(), name << ": " << r.error);

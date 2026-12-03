@@ -142,8 +142,10 @@ class PanelPipeline {
 
   /// Rebuild the view model for (readings, now, state) and decide on heat work (file comment).
   /// `mono_ms` is a monotonic millisecond clock; it may wrap. Ready only.
+  /// `history` fills the view model's overlay_history (core's build_view_model()).
   void update(const hearthmap::Readings& readings, hearthmap::Timestamp now,
-              const hearthmap::UiState& state, std::uint32_t mono_ms);
+              const hearthmap::UiState& state, std::uint32_t mono_ms,
+              const hearthmap::HistorySource& history = {});
   /// One bounded unit of heat work; first starts a held-back rebuild whose interval has passed
   /// by `mono_ms`. Returns true when the main loop has no more heat work now: idle, or (with a
   /// threaded worker) a rebuild is on the worker, so the caller never waits on it.

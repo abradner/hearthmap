@@ -139,6 +139,69 @@ void build_overlay(const Config& config, std::size_t index, const Readings& read
   view.rows.resize(n);
 }
 
+// The overlay's graphs (D-081): which series go where, and each one's comfort band.
+void build_overlay_history(const Config& config, const OverlayView& view, Layer active,
+                           Timestamp now, const HistorySource& source,
+                           std::array<HistoryView, 2>& out) {
+  HistoryViewSpec spec;
+  spec.unit = config.temperature_unit;
+  spec.columns = source.columns;
+  spec.utc_offset_seconds = source.utc_offset_seconds;
+  const Pin& pin = config.pins[view.pin_index];
+  std::array<Role, 2> roles{};
+  std::size_t n = source.history != nullptr ? history_roles(pin, roles) : 0;
+  // Only the series the embedder kept.
+  std::size_t kept = 0;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (source.history->find(view.pin_index, roles[k]) != nullptr) roles[kept++] = roles[k];
+  }
+  n = kept;
+  if (n == 2) {
+    // The active layer's quantity leads; else the pin's primary role.
+    Role lead = roles[0];
+    if (layer_of(roles[1]) == active) {
+      lead = roles[1];
+    } else if (layer_of(roles[0]) != active && primary_role(pin.kind) == roles[1]) {
+      lead = roles[1];
+    }
+    if (lead == roles[1]) std::swap(roles[0], roles[1]);
+  }
+  bool outdoor = false;
+  for (const Room& r : config.rooms) {
+    if (r.id == pin.room_id) outdoor = r.outdoor;
+  }
+  for (std::size_t g = 0; g < 2; ++g) {
+    if (g >= n) {
+      spec.role = Role::Moisture;
+      spec.band.reset();
+      spec.columns = 0;
+      history_view(HistoryRing{}, now, spec, out[g]);
+      spec.columns = source.columns;
+      continue;
+    }
+    spec.role = roles[g];
+    spec.band.reset();
+    for (const OverlayRow& row : view.rows) {
+      if (row.assessment.role != roles[g] || !row.assessment.band) continue;
+      const Band& b = *row.assessment.band;
+      if (roles[g] == Role::Moisture) {
+        auto moist = [](double thirst) {  // hundredths of a percent
+          return static_cast<std::int16_t>(
+              std::lround(std::min(1.0, std::max(0.0, 1.0 - thirst)) * 10000.0));
+        };
+        spec.band = std::make_pair(moist(b.comfort_max), moist(b.comfort_min));
+      } else if (!outdoor) {
+        auto t = [](double v) {
+          return static_cast<std::int16_t>(
+              std::lround(std::min(300.0, std::max(-300.0, v)) * 100.0));
+        };
+        spec.band = std::make_pair(t(b.comfort_min), t(b.comfort_max));
+      }
+    }
+    history_view(*source.history->find(view.pin_index, roles[g]), now, spec, out[g]);
+  }
+}
+
 }  // namespace
 
 HitResult hit_test(const Config& config, CanvasPoint point, double radius_px) {
@@ -224,7 +287,7 @@ HouseSummary house_summary(const Config& config, const Readings& readings, Times
 }
 
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
-                      const UiState& ui_state, ViewModel& out) {
+                      const UiState& ui_state, ViewModel& out, const HistorySource& history) {
   out.summary = house_summary(config, readings, now);
   out.active_layer = shown_layer(config, ui_state.active_layer);
   const bool layer_enabled = config.layer(out.active_layer).enabled;
@@ -281,6 +344,14 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
     build_overlay(config, *overlay_index, readings, now, *out.overlay);
   } else {
     out.overlay.reset();
+  }
+  // Sized once and kept, whether or not an overlay is open (the allocation contract).
+  for (HistoryView& v : out.overlay_history) v.columns.reserve(history.columns);
+  if (overlay_index) {
+    build_overlay_history(config, *out.overlay, out.active_layer, now, history,
+                          out.overlay_history);
+  } else {
+    for (HistoryView& v : out.overlay_history) history_view(HistoryRing{}, now, {}, v);
   }
 }
 

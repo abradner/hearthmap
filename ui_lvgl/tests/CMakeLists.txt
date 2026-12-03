@@ -10,6 +10,7 @@ add_executable(hearthmap_ui_tests
   screen_test.cpp
   map_bake_test.cpp
   memory_test.cpp
+  sparkline_test.cpp
   worker_test.cpp
   frame_player_test.cpp
 )

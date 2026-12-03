@@ -535,6 +535,34 @@ ReadingsLoadResult parse_readings(const std::string& text) {
     reading.last_updated = *t;
     f.readings.by_entity.emplace(it.key(), std::move(reading));
   }
+  if (doc.contains("history")) {
+    const json& h = doc["history"];
+    if (!h.is_object()) {
+      result.error = "/history: an object (entity id -> array of values)";
+      return result;
+    }
+    for (auto it = h.begin(); it != h.end(); ++it) {
+      const std::string path = "/history/" + it.key();
+      if (!it.value().is_array()) {
+        result.error = path + ": an array of numbers or null";
+        return result;
+      }
+      std::vector<std::optional<double>> values;
+      values.reserve(it.value().size());
+      for (std::size_t k = 0; k < it.value().size(); ++k) {
+        const json& v = it.value()[k];
+        if (v.is_null()) {
+          values.emplace_back(std::nullopt);
+        } else if (v.is_number() && std::isfinite(v.get<double>())) {
+          values.emplace_back(v.get<double>());
+        } else {
+          result.error = path + "/" + std::to_string(k) + ": a finite number or null";
+          return result;
+        }
+      }
+      f.history.emplace(it.key(), std::move(values));
+    }
+  }
   result.fixture = std::move(f);
   return result;
 }

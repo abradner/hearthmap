@@ -12,6 +12,7 @@ no ESPHome, no clock, no I/O, no exceptions (`AGENTS.md` §4, `docs/decisions.md
 | `severity.h` | Freshness, `classify()`, `assess()` one binding | inline / `src/severity.cpp` |
 | `heat_field.h` | Room mask; inverse-distance field per layer, whole or a row range at a time | `src/heat_field.cpp` |
 | `colour_scale.h` | RGB565 helpers; value -> colour with a neutral comfort band; colour lookup tables | inline / `src/colour_scale.cpp` |
+| `history.h` | Per-plant moisture ring over caller-owned storage (live observations, seeding), and the overlay's sparkline reduction (D-081) | `src/history.cpp` |
 | `view_model.h` | `build_view_model()` (with the house summary), `heat_samples()`, `hit_test()`, `apply()` | `src/view_model.cpp` |
 
 Every declared function is implemented and tested in `tests/` (`ctest`: `core.unit`, the

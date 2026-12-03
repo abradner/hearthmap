@@ -16,6 +16,7 @@
 #include "app.h"
 #include "headless.h"
 #include "hearthmap/ui/frame_player.h"
+#include "json_config.h"
 #include "scenarios.h"
 
 using namespace hearthmap;
@@ -280,4 +281,105 @@ TEST_CASE("present table: what ring strips would save at the panel's scale (info
   CHECK(m.pieces >= 18);
   CHECK(m.changing <= m.bbox_px);
   CHECK(m.bbox_px <= m.full_px);
+}
+
+namespace {
+
+std::uint64_t image_hash(lv_obj_t* img) {
+  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+  if (dsc == nullptr || dsc->data == nullptr) return 0;
+  std::uint64_t h = 1469598103934665603ULL;
+  for (std::uint32_t i = 0; i < dsc->data_size; ++i) h = (h ^ dsc->data[i]) * 1099511628211ULL;
+  return h;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "present table: a pulsing pin under the open overlay, its graph redrawn, is never pushed "
+    "over") {
+  // The plant room's first plant pulses; its overlay (with a week of history, so the card shows
+  // its opaque sparkline image, D-081) opens over its own ring and its neighbours'. Then a new
+  // reading an hour later redraws the graph inside the card while the rings keep pulsing. No
+  // admitted piece may lie under the card while it is open, and the panel must equal LVGL's own
+  // drawing at the end.
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory, nullptr,
+          &table);
+  FixtureHistory week;
+  for (const Pin& pin : s.config.pins) {
+    for (const EntityBinding& b : pin.entities) {
+      std::vector<std::optional<double>>& v = week[b.entity_id];
+      for (int k = 0; k < 336; ++k) v.emplace_back(10.0 + (k * 7) % 40);
+    }
+  }
+  app.seed_history(week);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  PanelPresenter presenter;
+  presenter.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  presenter.batch_px = 128 * 128;
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  std::uint64_t graph_before = 0, graph_after = 0;
+  std::size_t under_card = 0, open_steps = 0, rings_under_card = 0;
+  for (std::uint32_t t = 0; t <= 4000; t += kTickMs) {
+    display.set_time_ms(t);
+    if (t == 1008) {
+      display.tap(180, 64 + 120);  // plant 0: its overlay opens
+      app.process_events();
+      graph_before = image_hash(w.overlay_sparkline);
+    }
+    if (t == 2512) {
+      Readings r = s.readings;
+      r.by_entity["sensor.example_rows_0"].value = 6.0;  // still bone dry: still pulsing
+      r.by_entity["sensor.example_rows_0"].last_updated = s.now + 3600;
+      app.set_readings(r, s.now + 3600);
+      graph_after = image_hash(w.overlay_sparkline);
+    }
+    display.run_timers();
+    app.screen().show_due_frames(presenter, nullptr);
+    player.tick(t);
+    if (t > 1008 && !lv_obj_is_hidden(w.overlay_card)) {
+      ++open_steps;
+      lv_area_t card;
+      lv_obj_get_coords(w.overlay_card, &card);
+      for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+        if (!table.published(slot)) continue;
+        const ui::AnimPiece& p = table.piece(slot);
+        if (p.x <= card.x2 && card.x1 < p.x + p.w && p.y <= card.y2 && card.y1 < p.y + p.h) {
+          ++under_card;
+        }
+      }
+      for (lv_obj_t* ring : w.pin_pulse) {
+        lv_area_t a;
+        lv_obj_get_coords(ring, &a);
+        if (!lv_obj_is_hidden(ring) && a.x1 <= card.x2 && card.x1 <= a.x2 && a.y1 <= card.y2 &&
+            card.y1 <= a.y2) {
+          ++rings_under_card;
+        }
+      }
+    }
+  }
+  // The premises: the card was open with pulsing rings under it, and the graph was redrawn.
+  REQUIRE(open_steps > 100);
+  CHECK(rings_under_card > 0);
+  CHECK(graph_before != 0);
+  CHECK(graph_after != graph_before);
+  CHECK(under_card == 0);
+  const std::vector<std::uint16_t> panel = display.framebuffer();
+  lv_obj_invalidate(display.screen());
+  display.render();
+  const std::vector<std::uint16_t>& lvgl = display.framebuffer();
+  std::size_t differing = 0;
+  for (std::size_t i = 0; i < panel.size(); ++i) differing += panel[i] != lvgl[i] ? 1U : 0U;
+  CHECK(differing == 0);
+  CHECK(player.stats().pushes > 50);
 }
