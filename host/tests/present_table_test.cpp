@@ -8,6 +8,7 @@
 // whatever LVGL redrew meanwhile (a tap's overlay over admitted pieces).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -171,4 +172,112 @@ TEST_CASE("present table: a tap's overlay over admitted pieces is never pushed o
     CHECK(r.pushes > 100);
     CHECK(r.differing == 0);
   }
+}
+
+namespace {
+
+/// What D-082's ring-strip proposal would save, read off the frames themselves: for each admitted
+/// piece, the pixels that change between its frames (against frame 0), their bounding box, and
+/// the largest all-static rectangle inside that box around its centre (the "static centre").
+struct StripMeasure {
+  std::uint64_t full_px = 0;    ///< every frame whole: what is stored and pushed today
+  std::uint64_t bbox_px = 0;    ///< per frame, the changing pixels' bounding box
+  std::uint64_t centre_px = 0;  ///< per frame, the static centre inside that box
+  std::uint64_t changing = 0;   ///< per frame, pixels that differ from frame 0 in some frame
+  std::uint64_t frames = 0;     ///< frames over all pieces
+  std::uint64_t pieces = 0;
+};
+
+StripMeasure measure_strips(const ui::PresentTable& table) {
+  StripMeasure m;
+  for (std::size_t s = 0; s < table.slots(); ++s) {
+    if (!table.published(s)) continue;
+    const ui::AnimPiece& p = table.piece(s);
+    const auto w = static_cast<std::size_t>(p.w), h = static_cast<std::size_t>(p.h);
+    std::vector<std::uint8_t> moves(w * h, 0);
+    for (std::uint32_t k = 1; k < p.count; ++k) {
+      for (std::size_t y = 0; y < h; ++y) {
+        for (std::size_t x = 0; x < w; ++x) {
+          const std::size_t at = y * static_cast<std::size_t>(p.stride) + x;
+          if (p.px[k * p.frame_px + at] != p.px[at]) moves[y * w + x] = 1;
+        }
+      }
+    }
+    std::size_t x1 = w, y1 = h, x2 = 0, y2 = 0, n = 0;
+    for (std::size_t y = 0; y < h; ++y) {
+      for (std::size_t x = 0; x < w; ++x) {
+        if (moves[y * w + x] == 0) continue;
+        ++n;
+        x1 = std::min(x1, x);
+        y1 = std::min(y1, y);
+        x2 = std::max(x2, x);
+        y2 = std::max(y2, y);
+      }
+    }
+    m.full_px += w * h;
+    m.frames += p.count;
+    ++m.pieces;
+    if (n == 0) continue;
+    const std::size_t bw = x2 - x1 + 1, bh = y2 - y1 + 1;
+    m.bbox_px += bw * bh;
+    m.changing += n;
+    // The largest static square centred on the box's centre (rings are round: a square fits
+    // their still middle best), grown while every pixel in it is still.
+    const std::size_t cx = x1 + bw / 2, cy = y1 + bh / 2;
+    std::size_t r = 0;
+    auto still = [&](std::size_t rr) {
+      if (cx < rr || cy < rr || cx + rr >= w || cy + rr >= h) return false;
+      for (std::size_t y = cy - rr; y <= cy + rr; ++y) {
+        for (std::size_t x = cx - rr; x <= cx + rr; ++x) {
+          if (moves[y * w + x] != 0) return false;
+        }
+      }
+      return true;
+    };
+    if (moves[cy * w + cx] == 0) {
+      while (still(r + 1)) ++r;
+      m.centre_px += (2 * r + 1) * (2 * r + 1);
+    }
+  }
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("present table: what ring strips would save at the panel's scale (informative)") {
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  // A budget for the full rate, so every ring keeps all 48 frames: the proportions are what
+  // matter, and they do not depend on the rate.
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 64U * 1024U * 1024U, nullptr,
+          &table);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.render();
+  struct Accept final : ui::Presenter {
+    bool present(int, int, const ui::View565&) override { return true; }
+  } presenter;
+  for (std::uint32_t t = 0; t <= 400; t += kTickMs) {
+    display.set_time_ms(t);
+    display.run_timers();
+    app.screen().show_due_frames(presenter, nullptr);
+  }
+  const ui::PulseCounters c = app.screen().pulse_counters();
+  const StripMeasure m = measure_strips(table);
+  const double per_frame = static_cast<double>(m.full_px);
+  std::printf(
+      "ring strips [plant rows, 18 pulsing, rate /%u, %.0f KiB of sprites]: %llu pieces, per "
+      "frame %.0f px whole, changing %.0f px (%.0f%%), their boxes %.0f px (%.0f%%), static "
+      "centres %.0f px (%.0f%%)\n",
+      c.frame_divisor, static_cast<double>(c.tile_bytes) / 1024.0,
+      static_cast<unsigned long long>(m.pieces), per_frame, static_cast<double>(m.changing),
+      100.0 * static_cast<double>(m.changing) / per_frame, static_cast<double>(m.bbox_px),
+      100.0 * static_cast<double>(m.bbox_px) / per_frame, static_cast<double>(m.centre_px),
+      100.0 * static_cast<double>(m.centre_px) / per_frame);
+  CHECK(m.pieces >= 18);
+  CHECK(m.changing <= m.bbox_px);
+  CHECK(m.bbox_px <= m.full_px);
 }

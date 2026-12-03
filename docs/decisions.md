@@ -1641,3 +1641,26 @@ loop rate unchanged with `frames on main` small (the cost was elsewhere: read `u
 tearing or stripes appearing with `presenter_task: true` and not with `false`. **Would change
 if:** LVGL becomes thread-safe in ESPHome (then LVGL itself could flush from the task), or the
 panel shows the lock held long (then smaller batches).
+**Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
+between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),
+with the centre pushed once. Measured on the host at the panel's scale (`present_table_test.cpp`,
+"what ring strips would save", `plant_rows()`, every ring at the full rate, 33,625 KiB of
+sprites): of 273,152 px per frame over the 90 admitted pieces, 127,092 (47 %) ever change, the
+changing pixels' bounding boxes cover 193,866 (71 %), and the static centres (the largest still
+square around each box's centre) only 9,014 (3 %). The ring sweeps from radius 26 px to 52 px,
+so the still middle under a pin is small, and in a row of neighbours each tile also carries its
+neighbours' rings. So the strips as proposed would save about 3 % of sprite memory and of
+pixels pushed, for four pushes per frame instead of one. **Not built.** Two variants the numbers
+leave open, recorded for later: trimming each piece to its changing box (up to 29 %, one push
+per frame, the rest of the piece shown from the tile's `full` capture, which should equal every
+still pixel: not checked), and exact spans (up to 53 %, but every frame then needs either a
+live frame for LVGL, D-072's argument, or a push per span). **Declined: one ring set shared
+across pins.** Every frame is composed over its own pin's background (the heat under it, its
+photo, neighbours' rings and room outlines, D-053); a shared set would change the edges or need
+blending at run time, which is what the sprites exist to avoid. **What the measurement says
+about the frame rate:** on the panel the animation rate is set by memory, not by the push path:
+the panel's capture of 2026-12-03 (`rate /2`, 8,403 KiB) means 15 frames a second per ring.
+`/1` needs about twice the frame memory; only exact spans (up to 53 % less) come near that,
+and they cost what D-072 describes. 30 frames a second for 18 rings needs about twice the sprite
+memory the panel gives them now (D-053's budget, three quarters of the PSRAM left past the
+reserve and the bake), or frames that cost less to store.
