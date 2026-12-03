@@ -28,7 +28,8 @@ hearthmap:
   # blitter: software       or ppa: large fills, blends and copies on the ESP32-P4's PPA (D-057)
   # present: false          true (with display_id): animated tiles skip LVGL's refresh (D-058)
   # display_id: ...         the display LVGL draws to (needed by present)
-  # presenter_task: true    with present: frames pushed by a task on the other core (D-082)
+  # presenter_task: true    with present: frames pushed by a task on the other core (D-082);
+  #                         no other display writers then, including from lambdas
   # internal_ram_floor: 64kB  below it: a warning, and pulse sprite builds pause (0: off, D-064)
   # diagnostics: false      true: a 10 s hosted Wi-Fi link report on the UART (D-063)
   # pulse_sprites: animated still or off: bisecting aids for the Wi-Fi link fault (D-063)
@@ -315,7 +316,9 @@ Measured on the panel with `tools/bench` (its README has every number):
   covers LVGL's flushes only: if the build finds anything else drawing to that display from the
   main loop (`lvgl.pause` with `show_snow`, an `update_interval` other than `never`, a
   `component.update` on it), it turns `presenter_task` off with a warning. While LVGL is paused
-  nothing is pushed.
+  nothing is pushed. The build reads YAML keys only: with the presenter task on, nothing else may
+  draw to that display, including from lambdas (no lambda that pauses LVGL with snow or calls the
+  display's `update()`); otherwise set `presenter_task: false`.
 - Not used, with reasons: LVGL's own PPA draw unit and ESP-IDF 6 (D-060), PIE SIMD (D-057).
 
 `dump_config` logs `hearthmap blitter: <kind>, present: <state>, stall monitor: <state>`.

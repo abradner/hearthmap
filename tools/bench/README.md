@@ -188,6 +188,21 @@ pulse, first 120 s after a flash, read from the component's perf lines (5 s wind
 A push here is one piece or one batch of up to 128 x 128 px from PSRAM frames, so it costs more
 than the single 64 px tile in the "Tiles" table above.
 
+At a54ed7b (same panel, 15:24 AEDT): loop 59/s steady, 1,444 pushes per 5 s at 0.39 ms mean,
+`checks 0`, 0 skipped, 0 refused, presenter stack free 7,264 B, internal 306 KiB (lowest 244),
+PSRAM free 10,382 KiB (lowest 10,374). The sprite rate ladder's boot line (D-053, D-082):
+
+| Step | Ring frames a cycle | Need (KiB) |
+|---|---|---|
+| /1 | 48 (30/s) | 16,550 |
+| 4/3 | 36 (22.7/s) | 12,852 |
+| /2 | 24 (15/s) | 9,153 (chosen) |
+| /4 | 12 | 5,455 |
+| /8 | 6 | 3,606 |
+
+Budget 10,381 KiB (three quarters of the PSRAM left past the 6 MiB reserve and the bake), so 4/3
+is 2,471 KiB short and the panel stays at /2, by the owner's choice of margin.
+
 ### Checks
 
 - `blitter_check`: copy and fill through the PPA are identical to `SoftwareBlitter`; blend differs

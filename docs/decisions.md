@@ -1780,7 +1780,13 @@ that, and looks for `component.update` actions naming it), `fill()`/`clear()` (r
 `update()`), and LVGL's snow while paused (`lvgl.pause` with `show_snow`: `write_random_()` from
 LVGL's `loop()`, with no flush events). The build looks for each of these
 (`hearthmap_codegen.display_writers_outside_lvgl()`); if it finds one it turns `presenter_task`
-off with a warning, so every writer is on the main loop. While LVGL is paused at all, every piece
+off with a warning, so every writer is on the main loop. **Limit, stated rather than enforced:**
+the build reads YAML keys only, so a lambda that pauses LVGL with snow, or calls the display's
+`update()`, gets past it; and the run-time gate below is polled once per `loop()` and does not
+stop a push already in flight. A panel running the presenter task must have no other display
+writers, including from lambdas. Hardening it would need ESPHome's pause path to take the bus
+lock before LVGL draws snow, which ESPHome 2026.11.0 offers no hook for (its pause trigger is a
+single YAML slot), so it is not built. While LVGL is paused at all, every piece
 is revoked and none admitted until it resumes (`present_gate.h`): nothing is pushed over a paused
 screen. The player holds it for one push (one piece or one batch, at most a
 128 x 128 block: about 0.5 ms on the panel), never for a tick, so a tap's redraw waits at most
@@ -1846,7 +1852,14 @@ the loop at 48-59 passes a second (13-19 before); `perf present: by presenter co
 `checks` 0-59 per window taking 0-90 ms, `frames on main` 11-166 ms, `player ... 2736 frames, 0
 skipped, 0 refused, 0-12 restarts`, `admitted 0-35, batches 13, stack free 7264 B`; sprites still
 `rate /2` with 0 dropped; internal RAM 306 KiB free (lowest 239); PSRAM 10,382 KiB free (lowest
-9,878). This bears out the reading above: the walk was the cost, and a push is about 0.4 ms
+9,878). At a54ed7b (15:24 AEDT) the loop held 59/s with `checks 0` at steady state, pushes 0.39 ms
+mean, and the boot line read `rate step 6/3 (24 ring frames a cycle), budget 10381 KiB; need /1
+16550 KiB, 4/3 12852 KiB, /2 9153 KiB, /4 5455 KiB, /8 3606 KiB`: 4/3 needs 2,471 KiB more than
+the budget, so at 30 plants and this pulsing count the panel stays at /2 (15 frames/s). That is
+the owner's choice of margin (2026-12-03): the three-quarter share and the 6 MiB reserve stay.
+It would change with a larger budget share or reserve ruling, fewer kept heat-layer images
+(D-055, 1.35 MB each), fewer pulsing pins, or cheaper frames (D-082's stage D variants). This
+bears out the reading above: the walk was the cost, and a push is about 0.4 ms
 (more than the bench's 0.17 ms for one 64 px tile: pushes here are pieces and batches up to
 128 x 128).
 **Not verified on the panel (as first written):** all of it; the device code (presenter task, bus mutex, flush
