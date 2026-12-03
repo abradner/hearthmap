@@ -122,6 +122,7 @@ TEST_CASE(
   Tile t(d.screen(), 30, 20);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
   lv_obj_t* over = box(d.screen(), 40, 30, 10, 10);  // created after: drawn on top
+  lv_obj_set_style_bg_opa(over, LV_OPA_50, 0);       // it draws (an empty box would not)
   RecordingPresenter p;
   PresentBlock why = PresentBlock::Ok;
   CHECK(show_tile_frame(t.obj, t.dsc, t.b.data(), p, &why) == TileShown::Invalidated);
@@ -153,7 +154,8 @@ TEST_CASE("present: anything on the top layer over the tile blocks") {
   clean(d);
   Tile t(d.screen(), 30, 20);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
-  box(lv_display_get_layer_top(d.display()), 35, 25, 5, 5);
+  lv_obj_t* dot = box(lv_display_get_layer_top(d.display()), 35, 25, 5, 5);
+  lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
   clean(d);
 }
@@ -286,4 +288,89 @@ TEST_CASE("present: not while a screen-load animation is running") {
   d.run_timers();
   CHECK(lv_display_get_screen_active(d.display()) == next);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+}
+
+TEST_CASE("present: an empty box over the tile draws nothing and blocks nothing; its children do") {
+  // The overlay's scrim is such a box, the size of the card and its hint: only what it holds
+  // puts pixels on the screen.
+  host::HeadlessDisplay d(200, 120);
+  clean(d);
+  Tile t(d.screen(), 30, 20);
+  lv_obj_t* empty = box(d.screen(), 20, 10, 60, 60);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_t* child = box(empty, 50, 50, 8, 8);  // outside the tile: still nothing over it
+  lv_obj_set_style_bg_opa(child, LV_OPA_COVER, 0);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_set_pos(child, 15, 15);  // over the tile now
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  lv_obj_set_pos(child, 50, 50);
+  // A box that draws through a callback of its own counts as drawing, whatever its style.
+  lv_obj_add_event_cb(empty, [](lv_event_t*) {}, LV_EVENT_DRAW_MAIN, nullptr);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  clean(d);
+}
+
+TEST_CASE("present: wholly under one later opaque object, and nothing else counts as wholly") {
+  host::HeadlessDisplay d(200, 120);
+  clean(d);
+  lv_obj_t* below = box(d.screen(), 20, 10, 60, 60);  // opaque, but drawn before the tile
+  lv_obj_set_style_bg_opa(below, LV_OPA_COVER, 0);
+  Tile t(d.screen(), 30, 20);
+  CHECK_FALSE(covered_whole(t.obj));
+  lv_obj_t* card = box(d.screen(), 25, 15, 30, 30);  // after it, opaque, the whole tile inside
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_update_layout(card);
+  CHECK(covered_whole(t.obj));
+  lv_obj_set_style_bg_opa(card, LV_OPA_80, 0);  // translucent: the tile shows through
+  CHECK_FALSE(covered_whole(t.obj));
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(card, 12, 0);  // its rounded corners leave the tile's corner showing
+  lv_obj_set_pos(card, 34, 24);
+  lv_obj_set_size(card, 16, 16);
+  lv_obj_set_pos(card, 30, 20);
+  lv_obj_update_layout(card);
+  CHECK_FALSE(covered_whole(t.obj));
+  lv_obj_set_style_radius(card, 0, 0);
+  lv_obj_set_size(card, 10, 30);  // only part of it
+  CHECK_FALSE(covered_whole(t.obj));
+  clean(d);
+}
+
+TEST_CASE("present: a band hidden along one edge leaves the rest presentable; a corner does not") {
+  host::HeadlessDisplay d(200, 120);
+  clean(d);
+  Tile t(d.screen(), 30, 20);                        // 30..45 x 20..35
+  lv_obj_t* card = box(d.screen(), 40, 0, 60, 100);  // hides x 40..45 of the tile
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_update_layout(card);
+  REQUIRE(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  lv_area_t rest{};
+  REQUIRE(visible_part(t.obj, &rest));
+  CHECK(rest.x1 == 30);
+  CHECK(rest.x2 == 39);
+  CHECK(rest.y1 == 20);
+  CHECK(rest.y2 == 35);
+  // Something else over the rest: no crop.
+  lv_obj_t* pin = box(d.screen(), 32, 22, 4, 4);
+  lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
+  CHECK_FALSE(visible_part(t.obj, &rest));
+  lv_obj_delete(pin);
+  // A translucent card hides nothing.
+  lv_obj_set_style_bg_opa(card, LV_OPA_70, 0);
+  CHECK_FALSE(visible_part(t.obj, &rest));
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  // Over one corner only: what shows is not one rectangle.
+  lv_obj_set_pos(card, 40, 30);
+  lv_obj_update_layout(card);
+  CHECK_FALSE(visible_part(t.obj, &rest));
+  // A band along the top.
+  lv_obj_set_pos(card, 0, 0);
+  lv_obj_set_size(card, 100, 25);
+  lv_obj_update_layout(card);
+  REQUIRE(visible_part(t.obj, &rest));
+  CHECK(rest.y1 == 25);
+  CHECK(rest.y2 == 35);
+  CHECK(rest.x1 == 30);
+  CHECK(rest.x2 == 45);
+  clean(d);
 }

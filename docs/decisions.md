@@ -1860,8 +1860,9 @@ revokes the pieces it covers, at `LV_EVENT_RENDER_START`, after LVGL joins its a
 it draws (which also stops a push landing between a render and its flush), and the piece is
 admitted again at its next frame (found in review; screen test "an admitted piece inside an area
 LVGL joined for its refresh is revoked before it draws", red without it); pieces covered
-by an open overlay are checked every frame while it stays open, as before (they are refused, so
-never admitted); the first frame of a newly admitted piece reaches the panel at the player's next
+by an open overlay were checked every frame while it stayed open, as before (refused, so never
+admitted), and each fell back to an invalidation that made LVGL repaint the card there: amended
+below ("Covered pieces"); the first frame of a newly admitted piece reaches the panel at the player's next
 tick (within 8 ms) rather than in the same pass. If the Screen cannot finish setting the table up
 (the port refuses a planning buffer after the table was sized) it releases the table, and the
 component starts no player: the main loop keeps the presenter and frames are checked one by one,
@@ -1952,6 +1953,42 @@ loop rate unchanged with `frames on main` small (the cost was elsewhere: read `u
 tearing or stripes appearing with `presenter_task: true` and not with `false`. **Would change
 if:** LVGL becomes thread-safe in ESPHome (then LVGL itself could flush from the task), or the
 panel shows the lock held long (then smaller batches).
+**Amended (2026-12-03): covered pieces.** A soak sample of b8f0fba, taken while the owner had a
+card open over pulsing plants, read `loop 8/s, gap max 257 ms ... present 841 / fallback 780
+(covered)`. The mechanism, reproduced on the host (`plant_rows()`, soil, the card open 1.8 s over
+the top row): every frame of every piece the card reached ran `present_check()` (a walk of the
+object tree; about 1 ms a check on the panel, see above) and fell back to an invalidation, and
+for a piece wholly under the card LVGL then started its repaint from the card (its top object
+for that area) and redrew the card's text and graph there: 190 checks and 190 fallbacks, 1,040
+kpx asked to repaint. Both costs, every frame. **Default:** (1) a piece wholly under one object
+drawn after it that covers its area opaquely, by LVGL's own test (`lv_refr_get_top_obj()`, which
+asks the object's `LV_EVENT_COVER_CHECK`: the square opaque card of D-056 passes, a translucent
+or rounded one does not), is *parked* in the present table (`PresentTable::park()`,
+`covered_whole()` in `present.h`): never pushed, never invalidated, never checked, its
+descriptor still moved so a repaint shows the current frame. Any revocation that would revoke a
+piece there unparks it (an LVGL invalidation or refresh over it, the card closing, the layer
+moving or freeing it), and it is checked again at its next frame. (2) A piece the object hides
+along one whole edge is admitted cropped to what shows (`visible_part()`), if nothing else drawn
+after it reaches into the rest; it is watched over the whole image, so the card closing revokes
+it (`PresentTable::publish()` with a watched rectangle). (3) `present_check()` no longer counts
+a plain container that puts no pixels of its own on the screen (the base object class, no style
+part that draws, no draw callback): the overlay's scrim, a box the size of the card and its
+hint, made every piece that touched that box Covered; its children still count. Pieces the card
+reaches only at a corner, or that the hint pill reaches, still fall back each frame. **Measured
+on the host:** 13 checks and 13 fallbacks in the same 1.8 s, 133 frames parked, 117 kpx asked
+to repaint. **Guard:** `host/tests/present_table_test.cpp` "an open card over pulsing rings costs
+no work per frame" (red before: 190 fallbacks; red with parking, cropping or the plain-container
+rule removed, each alone; red at the end-of-run comparison with the crop watched only over
+itself, or with parked pieces never unparked) and "with a card open over pulsing rings, and as it
+closes, the panel equals LVGL's render at every step"; `present_test.cpp` (an empty box blocks
+nothing and its drawing children do; wholly covered only by an opaque, square, later object;
+the crop's band at each edge, refused at a corner, under anything else, or behind translucency);
+`frame_player_test.cpp` (parking and the watched rectangle). Two existing present tests used an
+empty box as "something over the tile"; they now give it a background. **What the panel should
+show** with a card open over pulsing plants: `fallback` near zero (a few a second, from pieces at
+the card's corners or under its hint), the loop back near its idle rate, and `checks` in single
+figures per window. Not verified on the panel.
+
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),
 with the centre pushed once. Measured on the host at the panel's scale (`present_table_test.cpp`,

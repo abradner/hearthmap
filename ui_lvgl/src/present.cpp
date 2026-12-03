@@ -1,5 +1,8 @@
 #include "hearthmap/ui/present.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 
 #include "lvgl_private.h"
@@ -38,6 +41,25 @@ bool draws_itself(const lv_obj_t* o) {
           lv_obj_get_style_shadow_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP);
 }
 
+// A plain container that puts no pixels of its own on the screen: the base class (which draws
+// only its style), no style part that draws, and no event callback that could draw. Its children
+// are what count (the overlay's scrim, a box the size of the card and its hint, draws nothing).
+bool draws_nothing(lv_obj_t* o) {
+  if (lv_obj_get_class(o) != &lv_obj_class || draws_itself(o)) return false;
+  const std::uint32_t n = lv_obj_get_event_count(o);
+  for (std::uint32_t i = 0; i < n; ++i) {
+    const lv_event_dsc_t* d = lv_obj_get_event_dsc(o, i);
+    if (d == nullptr) continue;
+    const std::uint32_t code =
+        d->filter & ~static_cast<std::uint32_t>(LV_EVENT_PREPROCESS | LV_EVENT_MARKED_DELETING);
+    if (code == LV_EVENT_ALL ||
+        (code >= LV_EVENT_DRAW_MAIN_BEGIN && code <= LV_EVENT_DRAW_TASK_ADDED)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Styles that make LVGL draw a subtree into a layer and composite it (translucent, masked or
 // blended), so the tile's pixels on the panel are not the tile's own.
 bool layered(const lv_obj_t* o) {
@@ -53,9 +75,14 @@ struct CoverWalk {
   lv_area_t area;
   bool after = false;
   bool covered = false;
+  /// With `found`: every object drawn after the tile that reaches into the area is listed (up
+  /// to `cap`) and the walk goes on; a transformed one, or more than `cap`, sets `refused`.
+  lv_obj_t** found = nullptr;
+  std::size_t cap = 0, n_found = 0;
+  bool refused = false;
 
   void visit(lv_obj_t* o, bool check_self) {
-    if (covered || lv_obj_is_hidden(o)) return;
+    if ((covered && found == nullptr) || refused || lv_obj_is_hidden(o)) return;
     if (o == tile) {
       after = true;
       return;  // its own children are refused separately (HasChildren)
@@ -63,9 +90,10 @@ struct CoverWalk {
     // A transformed object's untransformed area says nothing about where it draws: refuse.
     if (after && transformed_style(o)) {
       covered = true;
+      refused = true;
       return;
     }
-    if (after && check_self) {
+    if (after && check_self && !draws_nothing(o)) {
       lv_area_t a;
       lv_obj_get_coords(o, &a);
       const int32_t ext = lv_obj_get_ext_draw_size(o);
@@ -75,15 +103,33 @@ struct CoverWalk {
       a.y2 += ext;
       if (overlaps(a, area)) {
         covered = true;
-        return;
+        if (found == nullptr) return;
+        if (n_found == cap) {
+          refused = true;
+          return;
+        }
+        found[n_found++] = o;
       }
     }
     const uint32_t n = lv_obj_get_child_count(o);
-    for (uint32_t i = 0; i < n && !covered; ++i) {
+    for (uint32_t i = 0; i < n && (!covered || found != nullptr) && !refused; ++i) {
       visit(lv_obj_get_child(o, static_cast<int32_t>(i)), true);
     }
   }
 };
+
+// Runs `walk` over the screen, then over the top and system layers, which draw over every
+// screen. The layer objects are screen-sized and transparent by default, so a layer counts by
+// its children, and by itself only if it has been styled to draw.
+void walk_over(CoverWalk& walk, lv_obj_t* screen, lv_display_t* disp) {
+  walk.visit(screen, false);
+  for (lv_obj_t* layer : {lv_display_get_layer_top(disp), lv_display_get_layer_sys(disp)}) {
+    if (layer == nullptr) continue;
+    lv_obj_update_layout(layer);
+    walk.after = true;
+    walk.visit(layer, draws_itself(layer));
+  }
+}
 
 }  // namespace
 
@@ -156,18 +202,92 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc) {
     if (!inside(area, pa)) return PresentBlock::Clipped;
   }
   CoverWalk walk{image, area};
-  walk.visit(screen, false);
-  // The top and system layers draw over every screen. The layer objects are screen-sized and
-  // transparent by default, so a layer counts by its children, and by itself only if it has
-  // been styled to draw.
-  for (lv_obj_t* layer : {lv_display_get_layer_top(disp), lv_display_get_layer_sys(disp)}) {
-    if (layer == nullptr) continue;
-    lv_obj_update_layout(layer);
-    walk.after = true;
-    walk.visit(layer, draws_itself(layer));
-  }
+  walk_over(walk, screen, disp);
   if (walk.covered) return PresentBlock::Covered;
   return PresentBlock::Ok;
+}
+
+namespace {
+
+// Whether `a` is drawn after `b` (an object draws, then its children in order). False when
+// either is an ancestor of the other, or they are on different trees.
+bool drawn_after(const lv_obj_t* a, const lv_obj_t* b) {
+  // The child of the common ancestor on each one's branch.
+  for (const lv_obj_t* pa = a; pa != nullptr; pa = lv_obj_get_parent(pa)) {
+    for (const lv_obj_t* pb = b; pb != nullptr; pb = lv_obj_get_parent(pb)) {
+      const lv_obj_t* parent = lv_obj_get_parent(pa);
+      if (pa == pb) return false;  // one is the other's ancestor (or itself)
+      if (parent == nullptr || parent != lv_obj_get_parent(pb)) continue;
+      return lv_obj_get_index(pa) > lv_obj_get_index(pb);
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool covered_whole(lv_obj_t* image) {
+  if (image == nullptr) return false;
+  lv_obj_t* screen = lv_obj_get_screen(image);
+  if (screen == nullptr) return false;
+  lv_obj_update_layout(image);
+  lv_area_t area;
+  lv_obj_get_coords(image, &area);
+  // The deepest object LVGL would start a repaint of this area from: it covers the area
+  // opaquely, and nothing under it in draw order shows there. If that is something drawn after
+  // the image (not the image, an ancestor of it, or something before it), the image is hidden.
+  const lv_obj_t* top = lv_refr_get_top_obj(&area, screen);
+  return top != nullptr && drawn_after(top, image);
+}
+
+bool visible_part(lv_obj_t* image, lv_area_t* out) {
+  if (image == nullptr || out == nullptr) return false;
+  lv_obj_t* screen = lv_obj_get_screen(image);
+  lv_display_t* disp = lv_obj_get_display(image);
+  if (screen == nullptr || disp == nullptr) return false;
+  lv_obj_update_layout(image);
+  lv_area_t area;
+  lv_obj_get_coords(image, &area);
+  constexpr std::size_t kCap = 8;
+  lv_obj_t* found[kCap];
+  CoverWalk all{image, area};
+  all.found = found;
+  all.cap = kCap;
+  walk_over(all, screen, disp);
+  if (all.refused || !all.covered) return false;
+  for (std::size_t i = 0; i < all.n_found; ++i) {
+    lv_area_t c;
+    lv_obj_get_coords(found[i], &c);
+    const lv_area_t hid{std::max(area.x1, c.x1), std::max(area.y1, c.y1), std::min(area.x2, c.x2),
+                        std::min(area.y2, c.y2)};
+    if (hid.x1 > hid.x2 || hid.y1 > hid.y2) continue;
+    // The hidden part must be a band across the whole piece at one edge, so what is left is
+    // one rectangle.
+    lv_area_t rest = area;
+    const bool across = hid.x1 == area.x1 && hid.x2 == area.x2;
+    const bool down = hid.y1 == area.y1 && hid.y2 == area.y2;
+    if (across && hid.y1 == area.y1 && hid.y2 < area.y2) {
+      rest.y1 = hid.y2 + 1;
+    } else if (across && hid.y2 == area.y2 && hid.y1 > area.y1) {
+      rest.y2 = hid.y1 - 1;
+    } else if (down && hid.x1 == area.x1 && hid.x2 < area.x2) {
+      rest.x1 = hid.x2 + 1;
+    } else if (down && hid.x2 == area.x2 && hid.x1 > area.x1) {
+      rest.x2 = hid.x1 - 1;
+    } else {
+      continue;
+    }
+    // The band is hidden by LVGL's own test (opaque, drawn after the image), and nothing drawn
+    // after the image reaches into the rest.
+    const lv_obj_t* top = lv_refr_get_top_obj(&hid, screen);
+    if (top == nullptr || !drawn_after(top, image)) continue;
+    CoverWalk over_rest{image, rest};
+    walk_over(over_rest, screen, disp);
+    if (over_rest.covered) continue;
+    *out = rest;
+    return true;
+  }
+  return false;
 }
 
 TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint16_t* frame,

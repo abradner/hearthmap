@@ -42,6 +42,20 @@ enum class PresentBlock : std::uint8_t {
 /// outlines drawn after children) are not checked; the UI's tile parents draw none.
 PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc);
 
+/// `image` (on the active screen, layout current) lies wholly under one object drawn after it
+/// that covers its whole area opaquely, by LVGL's own test (lv_refr_get_top_obj(): inside the
+/// object, not hidden, not layered or translucent, and its LV_EVENT_COVER_CHECK says it covers).
+/// Then nothing of the image is visible: a frame of it need not be drawn at all. Meant for an
+/// image present_check() found Covered; false whenever in doubt.
+bool covered_whole(lv_obj_t* image);
+
+/// For an image present_check() found Covered: when one object drawn after it hides a band
+/// across the whole image at one edge (by the same test as covered_whole()), and nothing drawn
+/// after it reaches into the rest, writes the rest (display px) to `out`. That rectangle can be
+/// pushed as it is: what lies outside it does not show. False otherwise (up to eight objects
+/// reaching into the image are tried; a transformed one refuses).
+bool visible_part(lv_obj_t* image, lv_area_t* out);
+
 enum class TileShown : std::uint8_t { Presented, Invalidated };
 
 /// Where show_tile_frame()'s time went, for an embedder's perf log: added to, never reset.

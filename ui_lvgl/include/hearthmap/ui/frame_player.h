@@ -121,6 +121,11 @@ class PresentTable {
 
   // ---- the writer (LVGL's thread). Reads need no lock: it is the only writer. ----
   void publish(std::size_t slot, const AnimPiece& p);
+  /// As publish(), for a piece cropped to what shows of its image (present.h, visible_part()):
+  /// LVGL's invalidations revoke it when they meet (wx, wy, ww, wh), the whole image, not only
+  /// the crop, so a change to what hid the rest makes it be checked again.
+  void publish(std::size_t slot, const AnimPiece& p, std::int32_t wx, std::int32_t wy,
+               std::int32_t ww, std::int32_t wh);
   void revoke(std::size_t slot);
   /// Revokes every piece whose rectangle meets (x1, y1)-(x2, y2) (inclusive), grown by `margin`.
   /// For LVGL's invalidations, which may run inside LVGL's own callbacks.
@@ -128,6 +133,12 @@ class PresentTable {
                    std::int32_t margin);
   void revoke_all();
   bool published(std::size_t slot) const { return slot < on_.size() && on_[slot] != 0; }
+  /// A piece wholly under an opaque object (present.h, covered_whole()) is parked at its
+  /// rectangle instead of admitted: never pushed, and its frames need not be drawn at all. The
+  /// player never sees it. Every revocation that would revoke a piece there (revoke(),
+  /// revoke_area(), revoke_all(), publish()) unparks it, so the next frame checks it again.
+  void park(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h);
+  bool parked(std::size_t slot) const { return slot < watch_.size() && watch_[slot].parked != 0; }
   const AnimPiece& piece(std::size_t slot) const { return pieces_[slot]; }
   /// Replaces every batch: batch b's slots are slot_list[first, first + parts). Every slot must be
   /// published, and at most `batches` batches and 4 x `slots` slots (reserve()) are kept.
@@ -157,6 +168,13 @@ class PresentTable {
   BulkBuffer<AnimBatch> batches_;
   BulkBuffer<std::uint32_t> batch_slots_;
   BulkBuffer<std::uint32_t> batch_of_;  ///< per slot: its batch + 1, 0 for none
+  /// Per slot, what revoke_area() judges it by, and whether it is parked. The writer's alone
+  /// (the player never reads it): no lock.
+  struct Watch {
+    std::int32_t x = 0, y = 0, w = 0, h = 0;
+    std::uint8_t parked = 0;
+  };
+  BulkBuffer<Watch> watch_;
   std::size_t batch_count_ = 0;
   std::size_t batch_slot_count_ = 0;
   std::uint32_t generation_ = 0;

@@ -2170,6 +2170,13 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   }
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
+    if (table != nullptr && table->parked(d.slot)) {
+      // Wholly under an opaque object: nothing of it shows, so nothing is drawn, pushed or
+      // checked. LVGL's copy follows, for the repaint that uncovers it (which unparks it).
+      d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+      if (tally != nullptr) ++tally->parked;
+      continue;
+    }
     if (table != nullptr && table->published(d.slot)) {
       // Admitted: the player pushes it. LVGL's copy follows, for any repaint of its own.
       d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
@@ -2198,6 +2205,38 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
           ++tally->admitted;
         }
         continue;
+      }
+      if (why == PresentBlock::Covered && !moved) {
+        lv_area_t a;
+        lv_obj_get_coords(d.image, &a);
+        if (covered_whole(d.image)) {
+          // Nothing of it is visible (the open card over it): parked until a repaint there.
+          table->park(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+          if (tally != nullptr) ++tally->parked;
+          continue;
+        }
+        // Part of it under an opaque object along one edge: the rest is admitted cropped (what
+        // lies under the object never shows), watched over the whole image.
+        lv_area_t rest;
+        if (visible_part(d.image, &rest) && impl_->pulses->anim_piece(d.slot, piece) &&
+            piece.x == a.x1 && piece.y == a.y1) {
+          const std::int32_t dx = rest.x1 - piece.x, dy = rest.y1 - piece.y;
+          piece.px += static_cast<std::size_t>(dy) * static_cast<std::size_t>(piece.stride) +
+                      static_cast<std::size_t>(dx);
+          piece.x = rest.x1;
+          piece.y = rest.y1;
+          piece.w = lv_area_get_width(&rest);
+          piece.h = lv_area_get_height(&rest);
+          if (presenter.accepts(piece.x, piece.y, piece.w, piece.h)) {
+            table->publish(d.slot, piece, a.x1, a.y1, lv_area_get_width(&a),
+                           lv_area_get_height(&a));
+            if (tally != nullptr) {
+              ++tally->presented;
+              ++tally->admitted;
+            }
+            continue;
+          }
+        }
       }
       lv_obj_invalidate(d.image);
       if (tally != nullptr) {

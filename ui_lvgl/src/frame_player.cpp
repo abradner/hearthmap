@@ -158,7 +158,8 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   batch_count_ = 0;
   batch_slot_count_ = 0;
   if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
-      !batches_.resize(batches) || !batch_slots_.resize(slots)) {
+      !batches_.resize(batches) || !batch_slots_.resize(slots) || !watch_.assign(slots, Watch{})) {
+    watch_.release();
     pieces_.release();
     on_.release();
     batch_of_.release();
@@ -176,6 +177,7 @@ void PresentTable::release() {
   batch_of_.release();
   batches_.release();
   batch_slots_.release();
+  watch_.release();
   batch_count_ = 0;
   batch_slot_count_ = 0;
   ++generation_;
@@ -191,7 +193,13 @@ void PresentTable::drop_batches_with(std::size_t slot) {
 }
 
 void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
+  publish(slot, p, p.x, p.y, p.w, p.h);
+}
+
+void PresentTable::publish(std::size_t slot, const AnimPiece& p, std::int32_t wx, std::int32_t wy,
+                           std::int32_t ww, std::int32_t wh) {
   if (slot >= pieces_.size()) return;
+  watch_[slot] = Watch{wx, wy, ww, wh, 0};
   const Locked hold(*lock_);
   drop_batches_with(slot);
   pieces_[slot] = p;
@@ -200,7 +208,15 @@ void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
   ++membership_;
 }
 
+void PresentTable::park(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                        std::int32_t h) {
+  if (slot >= watch_.size()) return;
+  revoke(slot);
+  watch_[slot] = Watch{x, y, w, h, 1};
+}
+
 void PresentTable::revoke(std::size_t slot) {
+  if (slot < watch_.size()) watch_[slot].parked = 0;
   if (slot >= on_.size() || on_[slot] == 0) return;
   const Locked hold(*lock_);
   drop_batches_with(slot);
@@ -215,16 +231,22 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
   y1 -= margin;
   x2 += margin;
   y2 += margin;
+  // Each slot is judged by its watched rectangle (the writer's alone, read without the lock):
+  // the piece, or for a piece admitted cropped, the whole image it was cropped from, so a change
+  // to what hid the rest (the card closing) revokes it too. Parked pieces are unparked the same
+  // way: anything repainted over them may uncover them.
+  auto meets = [&](const Watch& w) {
+    return w.x <= x2 && x1 < w.x + w.w && w.y <= y2 && y1 < w.y + w.h;
+  };
   bool any = false;
-  for (std::size_t s = 0; s < on_.size() && !any; ++s) {
-    const AnimPiece& p = pieces_[s];
-    any = on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h;
+  for (std::size_t s = 0; s < on_.size(); ++s) {
+    if (watch_[s].parked != 0 && meets(watch_[s])) watch_[s].parked = 0;
+    any = any || (on_[s] != 0 && meets(watch_[s]));
   }
   if (!any) return;  // the common case (a pin, a label): no lock taken
   const Locked hold(*lock_);
   for (std::size_t s = 0; s < on_.size(); ++s) {
-    const AnimPiece& p = pieces_[s];
-    if (on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h) {
+    if (on_[s] != 0 && meets(watch_[s])) {
       drop_batches_with(s);
       on_[s] = 0;
     }
@@ -234,6 +256,7 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
 }
 
 void PresentTable::revoke_all() {
+  for (Watch& w : watch_) w.parked = 0;
   const Locked hold(*lock_);
   for (std::size_t s = 0; s < on_.size(); ++s) {
     on_[s] = 0;

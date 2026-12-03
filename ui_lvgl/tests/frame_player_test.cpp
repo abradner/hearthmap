@@ -436,3 +436,38 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
   CHECK(presenter.pushes.load() >= 2 * kForced);
   CHECK(presenter.bad.load() == 0);
 }
+
+TEST_CASE(
+    "a parked piece is never pushed and any revocation there unparks it; a crop is watched whole") {
+  NoBusLock lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(4, 4));
+  RecordingPresenter presenter;
+  FramePlayer player(table, presenter);
+  Frames a(8, 8, 48, 100);
+  table.park(0, 0, 0, 8, 8);
+  CHECK(table.parked(0));
+  CHECK_FALSE(table.published(0));
+  player.tick(0);
+  CHECK(presenter.singles == 0);             // the player never sees a parked piece
+  table.revoke_area(100, 100, 120, 120, 0);  // elsewhere: still parked
+  CHECK(table.parked(0));
+  table.revoke_area(7, 7, 20, 20, 0);  // one pixel of it
+  CHECK_FALSE(table.parked(0));
+  table.park(0, 0, 0, 8, 8);
+  table.revoke(0);
+  CHECK_FALSE(table.parked(0));
+  table.park(0, 0, 0, 8, 8);
+  table.revoke_all();
+  CHECK_FALSE(table.parked(0));
+  table.park(0, 0, 0, 8, 8);
+  table.publish(0, piece(0, 0, 8, 8, a, 48, 33));
+  CHECK_FALSE(table.parked(0));
+  CHECK(table.published(0));
+  // A piece cropped to x 0..5 of an image 0..7: an invalidation over x 6..7 (what hid the rest)
+  // revokes it, though it does not meet the crop.
+  AnimPiece crop = piece(0, 0, 6, 8, a, 48, 33);
+  table.publish(1, crop, 16, 0, 8, 8);
+  table.revoke_area(22, 0, 23, 7, 0);
+  CHECK_FALSE(table.published(1));
+}
