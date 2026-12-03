@@ -497,3 +497,17 @@ def test_display_writers_outside_lvgl(gen):
     # LVGL's update_when_display_idle calls the display's update() itself, after a refresh.
     idle = {**base, "lvgl": [{"update_when_display_idle": True}]}
     assert any("update_when_display_idle" in w for w in gen.display_writers_outside_lvgl(idle, "main_display"))
+
+
+def test_sprite_memory_share_bounds(gen):
+    """D-082: the sprites' share of spare PSRAM, percent: 50..90, default 75 (as fixed before)."""
+    assert gen.SPRITE_MEMORY_SHARE_DEFAULT == 75
+    for ok in (50, 75, 85, 90):
+        assert gen.sprite_memory_share(ok) == ok
+    for bad in (49, 91, 0, 100, -75):
+        with pytest.raises(ValueError):
+            gen.sprite_memory_share(bad)
+    with pytest.raises(ValueError):
+        gen.sprite_memory_share(80.5)  # whole percent only
+    with pytest.raises(ValueError):
+        gen.sprite_memory_share(True)

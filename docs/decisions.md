@@ -1860,6 +1860,17 @@ mean, and the boot line read `rate step 6/3 (24 ring frames a cycle), budget 103
 16550 KiB, 4/3 12852 KiB, /2 9153 KiB, /4 5455 KiB, /8 3606 KiB`: 4/3 needs 2,471 KiB more than
 the budget, so at 30 plants and this pulsing count the panel stays at /2 (15 frames/s). That is
 the owner's choice of margin (2026-12-03): the three-quarter share and the 6 MiB reserve stay.
+**Amended the same day: the share is a YAML option.** With 33 plants the boot line read `rate
+step 12/3 (12 ring frames a cycle), budget 10381 KiB; need /1 19807, 4/3 15384, /2 10960, /4 6537
+KiB`: /2 was 579 KiB over the budget, so rings fell to /4 (7.5 frames/s), visibly. The sprites'
+share of the PSRAM left past the 6 MiB reserve and the bake is now `sprite_memory_share`
+(percent, 50..90, default 75: the fixed three quarters it replaces, computed in 4-byte words so
+75 gives exactly the old budget; `sprite_budget.h`, `test_cpp.py` checks both). `kPsramReserve`
+is unchanged. The top bound keeps a tenth of the spare for what allocates PSRAM after boot
+(LVGL's objects, the history graphs, ESPHome): one failed PSRAM allocation moves ESPHome's LVGL
+allocator to internal RAM for good, and the panel's lowest free has run 1-3 MiB under its steady
+figure. The panel runs 85: a budget of about 11,765 KiB, so /2 fits at 33 plants (10,960 KiB),
+with about 8.2 MB free expected at steady state. The boot line and `dump_config` print the share.
 It would change with a larger budget share or reserve ruling, fewer kept heat-layer images
 (D-055, 1.35 MB each), fewer pulsing pins, or cheaper frames (D-082's stage D variants). This
 bears out the reading above: the walk was the cost, and a push is about 0.4 ms

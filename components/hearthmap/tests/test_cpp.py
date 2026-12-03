@@ -1618,6 +1618,48 @@ def test_present_gate_revokes_once_on_pause_and_reopens(tmp_path):
     assert "0 failures" in out
 
 
+SPRITE_BUDGET_TEST = r"""
+#include <cstdio>
+#include <cstddef>
+#include <initializer_list>
+#include "sprite_budget.h"
+using esphome::hearthmap_panel::sprite_budget_bytes;
+int main() {
+  int failures = 0;
+  const std::size_t reserve = 6U * 1024U * 1024U, bake = 2030U * 1024U;
+  // At 75 the budget is exactly what the fixed three quarters gave, for every spare size.
+  for (std::size_t spare = 0; spare < 40000; spare += 7) {
+    for (std::size_t big : {std::size_t{0}, std::size_t{13841U * 1024U}}) {
+      const std::size_t free_psram = reserve + bake + big + spare;
+      const std::size_t s = big + spare;
+      const std::size_t old = s / 4U * 3U > 256U * 1024U ? s / 4U * 3U : 256U * 1024U;
+      if (sprite_budget_bytes(free_psram, reserve, bake, 75) != old) {
+        std::printf("FAIL 75 at spare %zu\n", s);
+        ++failures;
+        break;
+      }
+    }
+  }
+  // The panel (2026-12-03): 10,381 KiB at 75 means about 13,841 KiB spare; 85 gives about 11,765.
+  const std::size_t free_psram = reserve + bake + 13841U * 1024U;
+  const std::size_t at75 = sprite_budget_bytes(free_psram, reserve, bake, 75) / 1024U;
+  const std::size_t at85 = sprite_budget_bytes(free_psram, reserve, bake, 85) / 1024U;
+  if (at75 != 10380 && at75 != 10381) { std::printf("FAIL panel 75: %zu\n", at75); ++failures; }
+  if (at85 < 11760 || at85 > 11770) { std::printf("FAIL panel 85: %zu\n", at85); ++failures; }
+  // Nothing spare: the floor of 256 KiB, whatever the share.
+  if (sprite_budget_bytes(reserve, reserve, bake, 90) != 256U * 1024U) { std::printf("FAIL floor\n"); ++failures; }
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_sprite_budget_share(tmp_path):
+    (tmp_path / "budget_test.cpp").write_text(SPRITE_BUDGET_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "budget_test.cpp")], [COMPONENT])
+    assert "0 failures" in out
+
+
 def test_panel_rotation_matches_the_lvgl_component(tmp_path):
     (tmp_path / "rot_test.cpp").write_text(PANEL_ROTATION_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "rot_test.cpp")], [COMPONENT])

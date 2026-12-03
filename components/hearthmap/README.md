@@ -28,6 +28,7 @@ hearthmap:
   # blitter: software       or ppa: large fills, blends and copies on the ESP32-P4's PPA (D-057)
   # present: false          true (with display_id): animated tiles skip LVGL's refresh (D-058)
   # display_id: ...         the display LVGL draws to (needed by present)
+  # sprite_memory_share: 75 pulse sprites' percent of PSRAM spare past reserve and bake (50..90, D-082)
   # presenter_task: true    with present: frames pushed by a task on the other core (D-082);
   #                         no other display writers then, including from lambdas
   # internal_ram_floor: 64kB  below it: a warning, and pulse sprite builds pause (0: off, D-064)
@@ -235,7 +236,7 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 |---|---|---|
 | Heat image, map area 864 x 720 RGB565: one buffer per enabled layer plus one to draw into, while 6 MiB of PSRAM stays free (D-055); at least two | up to 5 x 1,244,160 B | PSRAM (memory port, D-064) |
 | Map bake (walls and labels, 3 B per map pixel, D-055) | about 1,870,000 B | PSRAM (memory port) |
-| Pulse sprites (D-053): every frame, capture and table of every pulse, within three quarters of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites`) | as used | PSRAM (memory port) |
+| Pulse sprites (D-053): every frame, capture and table of every pulse, within `sprite_memory_share` percent (default 75, 50..90) of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites (P% of ...)`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
 | History samples (D-081): 674 B per series (337 two-byte buckets; each plant's moisture, each climate pin's temperature and humidity), one block | 31,004 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
 | History bookkeeping: one 80 B record per series, the two graphs' 520 columns (2 x 1,040 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |

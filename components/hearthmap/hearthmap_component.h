@@ -30,6 +30,7 @@
 #include "perf_stats.h"
 #include "present_gate.h"
 #include "presenter_task.h"
+#include "sprite_budget.h"
 #include "task_worker.h"
 #ifdef USE_TOUCHSCREEN
 #include "esphome/components/touchscreen/touchscreen.h"
@@ -90,6 +91,8 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// same player, as on a single-core chip (a bisecting aid, D-082). With it (the default) they
   /// are pushed from a task on the other core.
   void set_presenter_task_enabled(bool enabled) { presenter_task_enabled_ = enabled; }
+  /// `sprite_memory_share`: percent of the PSRAM left past the reserve and the bake (D-082).
+  void set_sprite_memory_share(uint32_t percent) { sprite_memory_share_ = percent; }
 
   /// Every large pixel move goes through this (docs/decisions.md D-054, D-057). Valid after
   /// setup().
@@ -156,7 +159,8 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   std::unique_ptr<hm::ui::FramePlayer> player_;
   std::unique_ptr<PresenterTask> presenter_task_;
   bool presenter_task_enabled_ = true;
-  PresentGate present_gate_;  ///< closed while LVGL is paused (D-082)
+  uint32_t sprite_memory_share_ = 75;  ///< percent; 75 was the fixed share before D-082's option
+  PresentGate present_gate_;           ///< closed while LVGL is paused (D-082)
   const char* present_by_ = "main";
   hm::ui::FramePlayer::Stats last_player_{};
   uint32_t watchdog_ms_ = 5000;

@@ -941,3 +941,25 @@ def display_writers_outside_lvgl(full_config: dict, display_id: str) -> list[str
         elif update is not None and not isinstance(update, dict) and str(update) == display_id:
             found.append(f"component.update on {display_id}")
     return found
+
+
+# The pulse sprites' share of the PSRAM left past the reserve and the bake (D-053, D-082).
+SPRITE_MEMORY_SHARE_DEFAULT = 75
+SPRITE_MEMORY_SHARE_MIN = 50
+# The top bound keeps a tenth of the spare (beyond the 6 MiB reserve) for what allocates PSRAM
+# after boot: LVGL's objects (the overlay, history graphs) and ESPHome. One failed PSRAM
+# allocation moves ESPHome's LVGL allocator to internal RAM for good (AGENTS.md 6.1), and the
+# panel's lowest free has run 1-3 MiB under its steady figure.
+SPRITE_MEMORY_SHARE_MAX = 90
+
+
+def sprite_memory_share(value: Any) -> int:
+    """`sprite_memory_share`: a whole percent within the bounds above, else ValueError."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("sprite_memory_share is a whole percent")
+    if not SPRITE_MEMORY_SHARE_MIN <= value <= SPRITE_MEMORY_SHARE_MAX:
+        raise ValueError(
+            f"sprite_memory_share must be {SPRITE_MEMORY_SHARE_MIN}..{SPRITE_MEMORY_SHARE_MAX} "
+            f"(percent of the PSRAM left past the reserve and the map bake)"
+        )
+    return value

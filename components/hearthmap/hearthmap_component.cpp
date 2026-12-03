@@ -417,16 +417,18 @@ bool HearthmapComponent::start_screen_() {
   deps.photos = &this->photos_;
   deps.micros = [] { return static_cast<std::uint32_t>(micros()); };
   deps.worker = this->worker_.get();
-  // Pulse sprites hold every frame of every pulse (D-053): three quarters of the PSRAM left once
-  // kPsramReserve and the map bake (3 bytes a map pixel) are set aside, at least 256 KiB.
-  // Past it they take fewer frames per cycle, then fewer pulses animate (D-054).
+  // Pulse sprites hold every frame of every pulse (D-053): `sprite_memory_share` percent (75 by
+  // default, the fixed share before D-082) of the PSRAM left once kPsramReserve and the map bake
+  // (3 bytes a map pixel) are set aside, at least 256 KiB. Past it they take fewer frames per
+  // cycle, then fewer pulses animate (D-054).
   const std::size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   const std::size_t bake = raster.pixel_count() * 3U;
-  const std::size_t spare =
-      free_psram > kPsramReserve + bake ? free_psram - kPsramReserve - bake : 0U;
-  deps.pulse_memory_bytes = std::max<std::size_t>(256U * 1024U, spare / 4U * 3U);
-  ESP_LOGI(TAG, "boot: %u KiB for pulse sprites",
-           static_cast<unsigned>(deps.pulse_memory_bytes / 1024U));
+  deps.pulse_memory_bytes =
+      sprite_budget_bytes(free_psram, kPsramReserve, bake, this->sprite_memory_share_);
+  ESP_LOGI(TAG, "boot: %u KiB for pulse sprites (%u%% of %u KiB PSRAM free less reserve and bake)",
+           static_cast<unsigned>(deps.pulse_memory_bytes / 1024U),
+           static_cast<unsigned>(this->sprite_memory_share_),
+           static_cast<unsigned>(free_psram / 1024U));
   deps.present_table = this->present_table_.get();
   this->screen_ = std::make_unique<hm::ui::Screen>(
       this->lvgl_->get_screen_active(), this->pipeline_->config(), &this->heat_dsc_, deps);
@@ -1191,6 +1193,8 @@ void HearthmapComponent::dump_config() {
   if (this->present_table_) {
     ESP_LOGCONFIG(TAG, "  Present: pushed by %s (frame player, D-082)", this->present_by_);
   }
+  ESP_LOGCONFIG(TAG, "  Sprite memory share: %u%% of spare PSRAM (D-082)",
+                static_cast<unsigned>(this->sprite_memory_share_));
   ESP_LOGCONFIG(TAG, "  Heap probe: %s (D-067)",
                 this->heap_probe_ == HeapProbe::Counters ? "counters"
                 : this->heap_probe_ == HeapProbe::Walk   ? "walk, once a second (bisecting aid)"
