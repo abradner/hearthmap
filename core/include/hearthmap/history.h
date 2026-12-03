@@ -71,6 +71,11 @@ inline constexpr int moisture_permille(HistoryCode code) {
   return static_cast<int>(code);
 }
 
+/// Timestamps: `now` (from a clock) is assumed to lie within +-2^53 seconds of 1970 (about 285
+/// million years); every clock and parser in this repo yields far less (the panel's clock is
+/// valid from 2019, fixtures parse years up to 9999). Bucket arithmetic on `now` is not guarded
+/// beyond that. A seed's `start`, which may come from a reply's text, is any int64: it is checked
+/// against the window before any arithmetic (HistoryRing::seed()).
 class HistoryRing {
  public:
   /// Bytes of storage for a ring of `buckets` completed buckets: one more holds the bucket in
@@ -195,6 +200,8 @@ struct HistorySource {
 /// Graph columns where no sample falls: below every quantity's range (temperature reaches
 /// negative values, so a gap cannot be -1).
 inline constexpr std::int16_t kSparkGap = -32768;
+/// The most columns a graph has: its column indices are int16. history_view() clamps to it.
+inline constexpr std::size_t kHistoryMaxColumns = 32767;
 /// The most day boundaries a week's window can hold.
 inline constexpr std::size_t kHistoryMaxDayTicks = 8;
 

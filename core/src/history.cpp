@@ -276,7 +276,8 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
   out.low_column = out.high_column = out.latest_column = 0;
   const std::optional<std::int64_t> present = ring.present_bucket();
   if (!ring.attached() || !present || spec.columns == 0) return;
-  const std::size_t columns = spec.columns;
+  // Column indices (low_column, day ticks...) are int16: at most kHistoryMaxColumns.
+  const std::size_t columns = std::min(spec.columns, kHistoryMaxColumns);
   const std::size_t window = ring.buckets();
   const auto bs = static_cast<std::int64_t>(ring.bucket_seconds());
   // How far `now` has moved past the ring's present: that many more buckets are complete.
@@ -284,7 +285,10 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
   const std::int64_t shift = std::max<std::int64_t>(0, now_bucket - *present);
 
   // Day ticks: local midnights strictly inside the window [start, end).
-  const std::int64_t start_t = (now_bucket - static_cast<std::int64_t>(window)) * bs;
+  // From the window the columns read: it ends at `now`'s bucket, or at the ring's present when
+  // `now` is before it (shift 0).
+  const std::int64_t end_bucket = *present + shift;
+  const std::int64_t start_t = (end_bucket - static_cast<std::int64_t>(window)) * bs;
   const std::int64_t span_t = static_cast<std::int64_t>(window) * bs;
   {
     const std::int64_t off = spec.utc_offset_seconds;
@@ -312,10 +316,14 @@ void history_view(const HistoryRing& ring, Timestamp now, const HistoryViewSpec&
   };
   auto bucket_range = [&](std::size_t c) {
     if (columns >= window) {
-      const std::size_t b = ((2 * c + 1) * window) / (2 * columns);  // the bucket under the centre
+      // The bucket under the centre. 64-bit products: on a 32-bit size_t, (2c + 1) * window
+      // wraps for rings and plots of tens of thousands.
+      const auto b = static_cast<std::size_t>((2 * std::uint64_t{c} + 1) * window /
+                                              (2 * std::uint64_t{columns}));
       return std::make_pair(b, b + 1);
     }
-    return std::make_pair(c * window / columns, (c + 1) * window / columns);
+    return std::make_pair(static_cast<std::size_t>(std::uint64_t{c} * window / columns),
+                          static_cast<std::size_t>((std::uint64_t{c} + 1) * window / columns));
   };
   std::size_t samples = 0;
   std::size_t low_i = 0;
