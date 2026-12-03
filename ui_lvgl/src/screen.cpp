@@ -522,23 +522,40 @@ struct Screen::Impl {
     }
   }
 
+  // The table, the planner's buffers and the two display callbacks that revoke pieces, all or
+  // nothing: without either callback a piece could stay admitted under a repaint (D-082).
   void start_table() {
     PresentTable* table = deps.present_table;
     if (table == nullptr || !pulses) return;
     const std::size_t slots = pulses->present_slots();
-    if (slots == 0 || !table->reserve(slots, slots) || !plan_rects.resize(slots) ||
-        !plan_slots.resize(slots) || !plan_out.resize(slots) || !plan_batches_out.resize(slots) ||
-        !plan_slot_list.resize(slots)) {
-      // The port refused: frames are checked one by one, as before. The table is left empty
-      // (no slots), so the embedder starts no player over it (D-082).
+    bool ok = slots != 0 && table->reserve(slots, slots) && plan_rects.resize(slots) &&
+              plan_slots.resize(slots) && plan_out.resize(slots) &&
+              plan_batches_out.resize(slots) && plan_slot_list.resize(slots);
+    lv_display_t* disp = lv_obj_get_display(w.root);
+    if (ok) {
+      ok = lv_display_add_event_cb(disp, on_invalidate, LV_EVENT_INVALIDATE_AREA, this) != nullptr;
+      ok = ok &&
+           lv_display_add_event_cb(disp, on_render_start, LV_EVENT_RENDER_START, this) != nullptr;
+      if (!ok) {
+        lv_display_remove_event_cb_with_user_data(disp, on_invalidate, this);
+        lv_display_remove_event_cb_with_user_data(disp, on_render_start, this);
+      }
+    }
+    if (!ok) {
+      // Refused (the memory port, or LVGL's allocator): frames are checked one by one, as
+      // before. The table is left empty (no slots), so the embedder starts no player over it,
+      // and the planner gives back what it took.
       table->release();
+      plan_rects.release();
+      plan_slots.release();
+      plan_out.release();
+      plan_batches_out.release();
+      plan_slot_list.release();
       deps.present_table = nullptr;
       return;
     }
     pulses->set_present_table(table);
-    table_display = lv_obj_get_display(w.root);
-    lv_display_add_event_cb(table_display, on_invalidate, LV_EVENT_INVALIDATE_AREA, this);
-    lv_display_add_event_cb(table_display, on_render_start, LV_EVENT_RENDER_START, this);
+    table_display = disp;
   }
 
   void stop_table_events() {

@@ -134,6 +134,38 @@ TEST_CASE("plan_batches: holes are bounded by the waste factor and the gap, and 
   CHECK(kMaxBatchWasteNum == 2);
 }
 
+TEST_CASE("plan_batches: nearness is to a member, not to the batch's box") {
+  // A U of three members, its box 100 x 100; a piece in the opening, inside the box but more
+  // than kMaxBatchGap from every member. Holes allowed and the waste within 2x: only the
+  // distance can keep it out, and it must be the distance to the members.
+  const PlanRect rects[] = {{0, 0, 100, 40}, {0, 40, 30, 60}, {70, 40, 30, 60}, {48, 80, 4, 20}};
+  std::vector<PlannedBatch> out(4);
+  const std::size_t made = plan_batches(rects, 4, 1 << 20, kMaxBatchHoles, out.data(), out.size());
+  CHECK(made == 2);
+  CHECK(out[0].member_count == 3);
+}
+
+TEST_CASE("the default present_parts() refuses a block before writing any part of it") {
+  // A presenter that does not batch, and takes only blocks left of x = 64: a batch reaching
+  // past it must leave the panel untouched, not half written.
+  struct LeftOnly final : Presenter {
+    int writes = 0;
+    bool present(int, int, const View565&) override {
+      ++writes;
+      return true;
+    }
+    bool accepts(int x, int, int w, int) const override { return x + w <= 64; }
+  } presenter;
+  Frames f(32, 8, 1, 7);
+  const PresentPart parts[] = {{0, 0, View565{f.px.data(), 32, 8, 32}},
+                               {32, 0, View565{f.px.data(), 32, 8, 32}},
+                               {64, 0, View565{f.px.data(), 32, 8, 32}}};
+  CHECK_FALSE(presenter.present_parts(0, 0, 96, 8, parts, 3));
+  CHECK(presenter.writes == 0);
+  CHECK(presenter.present_parts(0, 0, 64, 8, parts, 2));  // every part taken: pushed alone
+  CHECK(presenter.writes == 2);
+}
+
 TEST_CASE("the player pushes each admitted piece's frame by the clock, once per frame") {
   NoBusLock lock;
   PresentTable table(lock);
@@ -154,6 +186,7 @@ TEST_CASE("the player pushes each admitted piece's frame by the clock, once per 
   CHECK(presenter.first_px.back() == 101);
   // A late tick (the loop was slow) skips frames, never slows the animation.
   player.tick(34 + 33 * 5);
+  REQUIRE(presenter.first_px.size() >= 4);
   CHECK(presenter.first_px[3] == 106);
   CHECK(player.stats().skipped >= 4);
   // Revoked: never pushed again.
@@ -231,7 +264,7 @@ TEST_CASE("a table change between a tick's copy and a push stops that push") {
   player.tick(0);
   // Slot 0 pushed; slot 1's old frames (500) never: the tick copied the table again and pushed
   // the replacement (700).
-  CHECK(presenter.seen.size() == 2);
+  REQUIRE(presenter.seen.size() == 2);
   CHECK(presenter.seen[0] == 100);
   CHECK(presenter.seen[1] == 700);
   CHECK(player.stats().restarts == 1);
@@ -290,6 +323,7 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
     }
   });
   std::vector<std::unique_ptr<Frames>> live(4);
+  int timeouts = 0;
   for (int round = 0; round < 3000; ++round) {
     const std::size_t slot = static_cast<std::size_t>(round) % 4;
     auto next = std::make_unique<Frames>(16, 16, 8, static_cast<std::uint16_t>(round * 8));
@@ -300,11 +334,26 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
     live[slot] = std::move(next);
     if (round % 7 == 0) table.revoke((slot + 1) % 4);
     clock.store(clock.load() + 11);
-    std::this_thread::yield();
+    if (round % 2 == 0) {
+      // A bounded hand-off on even rounds: wait until a whole tick has run after this publish
+      // (the tick counter moved by two), so that tick copied the table and pushed the new piece.
+      // Odd rounds publish without waiting, so publishes still land mid-tick.
+      const std::uint32_t t0 = player.stats().ticks;
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (player.stats().ticks - t0 < 2U) {
+        if (std::chrono::steady_clock::now() > give_up) {
+          ++timeouts;
+          break;
+        }
+        std::this_thread::yield();
+      }
+    }
   }
   stop.store(true);
   presenter_task.join();
   MESSAGE("pushes " << presenter.pushes.load() << ", restarts " << player.stats().restarts);
-  CHECK(presenter.pushes.load() > 50);
+  CHECK(timeouts == 0);
+  // Every even round's piece was pushed at least once: no scheduler luck needed.
+  CHECK(presenter.pushes.load() >= 1500);
   CHECK(presenter.bad.load() == 0);
 }

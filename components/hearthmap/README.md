@@ -315,7 +315,8 @@ Measured on the panel with `tools/bench` (its README has every number):
   piece revokes it, and LVGL's flushes and the player share one lock on the display bus. That lock
   covers LVGL's flushes only: if the build finds anything else drawing to that display from the
   main loop (`lvgl.pause` with `show_snow`, an `update_interval` other than `never`, a
-  `component.update` on it), it turns `presenter_task` off with a warning. While LVGL is paused
+  `component.update` on it, a `component.resume` on it with an interval, `lvgl:
+  update_when_display_idle`), it turns `presenter_task` off with a warning. While LVGL is paused
   nothing is pushed. The build reads YAML keys only: with the presenter task on, nothing else may
   draw to that display, including from lambdas (no lambda that pauses LVGL with snow or calls the
   display's `update()`); otherwise set `presenter_task: false`.

@@ -1775,7 +1775,10 @@ every push take one `BusLock` (a FreeRTOS mutex on the panel); the component tak
 synchronous `flush_cb`). **The lock covers LVGL's flushes and the player's pushes, nothing
 else.** Other code that can draw to the display from the main loop, and why none is live: the
 display's own `update()` (the panel's display has `update_interval: never`, and the build checks
-that, and looks for `component.update` actions naming it), `fill()`/`clear()` (reached only from
+that, and looks for `component.update` actions naming it, `component.resume` naming it with an
+interval, which starts its timer, and LVGL's `update_when_display_idle`, which calls `update()`
+after each refresh; `display.page.show` only sets the page and `lvgl.resume` repaints through the
+flush, both read in ESPHome 2026.11.0's source), `fill()`/`clear()` (reached only from
 `update()`, with `auto_clear_enabled`, or from a display lambda), ESPHome's test card (from
 `update()`), and LVGL's snow while paused (`lvgl.pause` with `show_snow`: `write_random_()` from
 LVGL's `loop()`, with no flush events). The build looks for each of these

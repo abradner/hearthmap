@@ -1445,7 +1445,7 @@ bool PulseLayer::prepare_step() {
     bool completed = false;
     if (worker_->poll(WorkLane::Sprites, &completed) == Worker::Poll::Busy) return true;
     collect_job(completed);
-    return stats().pending;
+    return pending();
   }
   if (paused_) return false;
   if (job_.tile == nullptr) {
@@ -1473,14 +1473,14 @@ bool PulseLayer::prepare_step() {
   if (job_.stage == Job::Stage::CaptureFull) {
     if (!capture(t, true)) {
       reset_job();  // waits for the next change under the tile
-      return stats().pending;
+      return pending();
     }
     job_.stage = Job::Stage::CaptureBelow;
     return true;
   }
   if (!capture(t, false)) {
     reset_job();
-    return stats().pending;
+    return pending();
   }
   if (unchanged(t)) {
     // Nothing under the tile moved (a heat image that is the same here, a pin elsewhere): the
@@ -1489,19 +1489,19 @@ bool PulseLayer::prepare_step() {
     reset_job();
     t.hidden = false;
     update_visibility();
-    return stats().pending;
+    return pending();
   }
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
   if (!t.full.resize(px) || !t.below.resize(px)) {
     reset_job();
     starve(t);
-    return stats().pending;
+    return pending();
   }
   t.captures_match = false;
   std::copy_n(staged_full_.data(), px, t.full.data());
   std::copy_n(staged_below_.data(), px, t.below.data());
   if (!submit_job()) starve(t);
-  return stats().pending;
+  return pending();
 }
 
 bool PulseLayer::unchanged(Tile& t) const {
@@ -1753,13 +1753,22 @@ bool PulseLayer::verify_shown(const char** why) {
 }
 
 std::size_t PulseLayer::slot_of(const Tile& t, std::size_t piece) const {
-  if (!rings_.empty() && &t >= &rings_.front().t && &t <= &rings_.back().t) {
-    for (std::size_t i = 0; i < rings_.size(); ++i) {
-      if (&rings_[i].t == &t) return i * kMaxPieces + piece;
+  // From the tile's address, in O(1): every unpublish() of every hidden tile in a visibility
+  // update asks, so a scan here was quadratic in tiles (review).
+  const auto at = reinterpret_cast<std::uintptr_t>(&t);
+  if (!rings_.empty()) {
+    const auto first = reinterpret_cast<std::uintptr_t>(&rings_.front().t);
+    const auto last = reinterpret_cast<std::uintptr_t>(&rings_.back().t);
+    if (at >= first && at <= last && (at - first) % sizeof(Ring) == 0) {
+      return (at - first) / sizeof(Ring) * kMaxPieces + piece;
     }
   }
-  for (std::size_t c = 0; c < cells_.size(); ++c) {
-    if (&cells_[c].t == &t) return (rings_.size() + c) * kMaxPieces + piece;
+  if (!cells_.empty()) {
+    const auto first = reinterpret_cast<std::uintptr_t>(&cells_.front().t);
+    const auto last = reinterpret_cast<std::uintptr_t>(&cells_.back().t);
+    if (at >= first && at <= last && (at - first) % sizeof(Cell) == 0) {
+      return (rings_.size() + (at - first) / sizeof(Cell)) * kMaxPieces + piece;
+    }
   }
   return present_slots();  // not a tile of this layer: no slot
 }
@@ -1835,6 +1844,17 @@ void PulseLayer::ensure_timer() {
   for (const Ring& r : rings_) any = any || r.on;
   for (const Room& r : rooms_) any = any || r.on;
   if (any) timer_ = lv_timer_create(on_timer, kTickMs, this);
+}
+
+bool PulseLayer::pending() const {
+  if (job_.tile != nullptr) return true;
+  for (const Ring& r : rings_) {
+    if (r.allocated && r.t.dirty) return true;
+  }
+  for (const Cell& c : cells_) {
+    if (cell_live(c) && c.t.dirty) return true;
+  }
+  return false;
 }
 
 PulseStats PulseLayer::stats() const {

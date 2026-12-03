@@ -226,6 +226,11 @@ void long_walk(hearthmap::ui::Worker* worker, bool present_table = false) {
   heap.trace = std::getenv("HEARTHMAP_HEAP_TRACE") != nullptr;
   CountingBulk bulk;
   ui::set_bulk_memory(&bulk);  // the embedder installs its port before it builds the UI
+  // Whatever ends the walk (a failed REQUIRE included), the port goes back to the system's once
+  // everything below has given its memory back: `bulk` dies with this frame.
+  struct RestorePort {
+    ~RestorePort() { ui::set_bulk_memory(nullptr); }
+  } restore_port;
   {
     Scenario s = panel_like();
     HeadlessDisplay display(1280, 800);

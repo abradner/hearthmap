@@ -912,7 +912,12 @@ def display_writers_outside_lvgl(full_config: dict, display_id: str) -> list[str
     presenter task's bus lock covers only LVGL's flushes (D-082), so with any of these the frame
     player must run on the main loop instead. Looks for LVGL's paused snow (`lvgl.pause` with
     `show_snow`, drawn from LVGL's loop() with no flush events), the display's own update() on a
-    timer (an `update_interval` other than `never`), and `component.update` actions naming it."""
+    timer (an `update_interval` other than `never`), `component.update` actions naming it,
+    `component.resume` naming it with an interval (it starts the display's timer), and LVGL's
+    `update_when_display_idle` (LVGL calls each display's update() after a refresh). Checked
+    against ESPHome 2026.11.0's sources: `display.page.show` only sets the page (drawn by
+    update()), and `lvgl.resume` repaints through LVGL's flush. YAML keys only: a lambda doing
+    any of these is not seen (D-082)."""
     found: list[str] = []
     for entry in full_config.get("display", []) or []:
         if str(entry.get("id")) == display_id and not _never(entry.get("update_interval")):
@@ -921,6 +926,15 @@ def display_writers_outside_lvgl(full_config: dict, display_id: str) -> list[str
         pause = node.get("lvgl.pause")
         if isinstance(pause, dict) and pause.get("show_snow"):
             found.append("lvgl.pause with show_snow (snow is drawn outside LVGL's flush)")
+        resume = node.get("component.resume")
+        if isinstance(resume, dict) and str(resume.get("id")) == display_id:
+            # start_poller() with the action's interval; without one the display keeps its own
+            # (never, or it was already found above).
+            if "update_interval" in resume and not _never(resume.get("update_interval")):
+                found.append(f"component.resume on {display_id} with an update_interval")
+        if node.get("update_when_display_idle"):
+            # LVGL then calls every display's update() itself after each refresh (draw_end_()).
+            found.append("lvgl update_when_display_idle (LVGL calls the display's update())")
         update = node.get("component.update")
         if isinstance(update, dict) and str(update.get("id")) == display_id:
             found.append(f"component.update on {display_id}")

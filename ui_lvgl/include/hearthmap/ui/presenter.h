@@ -25,13 +25,20 @@ class Presenter {
   virtual bool present(int x, int y, const View565& tile) = 0;
   /// The w x h block at screen (x, y), made of `parts`, which are disjoint and together cover
   /// every pixel of it (D-082's batches). True: the panel shows the block now. False: nothing
-  /// was done. The default pushes each part alone, so a presenter that cannot batch is correct
-  /// and only slower; an implementation that batches makes it one push.
+  /// was done, except as the default says. The player plans batches only for a presenter whose
+  /// max_block_px() is not 0, which overrides this; the default serves a presenter that does
+  /// not batch: it refuses the whole block, before writing anything, unless accepts() takes
+  /// every part, then pushes each part alone, and returns whether every push was accepted. A
+  /// part refused there after earlier parts were pushed leaves those on the panel (as separate
+  /// pushes would); an implementation that batches pushes the block in one.
   virtual bool present_parts(int x, int y, int w, int h, const PresentPart* parts, std::size_t n) {
     (void)x;
     (void)y;
     (void)w;
     (void)h;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!accepts(parts[i].x, parts[i].y, parts[i].src.w, parts[i].src.h)) return false;
+    }
     bool all = true;
     for (std::size_t i = 0; i < n; ++i) all = present(parts[i].x, parts[i].y, parts[i].src) && all;
     return all;

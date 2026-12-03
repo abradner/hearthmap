@@ -488,3 +488,12 @@ def test_display_writers_outside_lvgl(gen):
     # Another display's update is not this one's writer.
     other = {**base, "interval": [{"then": [{"component.update": {"id": "other"}}]}]}
     assert gen.display_writers_outside_lvgl(other, "main_display") == []
+    # component.resume naming it with an interval starts its timer; without one it keeps never.
+    resume = {**base, "interval": [{"then": [{"component.resume": {"id": "main_display",
+                                                                    "update_interval": _Ms(5000)}}]}]}
+    assert any("component.resume" in w for w in gen.display_writers_outside_lvgl(resume, "main_display"))
+    resume_never = {**base, "interval": [{"then": [{"component.resume": {"id": "main_display"}}]}]}
+    assert gen.display_writers_outside_lvgl(resume_never, "main_display") == []
+    # LVGL's update_when_display_idle calls the display's update() itself, after a refresh.
+    idle = {**base, "lvgl": [{"update_when_display_idle": True}]}
+    assert any("update_when_display_idle" in w for w in gen.display_writers_outside_lvgl(idle, "main_display"))

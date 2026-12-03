@@ -74,9 +74,10 @@ bool try_join(const PlannedBatch& b, const PlanRect* rects, std::uint32_t ri, st
   const PlanRect& r = rects[ri];
   constexpr std::size_t kMaxMembers = sizeof(b.members) / sizeof(b.members[0]);
   if (b.member_count >= kMaxMembers) return false;
-  std::int32_t nearest = gap(b.box, r);
-  // Near the batch's box is not enough: near one of its members (a box can reach far).
-  for (std::size_t m = 0; m < b.member_count; ++m) {
+  // Near one of its members, not near the batch's box: a U-shaped batch's box covers its
+  // opening, however far the opening's middle is from every member.
+  std::int32_t nearest = gap(rects[b.members[0]], r);
+  for (std::size_t m = 1; m < b.member_count; ++m) {
     nearest = std::min(nearest, gap(rects[b.members[m]], r));
   }
   if (nearest > kMaxBatchGap) return false;

@@ -166,7 +166,11 @@ class PulseLayer {
   /// the same clock as tick(). False when the slot shows nothing now.
   bool anim_piece(std::size_t slot, AnimPiece& out) const;
 
+  /// Diagnostics, for the perf log: counts, memory, and every rate step's need (need_at() five
+  /// times: not for the frame path).
   PulseStats stats() const;
+  /// prepare_step() has work. Cheap: what prepare_step() itself asks.
+  bool pending() const;
   /// Every tile that LVGL or a presenter may show points at a whole frame of a complete set of
   /// its own size. False, with the first problem in `why`, otherwise. For tests: walks all tiles.
   bool verify_shown(const char** why);

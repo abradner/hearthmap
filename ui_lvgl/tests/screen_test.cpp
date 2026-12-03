@@ -1760,6 +1760,8 @@ TEST_CASE("worker: pulse frames pushed from a presenter thread while sets are bu
   CHECK(ok);
   MESSAGE("player pushes " << presenter.calls.load() << ", restarts " << player.stats().restarts);
   CHECK(presenter.calls.load() > 100);
+  // The player's own pushes, apart from anything the main loop presented itself.
+  CHECK(player.stats().pushes > 100U);
   CHECK(presenter.uncomposed.load() == 0);
 }
 
@@ -2073,6 +2075,47 @@ TEST_CASE("a present table the Screen cannot finish setting up is released, not 
   REQUIRE(set_bulk_memory(nullptr));
 }
 
+TEST_CASE("a present table refused part way gives back the planner buffers it had taken") {
+  std::size_t slots = 0;
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    slots = table.slots();
+  }
+  REQUIRE(slots > 0);
+  // Refuses the third planner buffer (PlannedBatch per slot: a size nothing else asks for), after
+  // the first two (PlanRect, slot index per slot) were granted; counts live blocks by size.
+  struct RefuseThird final : BulkMemory {
+    std::size_t refuse_bytes = 0, watch_bytes = 0;
+    int refused = 0, live_watched = 0;
+    void* allocate(std::size_t bytes, std::size_t align) override {
+      if (bytes == refuse_bytes) {
+        ++refused;
+        return nullptr;
+      }
+      if (bytes == watch_bytes) ++live_watched;
+      return system_bulk_memory().allocate(bytes, align);
+    }
+    void deallocate(void* p, std::size_t bytes) override {
+      if (p != nullptr && bytes == watch_bytes) --live_watched;
+      system_bulk_memory().deallocate(p, bytes);
+    }
+  } mem;
+  mem.refuse_bytes = slots * sizeof(PlannedBatch);
+  mem.watch_bytes = slots * sizeof(PlanRect);
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    CHECK(mem.refused >= 1);
+    CHECK(table.slots() == 0);
+    CHECK(mem.live_watched == 0);  // the PlanRect buffer went back with the rest
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("deferred pulse frames are presented when nothing covers them, without invalidating") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);
@@ -2214,43 +2257,45 @@ void walk_admitted(std::size_t memory) {
   {
     NoBusLock lock;
     PresentTable table(lock);
-    Rig rig(test::small_config(), memory, 1, nullptr, &table);
     mem.table = &table;
-    ViewModel vm = test::temperature_vm(rig.config);
-    vm.pins[0].active_value = 33.0;
-    vm.pins[0].active_severity = Severity::Danger;
-    vm.rooms[0].pulse = Severity::Danger;
-    vm.rooms[1].pulse = Severity::Danger;
-    vm.rooms[2].pulse = Severity::Warn;
-    rig.show(vm);
-    rig.screen->set_frames_deferred(true);
-    CountingPresenter presenter;  // accepts every block: pieces are admitted
-    Screen::ShownFrames tally;
-    std::uint32_t t = 0;
-    for (std::size_t k = 0; t < 20000; ++k) {
-      t += 16;
-      rig.display.set_time_ms(t);
-      if (k % 50 == 10) rig.new_heat();
-      if (k % 50 == 20) {
-        vm.rooms[1].pulse = vm.rooms[1].pulse == Severity::Ok ? Severity::Danger : Severity::Ok;
-        rig.screen->update(vm, rig.header, 1000);
+    {  // the Screen goes while the guard still watches: its destructor frees every set
+      Rig rig(test::small_config(), memory, 1, nullptr, &table);
+      ViewModel vm = test::temperature_vm(rig.config);
+      vm.pins[0].active_value = 33.0;
+      vm.pins[0].active_severity = Severity::Danger;
+      vm.rooms[0].pulse = Severity::Danger;
+      vm.rooms[1].pulse = Severity::Danger;
+      vm.rooms[2].pulse = Severity::Warn;
+      rig.show(vm);
+      rig.screen->set_frames_deferred(true);
+      CountingPresenter presenter;  // accepts every block: pieces are admitted
+      Screen::ShownFrames tally;
+      std::uint32_t t = 0;
+      for (std::size_t k = 0; t < 20000; ++k) {
+        t += 16;
+        rig.display.set_time_ms(t);
+        if (k % 50 == 10) rig.new_heat();
+        if (k % 50 == 20) {
+          vm.rooms[1].pulse = vm.rooms[1].pulse == Severity::Ok ? Severity::Danger : Severity::Ok;
+          rig.screen->update(vm, rig.header, 1000);
+        }
+        if (k % 50 == 30 || k % 50 == 40) {
+          Severity& s = vm.pins[k % 50 == 30 ? 1 : 0].active_severity;
+          s = s == Severity::Danger ? Severity::Ok : Severity::Danger;
+          rig.screen->update(vm, rig.header, 1000);
+        }
+        rig.display.run_timers();
+        for (int i = 0; i < 40; ++i) (void)rig.screen->prepare_step();
+        rig.screen->show_due_frames(presenter, &tally);
+        if (k % 3 == 0) rig.display.render();
       }
-      if (k % 50 == 30 || k % 50 == 40) {
-        Severity& s = vm.pins[k % 50 == 30 ? 1 : 0].active_severity;
-        s = s == Severity::Danger ? Severity::Ok : Severity::Danger;
-        rig.screen->update(vm, rig.header, 1000);
-      }
-      rig.display.run_timers();
-      for (int i = 0; i < 40; ++i) (void)rig.screen->prepare_step();
-      rig.screen->show_due_frames(presenter, &tally);
-      if (k % 3 == 0) rig.display.render();
+      MESSAGE("admitted " << tally.admitted << ", sets built "
+                          << rig.screen->pulse_counters().sets_built);
+      CHECK(tally.admitted > 20);
+      CHECK(rig.screen->pulse_counters().sets_built > 20);
     }
-    MESSAGE("admitted " << tally.admitted << ", sets built "
-                        << rig.screen->pulse_counters().sets_built);
-    CHECK(tally.admitted > 20);
-    CHECK(rig.screen->pulse_counters().sets_built > 20);
     CHECK(mem.violations == 0);
-    mem.table = nullptr;
+    mem.table = nullptr;  // before the table's own buffers go
   }
   REQUIRE(set_bulk_memory(nullptr));
 }

@@ -170,8 +170,10 @@ class FramePlayer {
   /// Counters since construction; they wrap, so take differences (as the perf log does).
   struct Stats {
     std::uint32_t ticks = 0;
-    std::uint32_t pushes = 0;    ///< present() / present_parts() calls the presenter accepted
-    std::uint32_t refused = 0;   ///< calls it refused (the piece then waits for a new admission)
+    std::uint32_t pushes = 0;  ///< present() / present_parts() calls the presenter accepted
+    /// calls it refused. The piece stays admitted; the refused frame index is not asked again,
+    /// and the player tries the piece's next index when the clock reaches it.
+    std::uint32_t refused = 0;
     std::uint32_t frames = 0;    ///< piece frames pushed (a batch counts its animated pieces)
     std::uint32_t skipped = 0;   ///< frames the clock passed between two pushes of a piece
     std::uint32_t restarts = 0;  ///< pushes abandoned because the table changed under the tick
