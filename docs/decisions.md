@@ -1624,13 +1624,17 @@ shape, admin service with no user on the device's call) and for the integration'
 (`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
 **Costs:** ESPHome's API server drops a reply callback only when a reply with its call id
 arrives (`api_server.cpp`, `handle_action_response`): not on a timeout, a disconnect, or an
-action it dropped before Home Assistant subscribed. So the seeder keeps the call id of a request
-that got no reply and reuses it for the next round's first request instead of registering
-another callback; the callback captures only the call id. At most one callback is registered at
-any time for the life of the firmware: one entry in ESPHome's vector, a call id and a
-`std::function` (about 20 B of internal RAM on the ESP32; the 8 B capture fits the function's
-in-place storage, by the C++ library's rules, not measured). A reuse happens only after a
-reconnect, when a reply to the old request can no longer arrive.
+action it dropped before Home Assistant subscribed. **Corrected (PR 37 review):** this said the
+seeder reused an unanswered request's call id for the next round's first request, "when a reply
+to the old request can no longer arrive". That was wrong: Home Assistant's ESPHome client object
+survives a reconnect (`manager.py` keeps one `cli` and sends replies through it), so a slow
+request's reply can arrive on the new connection and was taken for the newer request, which then
+lost its own reply. Now every request gets a fresh call id, and the seeder bounds the callbacks
+left registered: at most four unanswered at once (`HistorySeeder::kMaxOutstanding`); with four
+waiting, a round asks nothing and logs why, and any late reply frees one. Each is one entry in
+ESPHome's vector, a call id and a `std::function` (about 20 B of internal RAM on the ESP32; the
+8 B capture fits the function's in-place storage, by the C++ library's rules, not measured):
+at most about 80 B for the life of the firmware.
 **Risk:** the device option lets the firmware call any action, not just this one (R-005).
 **Would change if:** Home Assistant offers a per-action grant or a history action; the panel
 wants finer seeded data; or the owner wants the history to survive a reboot without Home

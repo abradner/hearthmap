@@ -192,14 +192,16 @@ void record_history(const ::hearthmap::Config& config, ::hearthmap::Readings& re
 ///   on_reply() returns nullopt and it must be ignored.
 /// - The connection dropping ends the round; coming up again starts a new one (it fills the
 ///   gap the outage left: seeding only fills missing buckets).
+/// - Every request gets a fresh call id. Home Assistant can still deliver a slow request's reply
+///   after a reconnect (its ESPHome client object survives the reconnect and sends on the new
+///   connection), so a reused id would let a late reply be taken for a newer request.
 /// - ESPHome's API server forgets a reply callback only when a reply with its call id arrives
 ///   (api_server.cpp, handle_action_response); not on a timeout, a disconnect, or an action it
-///   dropped because Home Assistant had not subscribed yet. So a request whose reply never came
-///   stays outstanding, and the next request reuses its call id without registering another
-///   callback (Step::register_callback false). At most one callback is registered at any time,
-///   for the life of the firmware. A reuse happens only in a later round, after a reconnect,
-///   when no reply to the earlier request can still arrive (it would go to the closed
-///   connection); and a reply names its statistic id, which the component checks.
+///   dropped because Home Assistant had not subscribed yet. Every unanswered request therefore
+///   leaves one registered. The seeder counts them and never lets more than kMaxOutstanding
+///   wait: with that many, a round sends nothing and ends at once (Step::Kind::Exhausted). A late
+///   reply frees its registration. Rounds end at their first timeout, so this takes at least
+///   kMaxOutstanding connections in which Home Assistant ran none of the panel's actions.
 class HistorySeeder {
  public:
   struct Timing {
@@ -210,23 +212,23 @@ class HistorySeeder {
   /// Call ids start here, far from the counters ESPHome's YAML actions use (each starts at 1),
   /// so a reply to one can never be mistaken for a reply to the other.
   static constexpr std::uint32_t kFirstCallId = 0x484D0000U;  // "HM"
+  /// Unanswered requests (each a reply callback ESPHome keeps for good) the seeder allows.
+  static constexpr std::size_t kMaxOutstanding = 4;
 
   explicit HistorySeeder(std::size_t targets) : HistorySeeder(targets, Timing{}) {}
   HistorySeeder(std::size_t targets, Timing timing) : targets_(targets), timing_(timing) {}
 
   struct Step {
     enum class Kind : std::uint8_t {
-      Idle,      ///< nothing to do now
-      Send,      ///< send the request for `target` with `call_id`
-      TimedOut,  ///< the request for `target` got no reply in time; the round is over
-      Done,      ///< every target was asked; the round is over (reported once)
+      Idle,       ///< nothing to do now
+      Send,       ///< send the request for `target` with `call_id`
+      TimedOut,   ///< the request for `target` got no reply in time; the round is over
+      Done,       ///< every target was asked; the round is over (reported once)
+      Exhausted,  ///< kMaxOutstanding requests wait unanswered; nothing is sent this round
     };
     Kind kind = Kind::Idle;
     std::size_t target = 0;
-    std::uint32_t call_id = 0;
-    /// Send only: register a reply callback for call_id first. False when call_id is the one
-    /// still registered from an unanswered request.
-    bool register_callback = false;
+    std::uint32_t call_id = 0;  ///< Send: a fresh id; register a reply callback for it first
   };
 
   void set_connected(bool connected, std::uint32_t now_ms);
@@ -240,10 +242,13 @@ class HistorySeeder {
   void stop();
 
   bool in_round() const { return round_; }
+  /// Requests sent and not answered (their callbacks still registered in ESPHome).
+  std::size_t outstanding() const { return outstanding_count_; }
   /// Rounds started since boot.
   std::uint32_t rounds() const { return rounds_; }
 
  private:
+  void forget(std::uint32_t call_id);
   static bool reached(std::uint32_t now, std::uint32_t at) {
     return static_cast<std::int32_t>(now - at) >= 0;
   }
@@ -260,8 +265,8 @@ class HistorySeeder {
   std::uint32_t next_at_ms_ = 0;
   std::uint32_t next_id_ = kFirstCallId;
   std::uint32_t rounds_ = 0;
-  std::optional<std::uint32_t> outstanding_;  ///< registered in ESPHome, not yet answered
-  bool flight_registered_ = false;            ///< the request in flight asked to register
+  std::array<std::uint32_t, kMaxOutstanding> outstanding_{};  ///< registered, not answered
+  std::size_t outstanding_count_ = 0;
 };
 
 }  // namespace esphome::hearthmap_panel
