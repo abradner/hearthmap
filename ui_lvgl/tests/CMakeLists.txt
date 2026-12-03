@@ -11,6 +11,7 @@ add_executable(hearthmap_ui_tests
   map_bake_test.cpp
   memory_test.cpp
   worker_test.cpp
+  frame_player_test.cpp
 )
 # worker_test.cpp and the threaded sprite cases run a real second thread (worker_thread.h).
 find_package(Threads REQUIRED)

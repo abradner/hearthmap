@@ -353,6 +353,8 @@ bool PulseLayer::ensure_staging() {
 }
 
 PulseLayer::~PulseLayer() {
+  // Nothing the player may read outlives this: every piece is revoked before any set is freed.
+  if (table_ != nullptr) table_->revoke_all();
   if (timer_ != nullptr && alive_) lv_timer_delete(timer_);
   // A job still out holds this layer's buffers and reads its tables: it comes back (at most one
   // step later) before anything is freed. Only at destruction, never in the running loop.
@@ -364,6 +366,7 @@ PulseLayer::~PulseLayer() {
 }
 
 void PulseLayer::forget_objects() {
+  if (table_ != nullptr) table_->revoke_all();
   alive_ = false;
   if (timer_ != nullptr) lv_timer_delete(timer_);
   timer_ = nullptr;
@@ -419,6 +422,7 @@ void PulseLayer::size_tile(Tile& t, lv_point_t parent_origin) {
 }
 
 void PulseLayer::layout_pieces(Tile& t, const lv_area_t* rects, std::size_t n) {
+  unpublish(t);  // the pieces move: admitted again once checked where they now are
   if (n > t.piece_slots) {
     n = 1;  // cannot cut that finely: the whole tile (it may then be covered)
     rects = &t.area;
@@ -506,6 +510,7 @@ bool PulseLayer::drop_due(Tile& t) {
 }
 
 void PulseLayer::release(Tile& t) {
+  unpublish(t);  // before its set is freed below
   drop_job(&t);
   if (alive_) {
     for (Piece& p : t.pc) {
@@ -881,7 +886,8 @@ void PulseLayer::update_visibility() {
   // Each shown tile through the pieces of it no later shown tile overlaps (D-070), then every
   // piece shown or hidden with its tile.
   cut_tiles();
-  auto apply = [](Tile& t) {
+  auto apply = [this](Tile& t) {
+    if (!t.vis) unpublish(t);
     for (std::size_t k = 0; k < t.pieces; ++k) {
       lv_obj_t* img = t.pc[k].img;
       if (img != nullptr && lv_obj_is_hidden(img) == t.vis) lv_obj_set_hidden(img, !t.vis);
@@ -1350,7 +1356,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
           listed = true;
         }
       }
-      if (!listed) due_.push_back(Due{pc.img, &pc.dsc, at});
+      if (!listed) due_.push_back(Due{pc.img, &pc.dsc, at, slot_of(t, k)});
     }
     t.frame = frame;  // what a re-cut points the pieces at
     return;
@@ -1361,6 +1367,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
 
 void PulseLayer::finish_job() {
   Tile& t = *job_.tile;
+  unpublish(t);  // the player reads the old set until here; it is freed by reset_job() below
   // The new set replaces the old whole; the descriptor moves to it before the old is freed.
   job_.next.complete = true;
   std::swap(t.shown, job_.next);
@@ -1727,6 +1734,65 @@ bool PulseLayer::verify_shown(const char** why) {
   for (Cell& c : cells_) {
     if (!verify_tile(c.t, why)) return false;
   }
+  return true;
+}
+
+std::size_t PulseLayer::slot_of(const Tile& t, std::size_t piece) const {
+  if (!rings_.empty() && &t >= &rings_.front().t && &t <= &rings_.back().t) {
+    for (std::size_t i = 0; i < rings_.size(); ++i) {
+      if (&rings_[i].t == &t) return i * kMaxPieces + piece;
+    }
+  }
+  for (std::size_t c = 0; c < cells_.size(); ++c) {
+    if (&cells_[c].t == &t) return (rings_.size() + c) * kMaxPieces + piece;
+  }
+  return present_slots();  // not a tile of this layer: no slot
+}
+
+void PulseLayer::unpublish(const Tile& t) {
+  if (table_ == nullptr) return;
+  const std::size_t first = slot_of(t, 0);
+  for (std::size_t k = 0; k < kMaxPieces; ++k) table_->revoke(first + k);
+}
+
+bool PulseLayer::anim_piece(std::size_t slot, AnimPiece& out) const {
+  const std::size_t tile = slot / kMaxPieces, k = slot % kMaxPieces;
+  const Tile* t = nullptr;
+  if (tile < rings_.size()) {
+    t = &rings_[tile].t;
+  } else if (tile - rings_.size() < cells_.size()) {
+    t = &cells_[tile - rings_.size()].t;
+  }
+  if (t == nullptr || !alive_ || veiled_ || !tile_shown(*t) || k >= t->pieces ||
+      !t->shown.complete || t->shown.count == 0 || t->shown.frame_ms == 0) {
+    return false;
+  }
+  const Piece& pc = t->pc[k];
+  const std::size_t px = static_cast<std::size_t>(t->w) * static_cast<std::size_t>(t->h);
+  const std::size_t offset = static_cast<std::size_t>(pc.oy) * static_cast<std::size_t>(t->w) +
+                             static_cast<std::size_t>(pc.ox);
+  out = AnimPiece{};
+  out.x = t->area.x1 + pc.ox;
+  out.y = t->area.y1 + pc.oy;
+  out.w = static_cast<std::int32_t>(pc.dsc.header.w);
+  out.h = static_cast<std::int32_t>(pc.dsc.header.h);
+  out.stride = t->w;
+  out.frame_px = px;
+  out.phase_ms = t->phase_ms;
+  out.cycle_ms = kCycleMs;
+  if (frozen_) {
+    // Still mode: one fixed frame, the one tick() shows for time 0.
+    const int index = frame_index(*t, 0);
+    if (index < 0) return false;
+    out.px = t->shown.frames() + static_cast<std::size_t>(index) * px + offset;
+    out.count = 1;
+    out.frame_ms = kCycleMs;
+    out.phase_ms = 0;
+    return true;
+  }
+  out.px = t->shown.frames() + offset;
+  out.count = t->shown.count;
+  out.frame_ms = t->shown.frame_ms;
   return true;
 }
 

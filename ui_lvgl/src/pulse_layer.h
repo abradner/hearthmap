@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/sprite_composer.h"
 #include "hearthmap/ui/theme.h"
@@ -139,11 +140,21 @@ class PulseLayer {
     lv_obj_t* image;
     lv_image_dsc_t* dsc;
     const std::uint16_t* frame;
+    std::size_t slot;  ///< the piece's slot in a PresentTable (present_slots())
   };
   /// The frames chosen since the last call, for the embedder to show (present or invalidate).
   const BulkVector<Due>& take_due();
   /// Back on the list, for the next take_due() (the embedder ran out of invalidations).
   void requeue(const Due& d) { due_.push_back(d); }
+
+  /// Present table slots (D-082): one per piece of every tile, rings first.
+  std::size_t present_slots() const { return (rings_.size() + cells_.size()) * kMaxPieces; }
+  /// Pieces admitted to `table` are revoked before their tile moves, is re-cut, hidden, given a
+  /// new set or freed; nullptr: none (the default). Set before any piece is admitted.
+  void set_present_table(PresentTable* table) { table_ = table; }
+  /// What the player needs to push slot `slot`'s piece: where it is and the frames it plays, by
+  /// the same clock as tick(). False when the slot shows nothing now.
+  bool anim_piece(std::size_t slot, AnimPiece& out) const;
 
   PulseStats stats() const;
   /// Every tile that LVGL or a presenter may show points at a whole frame of a complete set of
@@ -310,6 +321,10 @@ class PulseLayer {
   void point(Tile& t, const std::uint16_t* frame);
   void set_src(Tile& t);
   void invalidate_tile(Tile& t);
+  /// Revokes the tile's pieces from the present table, if any: before anything about them moves
+  /// or their frames are freed (D-082).
+  void unpublish(const Tile& t);
+  std::size_t slot_of(const Tile& t, std::size_t piece) const;
   /// Removes the tile's pieces from the due list; true if any were there.
   bool drop_due(Tile& t);
   bool tile_shown(const Tile& t) const { return t.vis && t.pieces > 0 && t.pc[0].img != nullptr; }
@@ -424,6 +439,7 @@ class PulseLayer {
   std::size_t staging_px_ = 0;
   /// Both staging buffers at staging_px_, allocating them if a refusal left them short.
   bool ensure_staging();
+  PresentTable* table_ = nullptr;
   bool defer_ = false;
   bool frozen_ = false;
   bool paused_ = false;

@@ -12,30 +12,10 @@
 #include <cstdint>
 
 #include "hearthmap/ui/blitter.h"
+#include "hearthmap/ui/presenter.h"
 #include "lvgl.h"
 
 namespace hearthmap::ui {
-
-/// Puts an opaque RGB565 block on the panel at once, outside LVGL's refresh.
-class Presenter {
- public:
-  virtual ~Presenter() = default;
-  /// `tile` as LVGL draws it (screen orientation, after LVGL's own rotation is undone by the
-  /// implementation), top-left at screen pixel (x, y), wholly on screen. True: the panel shows
-  /// exactly these pixels now. False: nothing was done, and the caller must invalidate.
-  virtual bool present(int x, int y, const View565& tile) = 0;
-};
-
-/// Never presents. The host's Presenter, and every target's default.
-class NoPresenter final : public Presenter {
- public:
-  bool present(int x, int y, const View565& tile) override {
-    (void)x;
-    (void)y;
-    (void)tile;
-    return false;
-  }
-};
 
 /// Why a tile cannot be presented (Ok when it can).
 enum class PresentBlock : std::uint8_t {

@@ -286,6 +286,17 @@ struct Screen::Impl {
   std::vector<std::vector<lv_point_precise_t>> room_points;
   BulkPtr<detail::PulseLayer> pulses;  // bulk storage, like everything sized by pixels (D-064)
   PulseMode pulse_mode = PulseMode::Animated;
+  // The present table's side (D-082): the display whose invalidations revoke pieces, and the
+  // batch planner's working memory, sized once with the table.
+  lv_display_t* table_display = nullptr;
+  std::uint32_t planned_membership = 0;
+  bool planned = false;
+  std::uint32_t last_batches = 0;
+  BulkBuffer<PlanRect> plan_rects;
+  BulkBuffer<std::uint32_t> plan_slots;
+  BulkBuffer<PlannedBatch> plan_out;
+  BulkBuffer<AnimBatch> plan_batches_out;
+  BulkBuffer<std::uint32_t> plan_slot_list;
   lv_obj_t* press_marker = nullptr;
   struct RoundPhoto {
     BulkBuffer<std::uint16_t> px;
@@ -419,6 +430,7 @@ struct Screen::Impl {
   // widget so update() and ~Screen() never touch freed objects, and stop the pulse clock.
   static void on_root_deleted(lv_event_t* e) {
     Impl* s = self(e);
+    s->stop_table_events();
     s->w = ScreenWidgets{};
     if (s->pulses) s->pulses->forget_objects();
     s->press_marker = nullptr;
@@ -427,7 +439,94 @@ struct Screen::Impl {
     s->stop_reveal_timer();
   }
 
-  ~Impl() { stop_reveal_timer(); }
+  ~Impl() {
+    stop_reveal_timer();
+    stop_table_events();
+  }
+
+  // Any LVGL invalidation touching an admitted piece revokes it: whatever changed may now cover
+  // it, and LVGL's coming refresh draws that area (D-082). Registered after the embedder's
+  // rounder, so the area is the rounded one LVGL repaints.
+  static void on_invalidate(lv_event_t* e) {
+    auto* s = static_cast<Impl*>(lv_event_get_user_data(e));
+    const auto* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
+    if (s->deps.present_table != nullptr && a != nullptr) {
+      s->deps.present_table->revoke_area(a->x1, a->y1, a->x2, a->y2, 0);
+    }
+  }
+
+  void start_table() {
+    PresentTable* table = deps.present_table;
+    if (table == nullptr || !pulses) return;
+    const std::size_t slots = pulses->present_slots();
+    if (slots == 0 || !table->reserve(slots, slots) || !plan_rects.resize(slots) ||
+        !plan_slots.resize(slots) || !plan_out.resize(slots) || !plan_batches_out.resize(slots) ||
+        !plan_slot_list.resize(slots)) {
+      deps.present_table = nullptr;  // the port refused: frames are checked one by one, as before
+      return;
+    }
+    pulses->set_present_table(table);
+    table_display = lv_obj_get_display(w.root);
+    lv_display_add_event_cb(table_display, on_invalidate, LV_EVENT_INVALIDATE_AREA, this);
+  }
+
+  void stop_table_events() {
+    if (table_display == nullptr) return;
+    lv_display_remove_event_cb_with_user_data(table_display, on_invalidate, this);
+    table_display = nullptr;
+  }
+
+  // Batches over the admitted pieces (D-082): those changing frame together (the same frame
+  // time) are planned together; a batch is kept only with two or more pieces and no holes, so
+  // every pixel it pushes is an admitted piece's own (holes would need LVGL to render what lies
+  // between the pieces on this thread: declined, D-082).
+  std::uint32_t replan(PresentTable& table, const Presenter& presenter) {
+    planned = true;
+    planned_membership = table.membership();
+    const std::size_t max_px = presenter.max_block_px();
+    std::size_t nb = 0, nslots = 0;
+    if (max_px > 0) {
+      std::uint32_t times[4] = {};
+      std::size_t ntimes = 0;
+      for (std::size_t s = 0; s < table.slots(); ++s) {
+        if (!table.published(s)) continue;
+        const std::uint32_t fm = table.piece(s).frame_ms;
+        bool known = false;
+        for (std::size_t i = 0; i < ntimes; ++i) known = known || times[i] == fm;
+        if (!known && ntimes < 4) times[ntimes++] = fm;
+      }
+      for (std::size_t ti = 0; ti < ntimes; ++ti) {
+        std::size_t n = 0;
+        for (std::size_t s = 0; s < table.slots() && n < plan_rects.size(); ++s) {
+          if (!table.published(s) || table.piece(s).frame_ms != times[ti]) continue;
+          const AnimPiece& p = table.piece(s);
+          plan_rects[n] = PlanRect{p.x, p.y, p.w, p.h};
+          plan_slots[n++] = static_cast<std::uint32_t>(s);
+        }
+        const std::size_t made =
+            plan_batches(plan_rects.data(), n, max_px, 0, plan_out.data(), plan_out.size());
+        for (std::size_t b = 0; b < made && nb < plan_batches_out.size(); ++b) {
+          const PlannedBatch& pb = plan_out[b];
+          if (pb.member_count < 2 || pb.hole_count != 0) continue;
+          if (nslots + pb.member_count > plan_slot_list.size()) break;
+          AnimBatch out;
+          out.x = pb.box.x;
+          out.y = pb.box.y;
+          out.w = pb.box.w;
+          out.h = pb.box.h;
+          out.first = static_cast<std::uint32_t>(nslots);
+          out.parts = static_cast<std::uint32_t>(pb.member_count);
+          for (std::size_t m = 0; m < pb.member_count; ++m) {
+            plan_slot_list[nslots++] = plan_slots[pb.members[m]];
+          }
+          plan_batches_out[nb++] = out;
+        }
+      }
+    }
+    table.set_batches(plan_batches_out.data(), nb, plan_slot_list.data(), nslots);
+    last_batches = static_cast<std::uint32_t>(nb);
+    return last_batches;
+  }
 
   void build_root(lv_obj_t* parent) {
     w.root = make_box(parent);
@@ -683,6 +782,7 @@ struct Screen::Impl {
     w.room_pulse = pulses->room_objects();
     w.pin_pulse = pulses->ring_objects();
     w.outline_pulse = pulses->outline_object();
+    start_table();
 
     // The walls and room labels, baked into the heat image when memory allows (D-055).
     std::vector<lv_obj_t*> draw = walls;
@@ -1619,6 +1719,8 @@ bool Screen::bake_rows(std::uint16_t* image, std::int32_t stride, std::int32_t r
 }
 
 void Screen::set_frames_deferred(bool deferred) {
+  // Undeferred, the pulse clock invalidates tiles itself: nothing may stay admitted.
+  if (!deferred && impl_->deps.present_table != nullptr) impl_->deps.present_table->revoke_all();
   if (impl_->pulses) impl_->pulses->set_defer(deferred);
 }
 
@@ -1646,13 +1748,46 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     }
   } totals{tally, timing, t0};
   lv_display_t* disp = lv_obj_get_display(impl_->w.root);
+  PresentTable* table = impl_->deps.present_table;
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
+    if (table != nullptr && table->published(d.slot)) {
+      // Admitted: the player pushes it. LVGL's copy follows, for any repaint of its own.
+      d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+      if (tally != nullptr) ++tally->presented;
+      continue;
+    }
     if (disp != nullptr && disp->inv_p >= kMaxPendingAreas) {
       impl_->pulses->requeue(d);
       continue;
     }
     PresentBlock why = PresentBlock::Ok;
+    if (table != nullptr) {
+      // Checked once, then admitted: the player pushes this piece by the clock from now on, and
+      // later frames only move its descriptor (above) until something revokes it (D-082).
+      d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+      const std::uint32_t c0 = timing.micros != nullptr ? timing.micros() : 0U;
+      why = present_check(d.image, *d.dsc);
+      ++timing.checks;
+      if (timing.micros != nullptr) timing.check_us += timing.micros() - c0;
+      AnimPiece piece;
+      if (why == PresentBlock::Ok && impl_->pulses->anim_piece(d.slot, piece) &&
+          presenter.accepts(piece.x, piece.y, piece.w, piece.h)) {
+        table->publish(d.slot, piece);
+        if (tally != nullptr) {
+          ++tally->presented;
+          ++tally->admitted;
+        }
+        continue;
+      }
+      lv_obj_invalidate(d.image);
+      if (tally != nullptr) {
+        ++tally->invalidated;
+        const auto k = static_cast<std::size_t>(why);
+        if (k < tally->blocked.size()) ++tally->blocked[k];
+      }
+      continue;
+    }
     const TileShown shown = show_tile_frame(d.image, *d.dsc, d.frame, presenter, &why, &timing);
     if (tally == nullptr) continue;
     if (shown == TileShown::Presented) {
@@ -1663,6 +1798,10 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       if (k < tally->blocked.size()) ++tally->blocked[k];
     }
   }
+  if (table != nullptr && (!impl_->planned || table->membership() != impl_->planned_membership)) {
+    impl_->replan(*table, presenter);
+  }
+  if (tally != nullptr) tally->batches = impl_->last_batches;
 }
 
 PulseCounters Screen::pulse_counters() const {

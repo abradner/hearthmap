@@ -37,9 +37,11 @@ class App final : public ui::EventSink {
   /// Builds the Screen under `parent`. `config` and `readings` are copied. `pulse_memory_bytes`
   /// is the pulse sprites' budget (0: the Screen's default, a small target's). `worker`
   /// (optional) computes sprite frames off the calling thread (D-069); nullptr: inline.
+  /// `present_table` (optional, outliving the App) is where pulse frames are admitted once
+  /// checked, for a FramePlayer to push (D-082).
   App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int utc_offset_minutes,
       const ui::ImageProvider* photos, std::size_t pulse_memory_bytes = 0,
-      ui::Worker* worker = nullptr);
+      ui::Worker* worker = nullptr, ui::PresentTable* present_table = nullptr);
 
   /// ui::EventSink: queue only (LVGL is mid-callback).
   void on_ui_event(const UiEvent& event) override { pending_.push_back(event); }

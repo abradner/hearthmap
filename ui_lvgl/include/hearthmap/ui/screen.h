@@ -20,6 +20,7 @@
 
 #include "hearthmap/config.h"
 #include "hearthmap/ui/fonts.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/ports.h"
 #include "hearthmap/ui/present.h"
 #include "hearthmap/ui/sprite_composer.h"
@@ -85,6 +86,13 @@ struct ScreenDeps {
   /// used by this Screen alone, outliving it. nullptr: inline, a step per prepare_step(), as
   /// before. Captures always happen in prepare_step(), on the caller (they render through LVGL).
   Worker* worker = nullptr;
+  /// Optional: where deferred pulse frames are admitted once checked (D-082), instead of being
+  /// checked and presented one by one; a FramePlayer over the same table pushes them. Outlives
+  /// the Screen, which sizes it (PresentTable::reserve) and revokes everything in it before it
+  /// frees anything a piece points at. Its lock must be the one the player and LVGL's flushes
+  /// take. The Screen also revokes every piece an LVGL invalidation touches, from a display
+  /// event callback registered at construction: register any rounder before it.
+  PresentTable* present_table = nullptr;
 };
 
 /// How pulse sprites run (Screen::set_pulse_mode()).
@@ -195,6 +203,10 @@ class Screen {
     std::uint64_t present_us = 0;
     std::uint64_t presented_px = 0;
     std::uint64_t elapsed_us = 0;
+    /// With a present table: pieces checked and admitted to it (counted in `presented` too,
+    /// which then also counts frames of pieces already admitted, pushed by the player).
+    std::uint32_t admitted = 0;
+    std::uint32_t batches = 0;  ///< batches planned, the last time membership changed
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows
   /// them (D-058): call it from the main loop, outside LVGL callbacks. Without (the default),
@@ -211,6 +223,9 @@ class Screen {
   void set_sprite_builds_paused(bool paused);
   /// Shows every pulse frame chosen since the last call through `presenter` (present_check() and
   /// show_tile_frame(); an invalidation where it cannot present). Adds to `tally` when given.
+  /// With ScreenDeps::present_table a piece is instead checked once and admitted to the table
+  /// (the player pushes it from then on), and its later frames only move its descriptor until
+  /// something revokes it; batches are replanned for `presenter` when admission changed.
   void show_due_frames(Presenter& presenter, ShownFrames* tally = nullptr);
 
   /// The walls and labels have been rendered for baking (by prepare_step()).

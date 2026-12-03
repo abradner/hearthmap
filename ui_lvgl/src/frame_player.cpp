@@ -1,0 +1,421 @@
+#include "hearthmap/ui/frame_player.h"
+
+#include <algorithm>
+
+namespace hearthmap::ui {
+
+namespace {
+
+std::uint64_t area(const PlanRect& r) {
+  return static_cast<std::uint64_t>(r.w) * static_cast<std::uint64_t>(r.h);
+}
+
+PlanRect join(const PlanRect& a, const PlanRect& b) {
+  const std::int32_t x1 = std::min(a.x, b.x), y1 = std::min(a.y, b.y);
+  const std::int32_t x2 = std::max(a.x + a.w, b.x + b.w), y2 = std::max(a.y + a.h, b.y + b.h);
+  return PlanRect{x1, y1, x2 - x1, y2 - y1};
+}
+
+bool meets(const PlanRect& a, const PlanRect& b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+// Pixels between two rectangles along the axis they are apart on (0 when they touch or overlap).
+// The zero is typed: std::int32_t is `long` on the panel's toolchain, and the list must agree.
+std::int32_t gap(const PlanRect& a, const PlanRect& b) {
+  constexpr std::int32_t kZero = 0;
+  const std::int32_t gx = std::max({kZero, b.x - (a.x + a.w), a.x - (b.x + b.w)});
+  const std::int32_t gy = std::max({kZero, b.y - (a.y + a.h), a.y - (b.y + b.h)});
+  return std::max(gx, gy);
+}
+
+// `r` less `b`, into `out` (up to four rectangles).
+std::size_t subtract(const PlanRect& r, const PlanRect& b, PlanRect* out) {
+  if (!meets(r, b)) {
+    out[0] = r;
+    return 1;
+  }
+  const std::int32_t ix1 = std::max(r.x, b.x), iy1 = std::max(r.y, b.y);
+  const std::int32_t ix2 = std::min(r.x + r.w, b.x + b.w), iy2 = std::min(r.y + r.h, b.y + b.h);
+  std::size_t n = 0;
+  if (r.y < iy1) out[n++] = PlanRect{r.x, r.y, r.w, iy1 - r.y};
+  if (iy2 < r.y + r.h) out[n++] = PlanRect{r.x, iy2, r.w, r.y + r.h - iy2};
+  if (r.x < ix1) out[n++] = PlanRect{r.x, iy1, ix1 - r.x, iy2 - iy1};
+  if (ix2 < r.x + r.w) out[n++] = PlanRect{ix2, iy1, r.x + r.w - ix2, iy2 - iy1};
+  return n;
+}
+
+// The holes of `box` less `members`; false when they would be more than kMaxBatchHoles.
+bool holes_of(const PlanRect& box, const PlanRect* rects, const std::uint32_t* members,
+              std::size_t count, PlannedBatch& out) {
+  constexpr std::size_t kWork = 4 * kMaxBatchHoles + 4;
+  PlanRect cur[kWork], next[kWork], part[4];
+  std::size_t n = 1;
+  cur[0] = box;
+  for (std::size_t m = 0; m < count; ++m) {
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::size_t p = subtract(cur[i], rects[members[m]], part);
+      if (k + p > kWork) return false;
+      for (std::size_t q = 0; q < p; ++q) next[k++] = part[q];
+    }
+    std::copy(next, next + k, cur);
+    n = k;
+  }
+  if (n > kMaxBatchHoles) return false;
+  std::copy(cur, cur + n, out.holes);
+  out.hole_count = n;
+  return true;
+}
+
+// Whether `b` can take rectangle `r` (index `ri`) within the limits; `trial` gets the result.
+bool try_join(const PlannedBatch& b, const PlanRect* rects, std::uint32_t ri, std::size_t max_px,
+              std::size_t max_holes, std::uint64_t member_px, PlannedBatch& trial) {
+  const PlanRect& r = rects[ri];
+  constexpr std::size_t kMaxMembers = sizeof(b.members) / sizeof(b.members[0]);
+  if (b.member_count >= kMaxMembers) return false;
+  std::int32_t nearest = gap(b.box, r);
+  // Near the batch's box is not enough: near one of its members (a box can reach far).
+  for (std::size_t m = 0; m < b.member_count; ++m) {
+    nearest = std::min(nearest, gap(rects[b.members[m]], r));
+  }
+  if (nearest > kMaxBatchGap) return false;
+  const PlanRect box = join(b.box, r);
+  if (area(box) > max_px) return false;
+  if (area(box) > kMaxBatchWasteNum * (member_px + area(r))) return false;
+  trial = b;
+  trial.box = box;
+  trial.members[trial.member_count++] = ri;
+  return holes_of(box, rects, trial.members, trial.member_count, trial) &&
+         trial.hole_count <= max_holes;
+}
+
+}  // namespace
+
+int frame_at(const AnimPiece& p, std::uint32_t now_ms) {
+  if (p.px == nullptr || p.count == 0) return -1;
+  if (p.frame_ms == 0) return 0;  // static: a batch's fill
+  if (p.cycle_ms == 0) return -1;
+  const std::uint32_t i = ((now_ms + p.phase_ms) % p.cycle_ms) / p.frame_ms;
+  return i < p.count ? static_cast<int>(i) : -1;
+}
+
+std::size_t plan_batches(const PlanRect* rects, std::size_t n, std::size_t max_px,
+                         std::size_t max_holes, PlannedBatch* out, std::size_t cap) {
+  // Top to bottom, left to right, so a row of neighbours meets its batch in order.
+  std::uint32_t order[256];
+  const std::size_t count = std::min<std::size_t>(n, sizeof(order) / sizeof(order[0]));
+  for (std::size_t i = 0; i < count; ++i) order[i] = static_cast<std::uint32_t>(i);
+  std::sort(order, order + count, [rects](std::uint32_t a, std::uint32_t b) {
+    return rects[a].y != rects[b].y ? rects[a].y < rects[b].y : rects[a].x < rects[b].x;
+  });
+  std::uint64_t member_px[256] = {};
+  std::size_t made = 0;
+  PlannedBatch trial;
+  for (std::size_t k = 0; k < count; ++k) {
+    const std::uint32_t ri = order[k];
+    bool placed = false;
+    if (max_px > 0) {
+      for (std::size_t b = 0; b < made && !placed; ++b) {
+        if (try_join(out[b], rects, ri, max_px, max_holes, member_px[b], trial)) {
+          out[b] = trial;
+          member_px[b] += area(rects[ri]);
+          placed = true;
+        }
+      }
+    }
+    if (placed) continue;
+    if (made >= cap) continue;  // left out: pushed alone by the caller
+    PlannedBatch& b = out[made];
+    b = PlannedBatch{};
+    b.box = rects[ri];
+    b.members[0] = ri;
+    b.member_count = 1;
+    b.hole_count = 0;
+    member_px[made] = area(rects[ri]);
+    ++made;
+  }
+  return made;
+}
+
+// ---- PresentTable -----------------------------------------------------------------------------
+
+namespace {
+struct Locked {
+  BusLock& l;
+  explicit Locked(BusLock& lock) : l(lock) { l.lock(); }
+  ~Locked() { l.unlock(); }
+  Locked(const Locked&) = delete;
+  Locked& operator=(const Locked&) = delete;
+};
+}  // namespace
+
+bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
+  const Locked hold(*lock_);
+  ++generation_;
+  ++membership_;
+  batch_count_ = 0;
+  batch_slot_count_ = 0;
+  if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
+      !batches_.resize(batches) || !batch_slots_.resize(slots)) {
+    pieces_.release();
+    on_.release();
+    batch_of_.release();
+    batches_.release();
+    batch_slots_.release();
+    return false;
+  }
+  return true;
+}
+
+void PresentTable::drop_batches_with(std::size_t slot) {
+  const std::uint32_t b = batch_of_[slot];
+  if (b == 0) return;
+  AnimBatch& batch = batches_[b - 1U];
+  batch.live = false;
+  for (std::uint32_t i = 0; i < batch.parts; ++i) batch_of_[batch_slots_[batch.first + i]] = 0;
+}
+
+void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
+  if (slot >= pieces_.size()) return;
+  const Locked hold(*lock_);
+  drop_batches_with(slot);
+  pieces_[slot] = p;
+  on_[slot] = 1;
+  ++generation_;
+  ++membership_;
+}
+
+void PresentTable::revoke(std::size_t slot) {
+  if (slot >= on_.size() || on_[slot] == 0) return;
+  const Locked hold(*lock_);
+  drop_batches_with(slot);
+  on_[slot] = 0;
+  ++generation_;
+  ++membership_;
+}
+
+void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+                               std::int32_t margin) {
+  x1 -= margin;
+  y1 -= margin;
+  x2 += margin;
+  y2 += margin;
+  bool any = false;
+  for (std::size_t s = 0; s < on_.size() && !any; ++s) {
+    const AnimPiece& p = pieces_[s];
+    any = on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h;
+  }
+  if (!any) return;  // the common case (a pin, a label): no lock taken
+  const Locked hold(*lock_);
+  for (std::size_t s = 0; s < on_.size(); ++s) {
+    const AnimPiece& p = pieces_[s];
+    if (on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h) {
+      drop_batches_with(s);
+      on_[s] = 0;
+    }
+  }
+  ++generation_;
+  ++membership_;
+}
+
+void PresentTable::revoke_all() {
+  const Locked hold(*lock_);
+  for (std::size_t s = 0; s < on_.size(); ++s) {
+    on_[s] = 0;
+    batch_of_[s] = 0;
+  }
+  batch_count_ = 0;
+  batch_slot_count_ = 0;
+  ++generation_;
+  ++membership_;
+}
+
+void PresentTable::set_batches(const AnimBatch* batches, std::size_t n,
+                               const std::uint32_t* slot_list, std::size_t slot_count) {
+  const Locked hold(*lock_);
+  for (std::size_t s = 0; s < batch_of_.size(); ++s) batch_of_[s] = 0;
+  batch_count_ = 0;
+  batch_slot_count_ = 0;
+  for (std::size_t b = 0; b < n && batch_count_ < batches_.size(); ++b) {
+    const AnimBatch& in = batches[b];
+    bool ok = in.parts > 0 && in.first + in.parts <= slot_count &&
+              batch_slot_count_ + in.parts <= batch_slots_.size();
+    for (std::uint32_t i = 0; ok && i < in.parts; ++i) {
+      const std::uint32_t s = slot_list[in.first + i];
+      ok = s < on_.size() && on_[s] != 0 && batch_of_[s] == 0;
+    }
+    if (!ok) continue;
+    AnimBatch& out = batches_[batch_count_];
+    out = in;
+    out.first = static_cast<std::uint32_t>(batch_slot_count_);
+    out.live = true;
+    for (std::uint32_t i = 0; i < in.parts; ++i) {
+      const std::uint32_t s = slot_list[in.first + i];
+      batch_slots_[batch_slot_count_++] = s;
+      batch_of_[s] = static_cast<std::uint32_t>(batch_count_ + 1U);
+    }
+    ++batch_count_;
+  }
+  ++generation_;  // membership is unchanged: the same pieces, grouped anew
+}
+
+// ---- FramePlayer ------------------------------------------------------------------------------
+
+namespace {
+void bump(std::atomic<std::uint32_t>& c, std::uint32_t by = 1) {
+  c.store(c.load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
+}
+}  // namespace
+
+FramePlayer::FramePlayer(PresentTable& table, Presenter& presenter)
+    : table_(&table), presenter_(&presenter) {
+  const std::size_t slots = table.slots();
+  const std::size_t parts = slots + kMaxBatchHoles * table.batch_capacity();
+  ok_ = slots > 0 && pieces_.resize(slots) && on_.assign(slots, 0) &&
+        batches_.resize(table.batch_capacity()) && batch_slots_.resize(slots) &&
+        in_batch_.assign(slots, 0) && last_.assign(slots, -1) && last_px_.assign(slots, nullptr) &&
+        parts_.resize(parts);
+}
+
+FramePlayer::Stats FramePlayer::stats() const {
+  Stats s;
+  s.ticks = ticks_.load(std::memory_order_relaxed);
+  s.pushes = pushes_.load(std::memory_order_relaxed);
+  s.refused = refused_.load(std::memory_order_relaxed);
+  s.frames = frames_.load(std::memory_order_relaxed);
+  s.skipped = skipped_.load(std::memory_order_relaxed);
+  s.restarts = restarts_.load(std::memory_order_relaxed);
+  s.px = px_.load(std::memory_order_relaxed);
+  return s;
+}
+
+bool FramePlayer::snapshot() {
+  // Under the lock: a consistent copy of the table, never one half-written.
+  const Locked hold(table_->lock());
+  const std::uint32_t gen = table_->generation();
+  if (have_ && gen == seen_gen_) return true;
+  const std::size_t slots = std::min(pieces_.size(), table_->pieces().size());
+  for (std::size_t s = 0; s < slots; ++s) {
+    on_[s] = table_->on()[s];
+    pieces_[s] = table_->pieces()[s];
+    in_batch_[s] = 0;
+    // A slot that now holds another piece (or none) starts again: its next frame is pushed.
+    if (on_[s] == 0 || last_px_[s] != pieces_[s].px) {
+      last_[s] = -1;
+      last_px_[s] = on_[s] != 0 ? pieces_[s].px : nullptr;
+    }
+  }
+  batch_count_ = std::min(table_->batch_count(), batches_.size());
+  const std::size_t nslots = std::min(table_->batch_slot_count(), batch_slots_.size());
+  for (std::size_t i = 0; i < nslots; ++i) batch_slots_[i] = table_->batch_slots()[i];
+  for (std::size_t b = 0; b < batch_count_; ++b) {
+    batches_[b] = table_->batches()[b];
+    if (!batches_[b].live || batches_[b].first + batches_[b].parts > nslots) {
+      batches_[b].live = false;
+      continue;
+    }
+    for (std::uint32_t i = 0; i < batches_[b].parts; ++i) {
+      in_batch_[batch_slots_[batches_[b].first + i]] = 1;
+    }
+  }
+  seen_gen_ = gen;
+  have_ = true;
+  return true;
+}
+
+void FramePlayer::tick(std::uint32_t now_ms) {
+  if (!ok_) return;
+  bump(ticks_);
+  // At most a few restarts a tick: the writer changing the table on every push would otherwise
+  // keep the player here; it simply tries again next tick.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    snapshot();
+    bool restarted = false;
+    for (std::size_t b = 0; b < batch_count_ && !restarted; ++b) {
+      if (batches_[b].live) restarted = !push_batch(b, now_ms);
+    }
+    for (std::size_t s = 0; s < pieces_.size() && !restarted; ++s) {
+      if (on_[s] != 0 && in_batch_[s] == 0 && pieces_[s].frame_ms != 0) {
+        restarted = !push_alone(s, now_ms);
+      }
+    }
+    if (!restarted) return;
+    bump(restarts_);
+  }
+}
+
+namespace {
+// Frames the clock passed between two pushes of a piece, less the one pushed now.
+std::uint32_t passed(const AnimPiece& p, int last, int now) {
+  if (last < 0 || p.count == 0) return 0;
+  const auto c = static_cast<int>(p.count);
+  const int d = ((now - last) % c + c) % c;
+  return d > 1 ? static_cast<std::uint32_t>(d - 1) : 0U;
+}
+View565 frame_view(const AnimPiece& p, int index) {
+  return View565{p.px + static_cast<std::size_t>(index) * p.frame_px, p.w, p.h, p.stride};
+}
+}  // namespace
+
+bool FramePlayer::push_alone(std::size_t slot, std::uint32_t now_ms) {
+  const AnimPiece& p = pieces_[slot];
+  const int index = frame_at(p, now_ms);
+  if (index < 0 || index == last_[slot]) return true;
+  const Locked hold(table_->lock());
+  if (table_->generation() != seen_gen_) return false;  // changed since the copy: start again
+  const bool ok = presenter_->present(p.x, p.y, frame_view(p, index));
+  if (ok) {
+    bump(pushes_);
+    bump(frames_);
+    bump(skipped_, passed(p, last_[slot], index));
+    bump(px_, static_cast<std::uint32_t>(p.w * p.h));
+  } else {
+    bump(refused_);
+  }
+  // Refused or not, this frame is done: a refusing presenter is not asked again every tick.
+  last_[slot] = index;
+  return true;
+}
+
+bool FramePlayer::push_batch(std::size_t b, std::uint32_t now_ms) {
+  const AnimBatch& batch = batches_[b];
+  bool due = false;
+  for (std::uint32_t i = 0; i < batch.parts; ++i) {
+    const std::uint32_t s = batch_slots_[batch.first + i];
+    if (pieces_[s].frame_ms == 0) continue;  // fill
+    const int index = frame_at(pieces_[s], now_ms);
+    if (index < 0) return true;  // a member with no frame now: the batch waits
+    due = due || index != last_[s];
+  }
+  if (!due) return true;
+  std::size_t n = 0;
+  std::uint32_t animated = 0;
+  for (std::uint32_t i = 0; i < batch.parts && n < parts_.size(); ++i) {
+    const std::uint32_t s = batch_slots_[batch.first + i];
+    const AnimPiece& p = pieces_[s];
+    const int index = frame_at(p, now_ms);
+    parts_[n++] = PresentPart{p.x, p.y, frame_view(p, index)};
+    animated += p.frame_ms != 0 ? 1U : 0U;
+  }
+  const Locked hold(table_->lock());
+  if (table_->generation() != seen_gen_) return false;
+  const bool ok = presenter_->present_parts(batch.x, batch.y, batch.w, batch.h, parts_.data(), n);
+  if (ok) {
+    bump(pushes_);
+    bump(frames_, animated);
+    bump(px_, static_cast<std::uint32_t>(batch.w * batch.h));
+  } else {
+    bump(refused_);
+  }
+  for (std::uint32_t i = 0; i < batch.parts; ++i) {
+    const std::uint32_t s = batch_slots_[batch.first + i];
+    if (pieces_[s].frame_ms == 0) continue;
+    const int index = frame_at(pieces_[s], now_ms);
+    if (ok) bump(skipped_, passed(pieces_[s], last_[s], index));
+    last_[s] = index;
+  }
+  return true;
+}
+
+}  // namespace hearthmap::ui
