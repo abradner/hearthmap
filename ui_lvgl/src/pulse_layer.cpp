@@ -22,6 +22,18 @@ static_assert(PulseLayer::kCycleMs % (PulseLayer::kRingFrameMs * kMaxDivisor) ==
               "every ring frame rate must divide the cycle");
 static_assert(PulseLayer::kCycleMs % (PulseLayer::kRoomStepMs * kMaxDivisor) == 0,
               "every outline step rate must divide the cycle");
+// Every step of the ladder: a whole frame time that divides the cycle, and the phases (below) a
+// whole number of its frames, for rings and outlines alike.
+constexpr bool ladder_divides(std::uint32_t base) {
+  for (std::uint32_t r3 : PulseLayer::kRateLadder3) {
+    if ((base * r3) % 3U != 0U) return false;
+    const std::uint32_t frame = base * r3 / 3U;
+    if (PulseLayer::kCycleMs % frame != 0U || (base * kMaxDivisor) % frame != 0U) return false;
+  }
+  return true;
+}
+static_assert(ladder_divides(PulseLayer::kRingFrameMs) && ladder_divides(PulseLayer::kRoomStepMs),
+              "every rate step's frame time divides the cycle and the phase step");
 // Phases are whole multiples of the coarsest frame time, so every tile at any divisor shows its
 // neighbours exactly as they show themselves.
 constexpr std::uint32_t kRingPhaseMs = PulseLayer::kRingFrameMs * kMaxDivisor;
@@ -353,6 +365,8 @@ bool PulseLayer::ensure_staging() {
 }
 
 PulseLayer::~PulseLayer() {
+  // Nothing the player may read outlives this: every piece is revoked before any set is freed.
+  if (table_ != nullptr) table_->revoke_all();
   if (timer_ != nullptr && alive_) lv_timer_delete(timer_);
   // A job still out holds this layer's buffers and reads its tables: it comes back (at most one
   // step later) before anything is freed. Only at destruction, never in the running loop.
@@ -364,6 +378,7 @@ PulseLayer::~PulseLayer() {
 }
 
 void PulseLayer::forget_objects() {
+  if (table_ != nullptr) table_->revoke_all();
   alive_ = false;
   if (timer_ != nullptr) lv_timer_delete(timer_);
   timer_ = nullptr;
@@ -419,6 +434,7 @@ void PulseLayer::size_tile(Tile& t, lv_point_t parent_origin) {
 }
 
 void PulseLayer::layout_pieces(Tile& t, const lv_area_t* rects, std::size_t n) {
+  unpublish(t);  // the pieces move: admitted again once checked where they now are
   if (n > t.piece_slots) {
     n = 1;  // cannot cut that finely: the whole tile (it may then be covered)
     rects = &t.area;
@@ -506,6 +522,7 @@ bool PulseLayer::drop_due(Tile& t) {
 }
 
 void PulseLayer::release(Tile& t) {
+  unpublish(t);  // before its set is freed below
   drop_job(&t);
   if (alive_) {
     for (Piece& p : t.pc) {
@@ -530,7 +547,7 @@ void PulseLayer::release(Tile& t) {
 
 std::size_t PulseLayer::tile_frame_bytes(const Tile& t, bool ring) const {
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
-  const std::uint32_t frames = (ring ? kRingFrames : kRoomSteps) / divisor_;
+  const std::uint32_t frames = (ring ? kRingFrames : kRoomSteps) * 3U / rate3_;
   return px * 2U * frames;
 }
 
@@ -559,13 +576,13 @@ std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
 // a table per pulse reaching the tile (2 bytes a pixel each: a ring's distance table, or a room's
 // coverage and keyline), the frames, and room for one replacement set (a set is recomposed while
 // the old one plays). An upper bound of bytes_in_use() whenever every set is at `div` or coarser.
-std::size_t PulseLayer::need_at(std::uint32_t div, bool with_rooms) const {
+std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
   // The two capture staging buffers, held whatever pulses (D-071).
   std::size_t n = staging_px_ * 2U * sizeof(std::uint16_t), largest = 0;
   auto add = [&](const Tile& t, bool ring, std::size_t tables) {
     const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
     // The frames, their guard words and the row of padding after them (FrameSet::pad).
-    const std::size_t frames = px * 2U * ((ring ? kRingFrames : kRoomSteps) / div) +
+    const std::size_t frames = px * 2U * ((ring ? kRingFrames : kRoomSteps) * 3U / rate3) +
                                (2U * kGuardWords + static_cast<std::size_t>(t.w)) * 2U;
     n += px * 4U + px * 2U * tables + frames;
     largest = std::max(largest, frames);
@@ -597,7 +614,7 @@ std::size_t PulseLayer::need_at(std::uint32_t div, bool with_rooms) const {
 }
 
 bool PulseLayer::fits_at_coarsest(bool with_rooms) const {
-  return need_at(kMaxDivisor, with_rooms) <= budget_.memory_bytes;
+  return need_at(kMaxDivisor * 3U, with_rooms) <= budget_.memory_bytes;
 }
 
 // The smallest divisor of frames per cycle at which every allocated pulse fits the budget at its
@@ -605,16 +622,19 @@ bool PulseLayer::fits_at_coarsest(bool with_rooms) const {
 // Coarser: the old sets are larger than the new, so they are given up first and the tiles step
 // aside until recomposed; keeping them would pass the budget.
 void PulseLayer::choose_divisor() {
-  std::uint32_t div = budget_.min_divisor;
-  if (div < 1U || div > kMaxDivisor || (div & (div - 1U)) != 0U) div = 1;
-  while (div < kMaxDivisor && need_at(div, true) > budget_.memory_bytes) div *= 2;
-  if (div == divisor_) return;
-  const bool coarser = div > divisor_;
+  std::uint32_t min = budget_.min_divisor;
+  if (min < 1U || min > kMaxDivisor || (min & (min - 1U)) != 0U) min = 1;
+  std::size_t i = 0;
+  while (i + 1 < kRateLadder3.size() && kRateLadder3[i] < min * 3U) ++i;
+  while (i + 1 < kRateLadder3.size() && need_at(kRateLadder3[i], true) > budget_.memory_bytes) ++i;
+  const std::uint32_t div = kRateLadder3[i];
+  if (div == rate3_) return;
+  const bool coarser = div > rate3_;
   // Paused, nothing can be rebuilt: coarsening now would only take every playing set away. The
   // pulse that asked for it gets nothing meanwhile (nothing is built), so memory does not grow;
   // set_paused(false) chooses again.
   if (coarser && paused_) return;
-  divisor_ = div;
+  rate3_ = div;
   if (coarser) {
     for (Ring& r : rings_) {
       if (r.allocated) release(r.t);
@@ -881,7 +901,8 @@ void PulseLayer::update_visibility() {
   // Each shown tile through the pieces of it no later shown tile overlaps (D-070), then every
   // piece shown or hidden with its tile.
   cut_tiles();
-  auto apply = [](Tile& t) {
+  auto apply = [this](Tile& t) {
+    if (!t.vis) unpublish(t);
     for (std::size_t k = 0; k < t.pieces; ++k) {
       lv_obj_t* img = t.pc[k].img;
       if (img != nullptr && lv_obj_is_hidden(img) == t.vis) lv_obj_set_hidden(img, !t.vis);
@@ -1077,7 +1098,7 @@ bool PulseLayer::submit_job() {
     ok = plan_cell(*cell);
   }
   const std::uint32_t base = ring != nullptr ? kRingFrameMs : kRoomStepMs;
-  job_.next.frame_ms = base * divisor_;
+  job_.next.frame_ms = base * rate3_ / 3U;
   job_.next.count = kCycleMs / job_.next.frame_ms;
   job_.next.complete = false;
   const std::size_t words =
@@ -1350,7 +1371,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
           listed = true;
         }
       }
-      if (!listed) due_.push_back(Due{pc.img, &pc.dsc, at});
+      if (!listed) due_.push_back(Due{pc.img, &pc.dsc, at, slot_of(t, k)});
     }
     t.frame = frame;  // what a re-cut points the pieces at
     return;
@@ -1361,6 +1382,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
 
 void PulseLayer::finish_job() {
   Tile& t = *job_.tile;
+  unpublish(t);  // the player reads the old set until here; it is freed by reset_job() below
   // The new set replaces the old whole; the descriptor moves to it before the old is freed.
   job_.next.complete = true;
   std::swap(t.shown, job_.next);
@@ -1423,7 +1445,7 @@ bool PulseLayer::prepare_step() {
     bool completed = false;
     if (worker_->poll(WorkLane::Sprites, &completed) == Worker::Poll::Busy) return true;
     collect_job(completed);
-    return stats().pending;
+    return pending();
   }
   if (paused_) return false;
   if (job_.tile == nullptr) {
@@ -1451,14 +1473,14 @@ bool PulseLayer::prepare_step() {
   if (job_.stage == Job::Stage::CaptureFull) {
     if (!capture(t, true)) {
       reset_job();  // waits for the next change under the tile
-      return stats().pending;
+      return pending();
     }
     job_.stage = Job::Stage::CaptureBelow;
     return true;
   }
   if (!capture(t, false)) {
     reset_job();
-    return stats().pending;
+    return pending();
   }
   if (unchanged(t)) {
     // Nothing under the tile moved (a heat image that is the same here, a pin elsewhere): the
@@ -1467,19 +1489,19 @@ bool PulseLayer::prepare_step() {
     reset_job();
     t.hidden = false;
     update_visibility();
-    return stats().pending;
+    return pending();
   }
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
   if (!t.full.resize(px) || !t.below.resize(px)) {
     reset_job();
     starve(t);
-    return stats().pending;
+    return pending();
   }
   t.captures_match = false;
   std::copy_n(staged_full_.data(), px, t.full.data());
   std::copy_n(staged_below_.data(), px, t.below.data());
   if (!submit_job()) starve(t);
-  return stats().pending;
+  return pending();
 }
 
 bool PulseLayer::unchanged(Tile& t) const {
@@ -1490,7 +1512,7 @@ bool PulseLayer::unchanged(Tile& t) const {
   if (ring == nullptr) {
     for (const Cell& c : cells_) cell = &c.t == &t ? &c : cell;
   }
-  const std::uint32_t frame_ms = (ring != nullptr ? kRingFrameMs : kRoomStepMs) * divisor_;
+  const std::uint32_t frame_ms = (ring != nullptr ? kRingFrameMs : kRoomStepMs) * rate3_ / 3U;
   if (!t.captures_match || !t.shown.complete || t.shown.count == 0 ||
       t.shown.frame_ms != frame_ms || t.full.size() != px || t.below.size() != px) {
     return false;
@@ -1730,6 +1752,74 @@ bool PulseLayer::verify_shown(const char** why) {
   return true;
 }
 
+std::size_t PulseLayer::slot_of(const Tile& t, std::size_t piece) const {
+  // From the tile's address, in O(1): every unpublish() of every hidden tile in a visibility
+  // update asks, so a scan here was quadratic in tiles (review).
+  const auto at = reinterpret_cast<std::uintptr_t>(&t);
+  if (!rings_.empty()) {
+    const auto first = reinterpret_cast<std::uintptr_t>(&rings_.front().t);
+    const auto last = reinterpret_cast<std::uintptr_t>(&rings_.back().t);
+    if (at >= first && at <= last && (at - first) % sizeof(Ring) == 0) {
+      return (at - first) / sizeof(Ring) * kMaxPieces + piece;
+    }
+  }
+  if (!cells_.empty()) {
+    const auto first = reinterpret_cast<std::uintptr_t>(&cells_.front().t);
+    const auto last = reinterpret_cast<std::uintptr_t>(&cells_.back().t);
+    if (at >= first && at <= last && (at - first) % sizeof(Cell) == 0) {
+      return (rings_.size() + (at - first) / sizeof(Cell)) * kMaxPieces + piece;
+    }
+  }
+  return present_slots();  // not a tile of this layer: no slot
+}
+
+void PulseLayer::unpublish(const Tile& t) {
+  if (table_ == nullptr) return;
+  const std::size_t first = slot_of(t, 0);
+  for (std::size_t k = 0; k < kMaxPieces; ++k) table_->revoke(first + k);
+}
+
+bool PulseLayer::anim_piece(std::size_t slot, AnimPiece& out) const {
+  const std::size_t tile = slot / kMaxPieces, k = slot % kMaxPieces;
+  const Tile* t = nullptr;
+  if (tile < rings_.size()) {
+    t = &rings_[tile].t;
+  } else if (tile - rings_.size() < cells_.size()) {
+    t = &cells_[tile - rings_.size()].t;
+  }
+  if (t == nullptr || !alive_ || veiled_ || !tile_shown(*t) || k >= t->pieces ||
+      !t->shown.complete || t->shown.count == 0 || t->shown.frame_ms == 0) {
+    return false;
+  }
+  const Piece& pc = t->pc[k];
+  const std::size_t px = static_cast<std::size_t>(t->w) * static_cast<std::size_t>(t->h);
+  const std::size_t offset = static_cast<std::size_t>(pc.oy) * static_cast<std::size_t>(t->w) +
+                             static_cast<std::size_t>(pc.ox);
+  out = AnimPiece{};
+  out.x = t->area.x1 + pc.ox;
+  out.y = t->area.y1 + pc.oy;
+  out.w = static_cast<std::int32_t>(pc.dsc.header.w);
+  out.h = static_cast<std::int32_t>(pc.dsc.header.h);
+  out.stride = t->w;
+  out.frame_px = px;
+  out.phase_ms = t->phase_ms;
+  out.cycle_ms = kCycleMs;
+  if (frozen_) {
+    // Still mode: one fixed frame, the one tick() shows for time 0.
+    const int index = frame_index(*t, 0);
+    if (index < 0) return false;
+    out.px = t->shown.frames() + static_cast<std::size_t>(index) * px + offset;
+    out.count = 1;
+    out.frame_ms = kCycleMs;
+    out.phase_ms = 0;
+    return true;
+  }
+  out.px = t->shown.frames() + offset;
+  out.count = t->shown.count;
+  out.frame_ms = t->shown.frame_ms;
+  return true;
+}
+
 const BulkVector<PulseLayer::Due>& PulseLayer::take_due() {
   due_out_.clear();
   std::swap(due_out_, due_);
@@ -1756,12 +1846,27 @@ void PulseLayer::ensure_timer() {
   if (any) timer_ = lv_timer_create(on_timer, kTickMs, this);
 }
 
+bool PulseLayer::pending() const {
+  if (job_.tile != nullptr) return true;
+  for (const Ring& r : rings_) {
+    if (r.allocated && r.t.dirty) return true;
+  }
+  for (const Cell& c : cells_) {
+    if (cell_live(c) && c.t.dirty) return true;
+  }
+  return false;
+}
+
 PulseStats PulseLayer::stats() const {
   PulseStats s = stats_;
   s.tile_bytes = bytes_in_use();
   s.rings_shown = 0;
   s.rooms_animated = 0;
-  s.frame_divisor = divisor_;
+  s.frame_divisor = rate3_ / 3U;
+  s.frame_rate3 = rate3_;
+  for (std::size_t k = 0; k < kRateLadder3.size(); ++k)
+    s.need_bytes[k] = need_at(kRateLadder3[k], true);
+  s.budget_bytes = budget_.memory_bytes;
   s.pending = job_.tile != nullptr;
   s.paused = paused_;
   for (const Ring& r : rings_) {

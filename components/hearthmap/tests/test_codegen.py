@@ -458,3 +458,56 @@ def test_yaml_off_reads_a_bare_off_as_the_option_value(gen):
     assert gen.yaml_off("off") == "off"
     assert gen.yaml_off("still") == "still"
     assert gen.yaml_off(True) is True  # `on` is no option value: left for the enum to refuse
+
+
+class _Ms:
+    def __init__(self, ms):
+        self.total_milliseconds = ms
+
+
+def test_display_writers_outside_lvgl(gen):
+    """D-082: the bus lock covers LVGL's flushes; anything else that draws to the display from
+    loop() would meet the presenter task inside the display driver."""
+    never = _Ms(4294967295)  # update_interval: never (ESPHome's SCHEDULER_DONT_RUN)
+    base = {
+        "display": [{"id": "main_display", "update_interval": never}, {"id": "other", "update_interval": _Ms(1000)}],
+        "lvgl": [{"on_idle": [{"timeout": _Ms(60000), "then": [{"lvgl.pause": {"show_snow": False}}]}]}],
+    }
+    assert gen.display_writers_outside_lvgl(base, "main_display") == []
+    # Snow while paused: drawn from LVGL's loop() with no flush events.
+    snow = {**base, "lvgl": [{"on_idle": [{"then": [{"lvgl.pause": {"show_snow": True}}]}]}]}
+    assert any("show_snow" in w for w in gen.display_writers_outside_lvgl(snow, "main_display"))
+    # The display's own update() on a timer.
+    timed = {**base, "display": [{"id": "main_display", "update_interval": _Ms(1000)}]}
+    assert any("update_interval" in w for w in gen.display_writers_outside_lvgl(timed, "main_display"))
+    assert gen.display_writers_outside_lvgl(
+        {**base, "display": [{"id": "main_display", "update_interval": "never"}]}, "main_display") == []
+    # An update action on it anywhere (component.update with its id).
+    action = {**base, "interval": [{"then": [{"component.update": {"id": "main_display"}}]}]}
+    assert any("component.update" in w for w in gen.display_writers_outside_lvgl(action, "main_display"))
+    # Another display's update is not this one's writer.
+    other = {**base, "interval": [{"then": [{"component.update": {"id": "other"}}]}]}
+    assert gen.display_writers_outside_lvgl(other, "main_display") == []
+    # component.resume naming it with an interval starts its timer; without one it keeps never.
+    resume = {**base, "interval": [{"then": [{"component.resume": {"id": "main_display",
+                                                                    "update_interval": _Ms(5000)}}]}]}
+    assert any("component.resume" in w for w in gen.display_writers_outside_lvgl(resume, "main_display"))
+    resume_never = {**base, "interval": [{"then": [{"component.resume": {"id": "main_display"}}]}]}
+    assert gen.display_writers_outside_lvgl(resume_never, "main_display") == []
+    # LVGL's update_when_display_idle calls the display's update() itself, after a refresh.
+    idle = {**base, "lvgl": [{"update_when_display_idle": True}]}
+    assert any("update_when_display_idle" in w for w in gen.display_writers_outside_lvgl(idle, "main_display"))
+
+
+def test_sprite_memory_share_bounds(gen):
+    """D-082: the sprites' share of spare PSRAM, percent: 50..90, default 75 (as fixed before)."""
+    assert gen.SPRITE_MEMORY_SHARE_DEFAULT == 75
+    for ok in (50, 75, 85, 90):
+        assert gen.sprite_memory_share(ok) == ok
+    for bad in (49, 91, 0, 100, -75):
+        with pytest.raises(ValueError):
+            gen.sprite_memory_share(bad)
+    with pytest.raises(ValueError):
+        gen.sprite_memory_share(80.5)  # whole percent only
+    with pytest.raises(ValueError):
+        gen.sprite_memory_share(True)

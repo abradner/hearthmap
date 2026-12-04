@@ -1,16 +1,22 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fixtures.h"
 #include "headless.h"
 #include "hearthmap/ui/fonts.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/heat_image.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/screen.h"
@@ -87,11 +93,18 @@ struct Rig {
   std::size_t pulse_memory = 0;
   std::uint32_t pulse_min_divisor = 1;
   Worker* worker = nullptr;
+  std::uint32_t (*micros)() = nullptr;
+  PresentTable* table = nullptr;
 
   Rig() { init(); }
   explicit Rig(Config c) : config(std::move(c)) { init(); }
-  Rig(Config c, std::size_t memory, std::uint32_t min_divisor, Worker* w = nullptr)
-      : config(std::move(c)), pulse_memory(memory), pulse_min_divisor(min_divisor), worker(w) {
+  Rig(Config c, std::size_t memory, std::uint32_t min_divisor, Worker* w = nullptr,
+      PresentTable* t = nullptr)
+      : config(std::move(c)),
+        pulse_memory(memory),
+        pulse_min_divisor(min_divisor),
+        worker(w),
+        table(t) {
     init();
   }
   void init() {
@@ -109,6 +122,8 @@ struct Rig {
     deps.pulse_memory_bytes = pulse_memory;
     deps.pulse_min_divisor = pulse_min_divisor;
     deps.worker = worker;
+    deps.micros = micros;
+    deps.present_table = table;
     screen = std::make_unique<Screen>(display.screen(), config, &heat_dsc, deps);
   }
   const ScreenWidgets& w() const { return screen->widgets(); }
@@ -1062,13 +1077,13 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   // Two cycles of 48 ring frames and of 24 room steps, at the frame rate memory allows
   // (frame_divisor), all of them precomputed.
   const std::uint32_t frames = after.frames - before.frames;
-  const std::uint32_t div = after.frame_divisor;
-  MESSAGE("frames " << frames << " divisor " << div);
-  CHECK(frames >= (2 * 48 + 2 * 24) / div - 4);
-  CHECK(frames <= (2 * 48 + 2 * 24) / div + 4);
-  if (div > 1) CHECK(after.dropped == before.dropped);  // a 16 ms tick never skips a 64 ms frame
-  CHECK(seen.size() >= 4);  // the ring sweeps over the probe, in several shades
-  CHECK(pointers.size() >= 48 / after.frame_divisor);  // every frame of the cycle was shown
+  const std::uint32_t r3 = after.frame_rate3;  // the rate step, in thirds of a divisor
+  MESSAGE("frames " << frames << " rate3 " << r3);
+  CHECK(frames >= (2 * 48 + 2 * 24) * 3 / r3 - 4);
+  CHECK(frames <= (2 * 48 + 2 * 24) * 3 / r3 + 4);
+  if (r3 > 4) CHECK(after.dropped == before.dropped);  // a 16 ms tick never skips a 66 ms frame
+  CHECK(seen.size() >= 4);                // the ring sweeps over the probe, in several shades
+  CHECK(pointers.size() >= 48 * 3 / r3);  // every frame of the cycle was shown
   CHECK(after.tile_bytes > 0);
 }
 
@@ -1610,6 +1625,54 @@ TEST_CASE("every shown pulse frame is a whole composed frame, at every rate and 
   walk_pulses(1536U * 1024U, 1U);  // the divisor is memory's choice here
 }
 
+TEST_CASE("the rate ladder takes 4/3 between /1 and /2, and every 4/3 frame is whole") {
+  // The needs at every step, from a Screen with memory to spare; then a budget halfway between
+  // the 4/3 step's need and the full rate's: the ladder must stop at 4/3 (36 ring frames, 44 ms),
+  // not fall to /2 (D-053's ladder, amended).
+  std::array<std::size_t, 5> need{};
+  {
+    Rig rig(test::small_config(), 64U * 1024U * 1024U, 1);
+    ViewModel vm = test::temperature_vm(rig.config);
+    vm.pins[0].active_value = 33.0;
+    vm.pins[0].active_severity = Severity::Danger;
+    vm.rooms[0].pulse = Severity::Danger;
+    rig.show(vm);
+    need = rig.screen->pulse_counters().need_bytes;
+    REQUIRE(rig.screen->pulse_counters().frame_rate3 == 3);
+  }
+  REQUIRE(need[0] > need[1]);
+  REQUIRE(need[1] > need[2]);
+  const std::size_t budget = (need[0] + need[1]) / 2;
+  Rig rig(test::small_config(), budget, 1);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  vm.rooms[0].pulse = Severity::Danger;
+  rig.show(vm);
+  const PulseCounters c = rig.screen->pulse_counters();
+  CHECK(c.frame_rate3 == 4);
+  CHECK(c.frame_divisor == 1);
+  CHECK(c.tile_bytes <= need[1]);  // what it holds is inside what the step was judged by
+  // A whole cycle at 4/3: 36 distinct ring frames, each a whole composed frame of a complete set.
+  rig.screen->set_frames_deferred(true);
+  ReadingPresenter presenter;
+  std::set<const std::uint8_t*> frames;
+  const char* why = "";
+  bool ok = true;
+  for (std::uint32_t t = 0; t <= 1584; t += 4) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter);
+    ok = ok && rig.screen->verify_pulse_frames(&why);
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[0]));
+    if (dsc != nullptr && dsc->data != nullptr) frames.insert(dsc->data);
+  }
+  INFO(why);
+  CHECK(ok);
+  CHECK(frames.size() == 36);
+  CHECK(rig.screen->pulse_counters().not_ready == 0);  // every index the clock asks for exists
+}
+
 TEST_CASE("worker: every shown pulse frame is whole when sets are built on a second thread") {
   // The same walk, with tables and frames composed on a real thread while the main loop keeps
   // capturing, changing and showing: changes land while sets are out (cancelled, or discarded by
@@ -1617,6 +1680,117 @@ TEST_CASE("worker: every shown pulse frame is whole when sets are built on a sec
   ThreadWorker worker;
   for (std::uint32_t divisor : {1U, 4U}) walk_pulses(64U * 1024U * 1024U, divisor, &worker);
   walk_pulses(1536U * 1024U, 1U, &worker);
+}
+
+namespace {
+
+struct MutexBusLock final : BusLock {
+  std::mutex m;
+  void lock() override { m.lock(); }
+  void unlock() override { m.unlock(); }
+};
+
+/// Reads every pixel of every push (from the presenter thread) and counts frames never composed.
+struct ThreadReadingPresenter final : Presenter {
+  std::atomic<std::uint64_t> calls{0}, uncomposed{0};
+  bool present(int, int, const View565& tile) override {
+    std::uint64_t bad = 0;
+    for (int y = 0; y < tile.h; ++y) {
+      for (int x = 0; x < tile.w; ++x) {
+        bad += tile.px[static_cast<std::size_t>(y * tile.stride + x)] == 0xF81FU ? 1U : 0U;
+      }
+    }
+    uncomposed.store(uncomposed.load() + bad);
+    calls.store(calls.load() + 1);
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("worker: pulse frames pushed from a presenter thread while sets are built and freed") {
+  // D-082's three roles on the host: sets composed on a worker thread, the main loop changing
+  // the scene and admitting pieces, and a frame player pushing from a third thread under a real
+  // mutex. Every push must read a whole composed frame of a live set; ThreadSanitizer runs it.
+  MutexBusLock lock;
+  PresentTable table(lock);
+  ThreadWorker worker;
+  Rig rig(test::small_config(), 64U * 1024U * 1024U, 1, &worker, &table);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  vm.rooms[0].pulse = Severity::Danger;
+  vm.rooms[1].pulse = Severity::Danger;
+  vm.rooms[2].pulse = Severity::Warn;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  ThreadReadingPresenter presenter;
+  FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint32_t> clock{0};
+  std::thread presenter_task([&] {
+    while (!stop.load()) {
+      player.tick(clock.load());
+      std::this_thread::yield();
+    }
+  });
+  const char* why = "";
+  bool ok = true;
+  int waypoints = 0, acked = 0;
+  std::uint32_t t = 0;
+  for (std::size_t k = 0; t < 12000 && ok; ++k) {
+    t += 16;
+    rig.display.set_time_ms(t);
+    clock.store(t);
+    if (k % 50 == 10) rig.new_heat();  // every set rebuilt, the old ones freed
+    if (k % 50 == 25) {
+      vm.pins[1].active_severity =
+          vm.pins[1].active_severity == Severity::Danger ? Severity::Ok : Severity::Danger;
+      vm.rooms[2].pulse = vm.rooms[2].pulse == Severity::Ok ? Severity::Warn : Severity::Ok;
+      rig.screen->update(vm, rig.header, 1000);
+    }
+    rig.display.run_timers();
+    for (int i = 0; i < 20000 && rig.screen->prepare_step(); ++i) std::this_thread::yield();
+    rig.screen->show_due_frames(presenter);
+    ok = rig.screen->verify_pulse_frames(&why) && rig.screen->pulse_canary_failures() == 0;
+    if (k % 5 == 0) {
+      // A waypoint, so the player's progress is checked rather than hoped for: with a piece
+      // admitted, the player's clock moves 66 ms past this step's (a new frame for every ring
+      // and outline piece, whatever it last pushed), and the main loop waits, bounded, for the
+      // player to push one. Nothing in the table changes meanwhile.
+      bool any = false;
+      for (std::size_t s = 0; s < table.slots() && !any; ++s) any = table.published(s);
+      if (any) {
+        ++waypoints;
+        const FramePlayer::Stats before = player.stats();
+        clock.store(t + 66);
+        // After one timeout the rest do not wait: a stuck player fails in seconds, not hours.
+        const auto give_up = std::chrono::steady_clock::now() +
+                             std::chrono::seconds(acked == waypoints - 1 ? 10 : 0);
+        bool pushed = false;
+        do {
+          const FramePlayer::Stats now = player.stats();
+          pushed = now.pushes > before.pushes && now.ticks - before.ticks >= 2U;
+          if (!pushed) std::this_thread::yield();
+        } while (!pushed && std::chrono::steady_clock::now() < give_up);
+        acked += pushed ? 1 : 0;
+      }
+    }
+    if (k % 3 == 0) rig.display.render();
+  }
+  stop.store(true);
+  presenter_task.join();
+  INFO("first problem: " << std::string(why) << " at " << t << " ms");
+  CHECK(ok);
+  MESSAGE("player pushes " << presenter.calls.load() << ", restarts " << player.stats().restarts
+                           << ", waypoints " << waypoints << ", acknowledged " << acked);
+  CHECK(waypoints >= 50);
+  CHECK(acked == waypoints);  // at every waypoint the player pushed from the table
+  // The player's own pushes, apart from anything the main loop presented itself: at least one
+  // per waypoint, whatever the scheduler did between them.
+  CHECK(player.stats().pushes >= static_cast<std::uint32_t>(waypoints));
+  CHECK(presenter.uncomposed.load() == 0);
 }
 
 namespace {
@@ -1802,6 +1976,225 @@ struct CountingPresenter final : Presenter {
 
 }  // namespace
 
+namespace {
+
+// A ring pulsing on a Rig with a present table, run until its pieces are admitted. Returns a
+// published slot whose piece is the ring's, or table.slots() when none was admitted.
+std::size_t admit_ring(Rig& rig, PresentTable& table, Presenter& presenter, std::uint32_t& t) {
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  rig.display.render();
+  for (; t <= 400; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter);
+  }
+  for (std::size_t s = 0; s < table.slots(); ++s) {
+    if (table.published(s)) return s;
+  }
+  return table.slots();
+}
+
+bool meets(const AnimPiece& p, const lv_area_t& a) {
+  return p.x <= a.x2 && a.x1 < p.x + p.w && p.y <= a.y2 && a.y1 < p.y + p.h;
+}
+
+}  // namespace
+
+TEST_CASE("frames listed before deferral is turned off are invalidated, never admitted again") {
+  // Deferred, the pulse clock lists every changed frame for show_due_frames(). Turned off, LVGL
+  // owns presentation: what was listed meanwhile must go to LVGL (descriptor moved, tile
+  // invalidated), not to the table, or the player would push again (review, round 3).
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  REQUIRE(admit_ring(rig, table, presenter, t) < table.slots());
+  // The clock moves on: admitted pieces' frames are listed again, waiting for the next call.
+  rig.display.set_time_ms(t + 100);
+  rig.display.run_timers();
+  rig.screen->set_frames_deferred(false);
+  rig.screen->show_due_frames(presenter);
+  std::size_t published = 0;
+  for (std::size_t s = 0; s < table.slots(); ++s) published += table.published(s) ? 1U : 0U;
+  CHECK(published == 0);
+  // And the tile shows the frame its clock chose: descriptor and the layer's own check agree.
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
+TEST_CASE("a Screen moved after it was built admits no piece at its old position") {
+  // The library never moves its tree, and an embedder must not move the Screen's parent (the
+  // captures and pieces are in display coordinates from construction). If one does, the guard
+  // stops the present path: nothing stays or becomes admitted, frames fall back to LVGL.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  REQUIRE(admit_ring(rig, table, presenter, t) < table.slots());  // admitted before the move
+  lv_obj_set_pos(rig.w().root, 8, 0);
+  lv_obj_update_layout(rig.w().root);
+  std::size_t published = 0;
+  Screen::ShownFrames tally;
+  for (std::uint32_t end = t + 400; t <= end; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+    for (std::size_t s = 0; s < table.slots(); ++s) published += table.published(s) ? 1U : 0U;
+    rig.display.render();
+  }
+  CHECK(tally.invalidated > 0);  // frames were due, and went to LVGL
+  CHECK(tally.admitted == 0);
+  CHECK(published == 0);
+}
+
+TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  const AnimPiece p = table.piece(slot);
+  lv_display_t* disp = rig.display.display();
+  // Far from the piece: it stays admitted (the positive control for the probe below).
+  const lv_area_t far{1200, 760, 1279, 799};
+  REQUIRE_FALSE(meets(p, far));
+  lv_inv_area(disp, &far);
+  CHECK(table.published(slot));
+  // One pixel of the piece: revoked at once, before any refresh draws there.
+  const lv_area_t touch{p.x + p.w - 1, p.y, p.x + p.w + 20, p.y + 3};
+  lv_inv_area(disp, &touch);
+  CHECK_FALSE(table.published(slot));
+}
+
+TEST_CASE(
+    "an admitted piece inside an area LVGL joined for its refresh is revoked before it draws") {
+  // Two invalidations that each miss the piece, placed so LVGL joins them into one rectangle
+  // that covers it (joined area smaller than the two together): the refresh repaints the piece
+  // from LVGL's own frame, so it must not stay admitted.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  const AnimPiece p = table.piece(slot);
+  constexpr std::int32_t kArm = 300;
+  // Arms towards the side with room: a horizontal band past one end of the piece's rows and a
+  // vertical band past one side of its columns, meeting in the corner beyond both.
+  const bool left = p.x >= kArm, up = p.y >= kArm;
+  const std::int32_t cx = left ? p.x - kArm : p.x + p.w;  // the far corner's x range
+  const std::int32_t cx2 = left ? p.x - 1 : p.x + p.w + kArm - 1;
+  const std::int32_t cy = up ? p.y - kArm : p.y + p.h;
+  const std::int32_t cy2 = up ? p.y - 1 : p.y + p.h + kArm - 1;
+  const lv_area_t band_h{std::min(cx, p.x), cy, std::max(cx2, p.x + p.w - 1), cy2};
+  const lv_area_t band_v{cx, std::min(cy, p.y), cx2, std::max(cy2, p.y + p.h - 1)};
+  REQUIRE_FALSE(meets(p, band_h));
+  REQUIRE_FALSE(meets(p, band_v));
+  lv_display_t* disp = rig.display.display();
+  lv_inv_area(disp, &band_h);
+  lv_inv_area(disp, &band_v);
+  REQUIRE(table.published(slot));  // neither invalidation touched it
+  REQUIRE(disp->inv_p >= 2);
+  lv_refr_now(disp);  // LVGL joins the two and repaints the joined rectangle (no other area)
+  CHECK_FALSE(table.published(slot));
+}
+
+TEST_CASE("a present table the Screen cannot finish setting up is released, not left half made") {
+  // The table's own reservation succeeds, then the Screen's planning buffers are refused: the
+  // Screen must not keep a table it will never admit into, and must leave it empty, so the
+  // embedder sees no slots and starts no player (a player owning the presenter would refuse
+  // every frame the Screen then presents itself).
+  std::size_t slots = 0;
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    slots = table.slots();
+  }
+  REQUIRE(slots > 0);
+  struct RefusePlanRects final : BulkMemory {
+    std::size_t refuse_bytes = 0;
+    std::size_t refused = 0;
+    void* allocate(std::size_t bytes, std::size_t align) override {
+      if (bytes == refuse_bytes) {
+        ++refused;
+        return nullptr;
+      }
+      return system_bulk_memory().allocate(bytes, align);
+    }
+    void deallocate(void* p, std::size_t bytes) override {
+      system_bulk_memory().deallocate(p, bytes);
+    }
+  } mem;
+  mem.refuse_bytes = slots * sizeof(PlanRect);
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    CHECK(mem.refused >= 1);
+    CHECK(table.slots() == 0);
+    // Frames then take the path without a table: presented one by one, as before D-082.
+    CountingPresenter presenter;
+    std::uint32_t t = 0;
+    (void)admit_ring(rig, table, presenter, t);
+    CHECK(presenter.calls > 0);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("a present table refused part way gives back the planner buffers it had taken") {
+  std::size_t slots = 0;
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    slots = table.slots();
+  }
+  REQUIRE(slots > 0);
+  // Refuses the third planner buffer (PlannedBatch per slot: a size nothing else asks for), after
+  // the first two (PlanRect, slot index per slot) were granted; counts live blocks by size.
+  struct RefuseThird final : BulkMemory {
+    std::size_t refuse_bytes = 0, watch_bytes = 0;
+    int refused = 0, live_watched = 0;
+    void* allocate(std::size_t bytes, std::size_t align) override {
+      if (bytes == refuse_bytes) {
+        ++refused;
+        return nullptr;
+      }
+      if (bytes == watch_bytes) ++live_watched;
+      return system_bulk_memory().allocate(bytes, align);
+    }
+    void deallocate(void* p, std::size_t bytes) override {
+      if (p != nullptr && bytes == watch_bytes) --live_watched;
+      system_bulk_memory().deallocate(p, bytes);
+    }
+  } mem;
+  mem.refuse_bytes = slots * sizeof(PlannedBatch);
+  mem.watch_bytes = slots * sizeof(PlanRect);
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    Rig rig(test::small_config(), 0, 1, nullptr, &table);
+    CHECK(mem.refused >= 1);
+    CHECK(table.slots() == 0);
+    CHECK(mem.live_watched == 0);  // the PlanRect buffer went back with the rest
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("deferred pulse frames are presented when nothing covers them, without invalidating") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);
@@ -1841,6 +2234,59 @@ TEST_CASE("deferred pulse frames are presented when nothing covers them, without
 
 namespace {
 
+// A clock that moves one microsecond every time it is read, so each timed span reads 1 us.
+std::uint32_t g_fake_us = 0;
+std::uint32_t fake_micros() {
+  return ++g_fake_us;
+}
+
+}  // namespace
+
+TEST_CASE("showing due frames counts and times every check and push for the perf log") {
+  Rig rig;
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen.reset();  // a Screen with a clock, on the same display
+  rig.micros = fake_micros;
+  rig.init();
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  rig.display.render();
+  CountingPresenter presenter;
+  Screen::ShownFrames tally;
+  for (std::uint32_t t = 0; t <= 1600; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+  }
+  REQUIRE(tally.presented >= 10);
+  // One check per frame shown either way; each check and each push timed (1 us on this clock).
+  CHECK(tally.checks == tally.presented + tally.invalidated);
+  CHECK(tally.check_us == tally.checks);
+  CHECK(tally.present_us == static_cast<std::uint64_t>(presenter.calls));
+  const ScreenWidgets& w = rig.w();
+  const std::uint64_t ring_px = static_cast<std::uint64_t>(lv_obj_get_width(w.pin_pulse[0])) *
+                                static_cast<std::uint64_t>(lv_obj_get_height(w.pin_pulse[0]));
+  CHECK(tally.presented_px == ring_px * tally.presented);
+  CHECK(tally.elapsed_us > tally.check_us + tally.present_us);
+
+  // A presenter that refuses: still checked and timed, nothing counted as pushed.
+  NoPresenter none;
+  Screen::ShownFrames refused;
+  for (std::uint32_t t = 1616; t <= 2400; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(none, &refused);
+  }
+  CHECK(refused.checks >= 10);
+  CHECK(refused.presented_px == 0);
+  CHECK(refused.present_us == refused.checks);  // refused calls are timed too
+}
+
+namespace {
+
 /// The system heap behind a switch: while `refuse` is set every allocation is refused, as a full
 /// PSRAM would refuse it on the panel.
 struct SwitchedMemory final : BulkMemory {
@@ -1859,6 +2305,86 @@ struct SwitchedMemory final : BulkMemory {
 };
 
 }  // namespace
+
+namespace {
+
+/// The system heap, checking at every free that no piece admitted to `table` points into the
+/// block being freed (D-082: a piece is revoked before its frames go).
+struct TableGuardMemory final : BulkMemory {
+  PresentTable* table = nullptr;
+  std::size_t violations = 0;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    return system_bulk_memory().allocate(bytes, align);
+  }
+  void deallocate(void* p, std::size_t bytes) override {
+    if (table != nullptr && p != nullptr) {
+      const auto* lo = static_cast<const std::uint8_t*>(p);
+      for (std::size_t s = 0; s < table->slots(); ++s) {
+        if (!table->published(s)) continue;
+        const auto* at = reinterpret_cast<const std::uint8_t*>(table->piece(s).px);
+        if (at >= lo && at < lo + bytes) ++violations;
+      }
+    }
+    system_bulk_memory().deallocate(p, bytes);
+  }
+};
+
+void walk_admitted(std::size_t memory) {
+  CAPTURE(memory);
+  TableGuardMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    NoBusLock lock;
+    PresentTable table(lock);
+    mem.table = &table;
+    {  // the Screen goes while the guard still watches: its destructor frees every set
+      Rig rig(test::small_config(), memory, 1, nullptr, &table);
+      ViewModel vm = test::temperature_vm(rig.config);
+      vm.pins[0].active_value = 33.0;
+      vm.pins[0].active_severity = Severity::Danger;
+      vm.rooms[0].pulse = Severity::Danger;
+      vm.rooms[1].pulse = Severity::Danger;
+      vm.rooms[2].pulse = Severity::Warn;
+      rig.show(vm);
+      rig.screen->set_frames_deferred(true);
+      CountingPresenter presenter;  // accepts every block: pieces are admitted
+      Screen::ShownFrames tally;
+      std::uint32_t t = 0;
+      for (std::size_t k = 0; t < 20000; ++k) {
+        t += 16;
+        rig.display.set_time_ms(t);
+        if (k % 50 == 10) rig.new_heat();
+        if (k % 50 == 20) {
+          vm.rooms[1].pulse = vm.rooms[1].pulse == Severity::Ok ? Severity::Danger : Severity::Ok;
+          rig.screen->update(vm, rig.header, 1000);
+        }
+        if (k % 50 == 30 || k % 50 == 40) {
+          Severity& s = vm.pins[k % 50 == 30 ? 1 : 0].active_severity;
+          s = s == Severity::Danger ? Severity::Ok : Severity::Danger;
+          rig.screen->update(vm, rig.header, 1000);
+        }
+        rig.display.run_timers();
+        for (int i = 0; i < 40; ++i) (void)rig.screen->prepare_step();
+        rig.screen->show_due_frames(presenter, &tally);
+        if (k % 3 == 0) rig.display.render();
+      }
+      MESSAGE("admitted " << tally.admitted << ", sets built "
+                          << rig.screen->pulse_counters().sets_built);
+      CHECK(tally.admitted > 20);
+      CHECK(rig.screen->pulse_counters().sets_built > 20);
+    }
+    CHECK(mem.violations == 0);
+    mem.table = nullptr;  // before the table's own buffers go
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+}  // namespace
+
+TEST_CASE("an admitted piece's frames are never freed while it is admitted") {
+  walk_admitted(64U * 1024U * 1024U);
+  walk_admitted(1536U * 1024U);  // memory pressure: rates change, sets are given up
+}
 
 TEST_CASE("sprite buffers the memory port refuses stop the animation, never break a frame") {
   SwitchedMemory mem;
@@ -2067,7 +2593,7 @@ TEST_CASE("a room admitted while builds are paused does not take a playing ring'
   while (rig.screen->prepare_step()) {
   }
   const PulseCounters c = rig.screen->pulse_counters();
-  CHECK(c.frame_divisor > 1);
+  CHECK(c.frame_rate3 > 3);
   CHECK(c.rings_shown == 1);
   CHECK(c.rooms_animated == 1);
   CHECK(c.tile_bytes <= kBudget);

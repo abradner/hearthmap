@@ -883,3 +883,83 @@ def hosted_warnings_hidden(full_config: dict) -> bool:
     framework = full_config.get("esp32", {}).get("framework", {}) or {}
     level = str(framework.get("log_level", "ERROR")).upper()
     return _IDF_LOG_RANKS.get(level, 1) < _IDF_LOG_RANKS["WARN"]
+
+
+_SCHEDULER_DONT_RUN_MS = 4294967295
+
+
+def _never(interval: Any) -> bool:
+    if interval is None:
+        return False
+    if str(interval).strip().lower() == "never":
+        return True
+    ms = getattr(interval, "total_milliseconds", None)
+    return ms is not None and ms >= _SCHEDULER_DONT_RUN_MS
+
+
+def _walk(node: Any):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            yield from _walk(v)
+
+
+def display_writers_outside_lvgl(full_config: dict, display_id: str) -> list[str]:
+    """What, besides LVGL's flush, would draw to display `display_id` from the main loop: the
+    presenter task's bus lock covers only LVGL's flushes (D-082), so with any of these the frame
+    player must run on the main loop instead. Looks for LVGL's paused snow (`lvgl.pause` with
+    `show_snow`, drawn from LVGL's loop() with no flush events), the display's own update() on a
+    timer (an `update_interval` other than `never`), `component.update` actions naming it,
+    `component.resume` naming it with an interval (it starts the display's timer), and LVGL's
+    `update_when_display_idle` (LVGL calls each display's update() after a refresh). Checked
+    against ESPHome 2026.11.0's sources: `display.page.show` only sets the page (drawn by
+    update()), and `lvgl.resume` repaints through LVGL's flush. YAML keys only: a lambda doing
+    any of these is not seen (D-082)."""
+    found: list[str] = []
+    for entry in full_config.get("display", []) or []:
+        if str(entry.get("id")) == display_id and not _never(entry.get("update_interval")):
+            found.append(f"display {display_id} has an update_interval other than never")
+    for node in _walk(full_config):
+        pause = node.get("lvgl.pause")
+        if isinstance(pause, dict) and pause.get("show_snow"):
+            found.append("lvgl.pause with show_snow (snow is drawn outside LVGL's flush)")
+        resume = node.get("component.resume")
+        if isinstance(resume, dict) and str(resume.get("id")) == display_id:
+            # start_poller() with the action's interval; without one the display keeps its own
+            # (never, or it was already found above).
+            if "update_interval" in resume and not _never(resume.get("update_interval")):
+                found.append(f"component.resume on {display_id} with an update_interval")
+        if node.get("update_when_display_idle"):
+            # LVGL then calls every display's update() itself after each refresh (draw_end_()).
+            found.append("lvgl update_when_display_idle (LVGL calls the display's update())")
+        update = node.get("component.update")
+        if isinstance(update, dict) and str(update.get("id")) == display_id:
+            found.append(f"component.update on {display_id}")
+        elif update is not None and not isinstance(update, dict) and str(update) == display_id:
+            found.append(f"component.update on {display_id}")
+    return found
+
+
+# The pulse sprites' share of the PSRAM left past the reserve and the bake (D-053, D-082).
+SPRITE_MEMORY_SHARE_DEFAULT = 75
+SPRITE_MEMORY_SHARE_MIN = 50
+# The top bound keeps a tenth of the spare (beyond the 6 MiB reserve) for what allocates PSRAM
+# after boot: LVGL's objects (the overlay, history graphs) and ESPHome. One failed PSRAM
+# allocation moves ESPHome's LVGL allocator to internal RAM for good (AGENTS.md 6.1), and the
+# panel's lowest free has run 1-3 MiB under its steady figure.
+SPRITE_MEMORY_SHARE_MAX = 90
+
+
+def sprite_memory_share(value: Any) -> int:
+    """`sprite_memory_share`: a whole percent within the bounds above, else ValueError."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("sprite_memory_share is a whole percent")
+    if not SPRITE_MEMORY_SHARE_MIN <= value <= SPRITE_MEMORY_SHARE_MAX:
+        raise ValueError(
+            f"sprite_memory_share must be {SPRITE_MEMORY_SHARE_MIN}..{SPRITE_MEMORY_SHARE_MAX} "
+            f"(percent of the PSRAM left past the reserve and the map bake)"
+        )
+    return value

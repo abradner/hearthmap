@@ -28,6 +28,9 @@ hearthmap:
   # blitter: software       or ppa: large fills, blends and copies on the ESP32-P4's PPA (D-057)
   # present: false          true (with display_id): animated tiles skip LVGL's refresh (D-058)
   # display_id: ...         the display LVGL draws to (needed by present)
+  # sprite_memory_share: 75 pulse sprites' percent of PSRAM spare past reserve and bake (50..90, D-082)
+  # presenter_task: true    with present: frames pushed by a task on the other core (D-082);
+  #                         no other display writers then, including from lambdas
   # internal_ram_floor: 64kB  below it: a warning, and pulse sprite builds pause (0: off, D-064)
   # diagnostics: false      true: a 10 s hosted Wi-Fi link report on the UART (D-063)
   # pulse_sprites: animated still or off: bisecting aids for the Wi-Fi link fault (D-063)
@@ -236,13 +239,15 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 |---|---|---|
 | Heat image, map area 864 x 720 RGB565: one buffer per enabled layer plus one to draw into, while 6 MiB of PSRAM stays free (D-055); at least two | up to 5 x 1,244,160 B | PSRAM (memory port, D-064) |
 | Map bake (walls and labels, 3 B per map pixel, D-055) | about 1,870,000 B | PSRAM (memory port) |
-| Pulse sprites (D-053): every frame, capture and table of every pulse, within three quarters of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites`) | as used | PSRAM (memory port) |
+| Pulse sprites (D-053): every frame, capture and table of every pulse, within `sprite_memory_share` percent (default 75, 50..90) of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites (P% of ...)`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
 | History samples (D-081): 674 B per series (337 two-byte buckets; each plant's moisture, each climate pin's temperature and humidity), one block | 31,004 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
 | History bookkeeping: one 80 B record per series, the two graphs' 520 columns (2 x 1,040 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |
 | Overlay graph images, 536 x 192 and 536 x 56 RGB565 | 205,824 B + 60,032 B, when first shown | PSRAM (memory port) |
 | Overlay sparkline image, 584 x 72 RGB565, taken the first time a history is shown | 85,264 B | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
+| Presenter task stack (`present: true` on two cores, D-082) | 8,192 B | internal, taken only above the RAM floor plus margin |
+| Present table and the player's copy of it (`present: true`, D-082): a few dozen bytes per tile piece | about 20 KiB at 30 pulsing pins | PSRAM (memory port) |
 | esp-hosted SDIO packet pool, with `esp32_hosted` over SDIO (D-065) | 47,616 B | internal, DMA-capable, reserved when the link starts |
 | Photos: 5 photos x (128, 52, 44 px) RGB565 | 210,240 B | flash (rodata) |
 | `HeatField` x 2 (48 x 40 x 8 B), `RoomMask`, 4 colour tables (core's own vectors) | about 37,000 B | heap (PSRAM above 16 KiB per block, D-037) |
@@ -307,6 +312,20 @@ Measured on the panel with `tools/bench` (its README has every number):
   the CPU and handed to the display, 0.17 ms for 64 x 64 against about 1 ms for an LVGL refresh,
   whenever `present_check()` allows; otherwise the tile is invalidated as before (D-058). Every
   pulse frame goes this way when it is on: ring tiles and the outline grid's cells (D-053).
+  Since D-082 a tile piece is checked once and admitted to a present table; a frame player then
+  pushes each admitted piece's frame chosen from the clock (neighbours that change together in
+  one push of up to 128 x 128), from a task on the other core (`presenter_task: true`, the
+  default) or from `loop()` (`false`, or a single-core chip). Any LVGL invalidation touching a
+  piece revokes it, and LVGL's flushes and the player share one lock on the display bus. That lock
+  covers LVGL's flushes only: if the build finds anything else drawing to that display from the
+  main loop (`lvgl.pause` with `show_snow`, an `update_interval` other than `never`, a
+  `component.update` on it, a `component.resume` on it with an interval, `lvgl:
+  update_when_display_idle`), it turns `presenter_task` off with a warning. Once the component's
+  next `loop()` sees LVGL paused it revokes every piece, and nothing is pushed again until LVGL
+  resumes; between the pause and that pass (and for a push already in flight then) the presenter
+  task can still push (D-082). The build reads YAML keys only: with the presenter task on, nothing else may
+  draw to that display, including from lambdas (no lambda that pauses LVGL with snow or calls the
+  display's `update()`); otherwise set `presenter_task: false`.
 - Not used, with reasons: LVGL's own PPA draw unit and ESP-IDF 6 (D-060), PIE SIMD (D-057).
 
 `dump_config` logs `hearthmap blitter: <kind>, present: <state>, stall monitor: <state>`.
@@ -332,7 +351,9 @@ many small buffers the link died with nothing in the log (D-063). So:
   network does not) until free RAM is back above the floor plus a quarter of it. `0` turns the
   guard off. The boot log has the same figures, and every perf window adds a second line,
   `perf mem: internal <K> KiB (lowest <K> KiB), largest DMA block <K> KiB|not probed | ui in
-  psram <K> KiB, refused <n> | sprite builds on|paused | heap probe max <us> us`.
+  psram <K> KiB, refused <n> | sprite builds on|paused | heap probe max <us> us | psram free <K>
+  KiB (lowest <K> KiB)`. The last two are PSRAM's own counters (everything in it, LVGL and
+  ESPHome included, not only hearthmap's port): the headroom a larger sprite budget would use.
 - **Counters, not walks** (`heap_probe`, D-067): the once-a-second check reads free and
   lowest-free (per-heap counters, no lock). A largest-free-block figure means walking the heap
   with interrupts off, which can make the panel's frame DMA miss its restart and flash the
@@ -445,7 +466,9 @@ perf 5000 ms: loop 41/s, gap max 380 ms | lvgl 12 refr, 2900 ms (58%), max 402 m
   band repaint, and otherwise (animation: pulse sprites).
 - `sprites`: pulse frames shown per second (a ring's frame, or a room outline's step), `rate /N`
   when memory holds only 1/N of the frames per cycle (1 is full rate: rings 30 frames/s, outlines
-  15 steps/s; N is 1, 2, 4 or 8), frames skipped because the loop was late, `not ready` frames
+  15 steps/s; N is 1, 1.33, 2, 4 or 8: 1.33 keeps 36 ring frames a cycle, 22.7 frames/s; the log
+  line `pulse sprites: rate step ...` says which, the budget and what each step needs, whenever
+  it changes), frames skipped because the loop was late, `not ready` frames
   held back because their set was incomplete or the clock asked for one outside it (always 0
   unless something is wrong), `canary` frame sets found written outside their bounds since boot
   (checked once a second, with an ERROR log the first time; always 0 unless something is wrong), the memory the sprites hold, time
@@ -458,6 +481,31 @@ perf 5000 ms: loop 41/s, gap max 380 ms | lvgl 12 refr, 2900 ms (58%), max 402 m
   set), `press` and `click` are LVGL's own input events on this display; `read>press` is the
   worst time from a read to LVGL seeing the press; `click>drawn` the worst time from a click to
   the end of the first refresh after the component applied it, with the number of clicks timed.
+
+A fourth line (its own because the first is close to the logger's 512-byte buffer) follows every
+pulse frame to the panel:
+
+```
+perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, 11204 kpx, rotate 257 ms, draw 208 ms | checks 2740, 3900 ms | frames on main 4400 ms | unaccounted 120 ms
+```
+
+- `by`: the task that pushed (`main`, or the presenter task and its core).
+- `pushes`: `Display::draw_pixels_at` calls the presenter made, their total time, mean and longest
+  (rotation and draw together), the pixels pushed, and the two parts apart: `rotate` (undoing
+  LVGL's rotation into the push buffer) and `draw` (inside `draw_pixels_at`).
+- `checks`: `present_check()` calls (the LVGL-side conditions for a present, D-058) and their
+  time.
+- `frames on main`: all of `Screen::show_due_frames()` on the main loop, checks and pushes
+  included.
+- `unaccounted`: the window less what the lines account for on the main loop (`hm view`, `hm
+  heat`, LVGL's refreshes, `frames`, `frames on main` and the previous window's logging): other
+  components, ESPHome's own loop and its idle wait.
+- With the frame player (D-082), appended: `player N ticks, F frames, S skipped, R refused, X
+  restarts` (piece frames pushed, frames the clock passed between two pushes of a piece, pushes
+  the presenter refused, pushes abandoned because the table changed mid-tick), then `admitted A,
+  batches B, stack free N B` (pieces checked and admitted in the window, batches planned, and
+  the presenter task's stack never touched; 0 without the task). `checks` then counts admissions
+  and refusals, not frames.
 
 First reading (c182d6b, real config of the panel-sized shape, temperature layer, nobody
 touching): `loop 13/s, gap max 86 ms | lvgl 64 refr, 3902 ms (76%), max 67 ms, flush 989 ms in

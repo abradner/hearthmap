@@ -31,6 +31,32 @@ struct PerfWork {
   std::uint32_t log_us = 0;
 };
 
+/// Where pulse frames went on their way to the panel in one window: the fourth line. Its own
+/// line because the first is already close to ESPHome's 512-byte logger buffer.
+struct PerfPresent {
+  std::uint32_t window_ms = 0;
+  const char* by = "main";           ///< the task that pushed: "main", or "presenter core N"
+  std::uint32_t pushes = 0;          ///< Display pushes (one draw_pixels_at each)
+  std::uint64_t px = 0;              ///< pixels pushed
+  std::uint64_t rotate_us = 0;       ///< undoing LVGL's rotation into the push buffer
+  std::uint64_t draw_us = 0;         ///< inside draw_pixels_at
+  std::uint32_t max_us = 0;          ///< the longest single push, rotate and draw together
+  std::uint32_t checks = 0;          ///< present_check() calls
+  std::uint64_t check_us = 0;        ///< in present_check()
+  std::uint64_t frames_us = 0;       ///< in Screen::show_due_frames() on the main loop, all of it
+  std::uint32_t unaccounted_us = 0;  ///< see PerfStats::unaccounted_us()
+  // The frame player (D-082), when present is on: appended after `unaccounted`.
+  bool player = false;
+  std::uint32_t player_ticks = 0;
+  std::uint32_t player_frames = 0;   ///< piece frames pushed
+  std::uint32_t player_skipped = 0;  ///< frames the clock passed between two pushes of a piece
+  std::uint32_t player_refused = 0;  ///< pushes the presenter refused (0 unless something is wrong)
+  std::uint32_t player_restarts = 0;  ///< pushes abandoned for a table change mid-tick
+  std::uint32_t admitted = 0;         ///< pieces checked and admitted to the table
+  std::uint32_t batches = 0;          ///< batches planned, at the window's end
+  std::uint32_t task_stack_free = 0;  ///< the presenter task's stack never used (0: no task)
+};
+
 /// One window's totals. Times in microseconds unless the name says ms.
 struct PerfWindow {
   std::uint32_t window_ms = 0;  ///< Length of the window this covers.
@@ -75,6 +101,7 @@ struct PerfWindow {
   /// Capturing sprite backgrounds and composing their frames (prepare steps, inside hm heat).
   std::uint32_t sprite_prepare_us = 0;
   std::uint32_t sprite_divisor = 1;     ///< frames per cycle divided by this to fit memory
+  std::uint32_t sprite_rate3 = 0;       ///< the same in thirds (4: 4/3); 0: use sprite_divisor
   std::uint32_t sprite_not_ready = 0;   ///< frames held back in the window (set incomplete)
   std::uint32_t sprite_canary = 0;      ///< frame sets found written out of bounds, since boot
   std::uint32_t presented = 0;          ///< pulse frames put on the panel directly (D-058)
@@ -91,6 +118,8 @@ struct PerfWindow {
   std::uint32_t bulk_kib = 0;           ///< the UI's bulk storage held through the port
   std::uint32_t bulk_refused = 0;       ///< port allocations refused, since boot
   bool sprites_paused = false;          ///< the internal-RAM guard has paused sprite builds
+  std::uint32_t psram_free_kib = 0;     ///< PSRAM free now (a counter, D-067)
+  std::uint32_t psram_min_kib = 0;      ///< the lowest PSRAM free since boot
 };
 
 class PerfStats {
@@ -140,6 +169,17 @@ class PerfStats {
   /// The worker line: `perf work: worker core 1, busy 812 ms (16%), 40 jobs, 2 cancelled, stack
   /// free 5120 B | sprite sets 12 built, 60 kept, 1 discarded | perf log 950 us`.
   static std::size_t format_work(const PerfWork& w, char* out, std::size_t size);
+  /// The present line: `perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us,
+  /// 11204 kpx, rotate 257 ms, draw 208 ms | checks 2736, 3900 ms | frames on main 4400 ms |
+  /// unaccounted 120 ms`, then with the player: `| player 625 ticks, 2900 frames, 12 skipped,
+  /// 0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B`.
+  static std::size_t format_present(const PerfPresent& p, char* out, std::size_t size);
+  /// The main loop's time in the window that none of the lines accounts for: the window less
+  /// the component's own work (view, heat), LVGL's refreshes, choosing sprite frames, showing
+  /// them (`frames_us`) and the previous window's logging (`log_us`). What is left is other
+  /// components, ESPHome's own loop and its idle wait; 0 if the parts add up to more.
+  static std::uint32_t unaccounted_us(const PerfWindow& w, std::uint64_t frames_us,
+                                      std::uint32_t log_us);
 
  private:
   std::uint32_t window_ms_;

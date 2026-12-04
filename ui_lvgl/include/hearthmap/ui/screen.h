@@ -20,6 +20,7 @@
 
 #include "hearthmap/config.h"
 #include "hearthmap/ui/fonts.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/ports.h"
 #include "hearthmap/ui/present.h"
 #include "hearthmap/ui/sprite_composer.h"
@@ -85,6 +86,13 @@ struct ScreenDeps {
   /// used by this Screen alone, outliving it. nullptr: inline, a step per prepare_step(), as
   /// before. Captures always happen in prepare_step(), on the caller (they render through LVGL).
   Worker* worker = nullptr;
+  /// Optional: where deferred pulse frames are admitted once checked (D-082), instead of being
+  /// checked and presented one by one; a FramePlayer over the same table pushes them. Outlives
+  /// the Screen, which sizes it (PresentTable::reserve) and revokes everything in it before it
+  /// frees anything a piece points at. Its lock must be the one the player and LVGL's flushes
+  /// take. The Screen also revokes every piece an LVGL invalidation touches, from a display
+  /// event callback registered at construction: register any rounder before it.
+  PresentTable* present_table = nullptr;
 };
 
 /// How pulse sprites run (Screen::set_pulse_mode()).
@@ -101,7 +109,13 @@ struct PulseCounters {
   std::uint64_t frame_us = 0;       ///< composing frames, in LVGL's timer (with ScreenDeps::micros)
   std::uint64_t prepare_us = 0;     ///< in prepare_step() (with ScreenDeps::micros)
   std::uint32_t frame_divisor = 1;  ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
-  std::uint32_t not_ready = 0;      ///< frames held back: set incomplete, or index out of range
+  /// The rate step in thirds of a divisor: 3 full (48 ring frames a cycle, 30/s), 4 for 4/3
+  /// (36, 22.7/s), 6, 12, 24. frame_divisor is this / 3, rounded down.
+  std::uint32_t frame_rate3 = 3;
+  /// What every step (3, 4, 6, 12, 24) would hold at its peak now, and the budget (D-053).
+  std::array<std::size_t, 5> need_bytes{};
+  std::size_t budget_bytes = 0;
+  std::uint32_t not_ready = 0;       ///< frames held back: set incomplete, or index out of range
   std::uint32_t alloc_failures = 0;  ///< sprite buffers the memory port refused (D-064)
   bool builds_paused = false;        ///< Screen::set_sprite_builds_paused() is in force
   std::uint32_t sets_built = 0;      ///< frame sets composed and adopted
@@ -172,7 +186,10 @@ class Screen {
  public:
   /// Builds the tree under `parent` (normally lv_screen_active()), at the parent's origin, sized
   /// to config.canvas. `config` must outlive the Screen. `heat_image` describes the caller's
-  /// RGB565 buffer (HeatRasterizer's size); the Screen shows it but never writes it.
+  /// RGB565 buffer (HeatRasterizer's size); the Screen shows it but never writes it. The parent
+  /// must not move afterwards: the pulse sprites' captures, the map bake and the pieces a
+  /// present table holds are in display coordinates taken here. If it does move, no piece is
+  /// admitted to the present table any more (every frame falls back to invalidation).
   Screen(lv_obj_t* parent, const Config& config, const lv_image_dsc_t* heat_image, ScreenDeps deps);
   ~Screen();
   Screen(const Screen&) = delete;
@@ -213,10 +230,22 @@ class Screen {
     std::uint32_t invalidated = 0;
     /// Per PresentBlock value, how often it stopped a present.
     std::array<std::uint32_t, 16> blocked{};
+    /// present_check() calls and the time in them, the time in Presenter::present() and the
+    /// pixels it accepted, and the whole of show_due_frames() (times with ScreenDeps::micros).
+    std::uint32_t checks = 0;
+    std::uint64_t check_us = 0;
+    std::uint64_t present_us = 0;
+    std::uint64_t presented_px = 0;
+    std::uint64_t elapsed_us = 0;
+    /// With a present table: pieces checked and admitted to it (counted in `presented` too,
+    /// which then also counts frames of pieces already admitted, pushed by the player).
+    std::uint32_t admitted = 0;
+    std::uint32_t batches = 0;  ///< batches planned, the last time membership changed
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows
   /// them (D-058): call it from the main loop, outside LVGL callbacks. Without (the default),
-  /// each frame is shown by invalidating its tile at once.
+  /// each frame is shown by invalidating its tile at once. Turning it off revokes every admitted
+  /// piece and shows the frames already listed that way too, so none is admitted again.
   void set_frames_deferred(bool deferred);
   /// For bisecting a fault on the panel, not for normal use (D-063). Animated (the default) is
   /// the normal behaviour. Still composes and keeps every frame as usual but never advances them:
@@ -229,6 +258,9 @@ class Screen {
   void set_sprite_builds_paused(bool paused);
   /// Shows every pulse frame chosen since the last call through `presenter` (present_check() and
   /// show_tile_frame(); an invalidation where it cannot present). Adds to `tally` when given.
+  /// With ScreenDeps::present_table a piece is instead checked once and admitted to the table
+  /// (the player pushes it from then on), and its later frames only move its descriptor until
+  /// something revokes it; batches are replanned for `presenter` when admission changed.
   void show_due_frames(Presenter& presenter, ShownFrames* tally = nullptr);
 
   /// The walls and labels have been rendered for baking (by prepare_step()).

@@ -32,6 +32,7 @@
 
 #include "app.h"
 #include "headless.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/worker_thread.h"
 #include "scenarios.h"
@@ -220,16 +221,26 @@ using namespace hearthmap::host::test;
 
 namespace {
 
-void long_walk(hearthmap::ui::Worker* worker) {
+void long_walk(hearthmap::ui::Worker* worker, bool present_table = false) {
   HeapCounter& heap = counter();
   heap.trace = std::getenv("HEARTHMAP_HEAP_TRACE") != nullptr;
   CountingBulk bulk;
   ui::set_bulk_memory(&bulk);  // the embedder installs its port before it builds the UI
+  // Whatever ends the walk (a failed REQUIRE included), the port goes back to the system's once
+  // everything below has given its memory back: `bulk` dies with this frame.
+  struct RestorePort {
+    ~RestorePort() { ui::set_bulk_memory(nullptr); }
+  } restore_port;
   {
     Scenario s = panel_like();
     HeadlessDisplay display(1280, 800);
     SizedPhotos photos;
-    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory, worker);
+    // With a present table (D-082) the panel's frame player runs too, inline as on one core: the
+    // table and the player's copy of it come from the port, and a tick allocates nothing.
+    ui::NoBusLock bus;
+    ui::PresentTable table(bus);
+    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory, worker,
+            present_table ? &table : nullptr);
     // A week of moisture for every plant, so each overlay the walk opens draws a sparkline
     // (D-081): its pixels must come from the port too.
     {
@@ -246,6 +257,8 @@ void long_walk(hearthmap::ui::Worker* worker) {
     std::size_t sparklines = 0;
     app.screen().set_frames_deferred(true);
     Accepting presenter;
+    ui::FramePlayer player(table, presenter);
+    if (present_table) REQUIRE(player.ok());
     std::uint32_t t = 0;
     // The panel's main loop, ms at a time: LVGL's timers, the frames they chose, a slice of
     // sprite preparation.
@@ -254,6 +267,7 @@ void long_walk(hearthmap::ui::Worker* worker) {
         display.set_time_ms(t);
         display.run_timers();
         app.screen().show_due_frames(presenter);
+        if (present_table) player.tick(t);
         for (int i = 0; i < 40 && app.screen().prepare_step(); ++i) {
         }
         // A second thread works in real time: let it keep up with the simulated clock.
@@ -363,6 +377,7 @@ void long_walk(hearthmap::ui::Worker* worker) {
     // The walk did the work the budget is about, and that work went through the port.
     CHECK(sprite_peak > 1024U * 1024U);
     CHECK(sparklines == 3U);
+    if (present_table) CHECK(player.stats().pushes > 100U);  // the player really pushed
     CHECK(bulk.peak > bulk_baseline + 1024U * 1024U);
   }
   ui::set_bulk_memory(nullptr);
@@ -381,6 +396,12 @@ TEST_CASE("memory: the UI's bulk storage stays off the default heap through a lo
 TEST_CASE("memory: with sprites built on a worker thread, the default heap's budget still holds") {
   hearthmap::ui::ThreadWorker worker;
   long_walk(&worker);
+}
+
+// The same walk with the present table and the frame player (D-082): the same budget.
+TEST_CASE(
+    "memory: with the present table and frame player, the default heap's budget still holds") {
+  long_walk(nullptr, true);
 }
 
 namespace {

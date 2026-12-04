@@ -242,6 +242,8 @@ int main() {
   f.bulk_refused = 2;
   f.sprites_paused = true;
   f.heap_probe_max_us = 1840;
+  f.psram_free_kib = 9216;
+  f.psram_min_kib = 8800;
   char line[640];
   const std::size_t n = PerfStats::format(f, line, sizeof(line));
   std::printf("%s\n", line);
@@ -252,12 +254,27 @@ int main() {
   CHECK(std::strstr(line, "sprites 310 frames/s (rate /2), 0 dropped, 3 not ready, 0 canary") != nullptr);
   CHECK(std::strstr(line, "present 1500 / fallback 50 (covered)") != nullptr);
   CHECK(n < 512);  // ESPHome's logger buffer: one line at the schema's sizes
+  {
+    // The 4/3 step (36 ring frames a cycle): the rate field says /1.33, not a whole divisor.
+    PerfWindow g = f;
+    g.sprite_divisor = 1;
+    g.sprite_rate3 = 4;
+    char l2[640];
+    PerfStats::format(g, l2, sizeof(l2));
+    CHECK(std::strstr(l2, "frames/s (rate /1.33),") != nullptr);
+    g.sprite_divisor = 2;
+    g.sprite_rate3 = 6;
+    PerfStats::format(g, l2, sizeof(l2));
+    CHECK(std::strstr(l2, "frames/s (rate /2),") != nullptr);
+  }
   const std::size_t m = PerfStats::format_memory(f, line, sizeof(line));
   std::printf("%s\n", line);
   CHECK(m == std::strlen(line));
   CHECK(std::strstr(line, "perf mem: internal 180 KiB (lowest 150 KiB), largest DMA block 31 KiB "
                           "| ui in psram 9000 KiB, refused 2 | sprite builds paused "
                           "| heap probe max 1840 us") != nullptr);
+  // PSRAM free now and its lowest since boot (counters): what a larger sprite budget would use.
+  CHECK(std::strstr(line, "| heap probe max 1840 us | psram free 9216 KiB (lowest 8800 KiB)") != nullptr);
   CHECK(m < 512);
   // Counters only: the line says the block was not probed, never a 0.
   f.dma_largest_probed = false;
@@ -284,6 +301,69 @@ int main() {
     CHECK(std::strstr(line, "perf work: worker core 1, busy 812 ms (16%), 40 jobs, 2 cancelled, "
                             "stack free 5120 B | sprite sets 12 built, 60 kept, 1 discarded | perf log 950 us") != nullptr);
     CHECK(PerfStats::format_work(k, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
+  }
+  {
+    // The present line: every push timed, rotate and draw apart, the checks, and what the
+    // main loop spent that no line accounts for.
+    hearthmap_device::PerfPresent pr;
+    pr.window_ms = 5000;
+    pr.by = "main";
+    pr.pushes = 2736;
+    pr.px = 11204000;
+    pr.rotate_us = 257000;
+    pr.draw_us = 208400;
+    pr.max_us = 912;
+    pr.checks = 2740;
+    pr.check_us = 3900000;
+    pr.frames_us = 4400000;
+    pr.unaccounted_us = 120500;
+    const std::size_t q = PerfStats::format_present(pr, line, sizeof(line));
+    std::printf("%s\n", line);
+    CHECK(q == std::strlen(line));
+    CHECK(std::strstr(line, "perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, "
+                            "11204 kpx, rotate 257 ms, draw 208 ms | checks 2740, 3900 ms "
+                            "| frames on main 4400 ms | unaccounted 120 ms") != nullptr);
+    CHECK(q < 400);
+    CHECK(std::strstr(line, "player") == nullptr);  // no player: nothing appended
+    // With the frame player (D-082): its counters appended, the line still inside the logger.
+    pr.player = true;
+    pr.player_ticks = 625;
+    pr.player_frames = 2900;
+    pr.player_skipped = 12;
+    pr.player_refused = 0;
+    pr.player_restarts = 1;
+    pr.admitted = 40;
+    pr.batches = 9;
+    pr.task_stack_free = 5120;
+    pr.by = "presenter core 1";
+    const std::size_t q2 = PerfStats::format_present(pr, line, sizeof(line));
+    std::printf("%s\n", line);
+    CHECK(q2 == std::strlen(line));
+    CHECK(std::strstr(line, "perf present: by presenter core 1, 2736 pushes") != nullptr);
+    CHECK(std::strstr(line, "| unaccounted 120 ms | player 625 ticks, 2900 frames, 12 skipped, "
+                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B") != nullptr);
+    CHECK(q2 < 470);
+    char mid[200];
+    CHECK(PerfStats::format_present(pr, mid, sizeof(mid)) == sizeof(mid) - 1);  // truncated, terminated
+    pr.player = false;
+    pr.by = "main";
+    pr.pushes = 0;  // no division by zero
+    PerfStats::format_present(pr, line, sizeof(line));
+    CHECK(std::strstr(line, "0 pushes, 465 ms, mean 0 us") != nullptr);
+    CHECK(PerfStats::format_present(pr, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
+
+    // Unaccounted: the window less everything the lines account for on the main loop.
+    PerfWindow u;
+    u.window_ms = 5000;
+    u.own_view = 48000;
+    u.own_heat = 22000;
+    u.refresh_total = 300000;
+    u.sprite_frame_us = 28000;
+    CHECK(PerfStats::unaccounted_us(u, 4400000, 2000) ==
+          5000000u - 48000u - 22000u - 300000u - 28000u - 4400000u - 2000u);
+    CHECK(PerfStats::unaccounted_us(u, 6000000, 0) == 0);  // never negative
+    u.window_ms = 0;
+    CHECK(PerfStats::unaccounted_us(u, 0, 0) == 0);
   }
   CHECK(PerfStats::format(f, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
   CHECK(PerfStats::format_memory(f, tiny, sizeof(tiny)) == 7 && tiny[7] == '\0');
@@ -1483,10 +1563,101 @@ int main() {
   to_native(ref.data(), src.data(), w, x, y, w, h, 1, nw, nh);
   if (out != ref) { std::printf("FAIL stride\n"); ++failures; }
   if (to_native(out.data(), src.data(), w, x, y, w, h, 2, nw, nh).w != 0) { std::printf("FAIL 180\n"); ++failures; }
+  // A batch (D-082): three parts that tile the block, each from its own buffer at its own
+  // stride, rotate to exactly the block rotated whole, at every handled rotation.
+  for (int turns : {0, 1, 3}) {
+    std::vector<uint16_t> whole(w * h), parts(w * h, 0);
+    NativeBlock wb = to_native(whole.data(), src.data(), w, x, y, w, h, turns, nw, nh);
+    NativeBlock pb = native_block(x, y, w, h, turns, nw, nh);
+    if (wb.x != pb.x || wb.y != pb.y || wb.w != pb.w || wb.h != pb.h) { std::printf("FAIL block %d\n", turns); ++failures; }
+    // Left 5 columns; the right 8 columns split at row 3; each copied out with its own stride.
+    struct P { int ox, oy, pw, ph; } ps[] = {{0, 0, 5, h}, {5, 0, 8, 3}, {5, 3, 8, h - 3}};
+    for (const P& p : ps) {
+      std::vector<uint16_t> own((p.pw + 2) * p.ph, 0xEEEE);
+      for (int r = 0; r < p.ph; ++r)
+        for (int c = 0; c < p.pw; ++c) own[r * (p.pw + 2) + c] = src[(p.oy + r) * w + p.ox + c];
+      if (!to_native_part(parts.data(), w, h, own.data(), p.pw + 2, p.ox, p.oy, p.pw, p.ph, turns)) {
+        std::printf("FAIL part refused %d\n", turns); ++failures;
+      }
+    }
+    if (parts != whole) { std::printf("FAIL parts differ from whole at %d turns\n", turns); ++failures; }
+  }
+  {
+    std::vector<uint16_t> buf(w * h);
+    if (to_native_part(buf.data(), w, h, src.data(), w, 9, 0, 5, h, 1)) { std::printf("FAIL outside\n"); ++failures; }
+    if (to_native_part(buf.data(), w, h, src.data(), w, 0, 0, w, h, 2)) { std::printf("FAIL part 180\n"); ++failures; }
+  }
   std::printf("%d failures\n", failures);
   return failures;
 }
 """
+
+
+PRESENT_GATE_TEST = r"""
+#include <cstdio>
+#include "present_gate.h"
+using esphome::hearthmap_panel::PresentGate;
+int main() {
+  int failures = 0;
+  PresentGate g;
+  if (!g.open() || g.update(false) || !g.open()) { std::printf("FAIL running\n"); ++failures; }
+  if (!g.update(true)) { std::printf("FAIL pause not reported\n"); ++failures; }  // revoke now
+  if (g.open()) { std::printf("FAIL open while paused\n"); ++failures; }
+  if (g.update(true)) { std::printf("FAIL pause reported twice\n"); ++failures; }
+  if (g.update(false) || !g.open()) { std::printf("FAIL resume\n"); ++failures; }
+  if (!g.update(true)) { std::printf("FAIL second pause\n"); ++failures; }
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_present_gate_revokes_once_on_pause_and_reopens(tmp_path):
+    (tmp_path / "gate_test.cpp").write_text(PRESENT_GATE_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "gate_test.cpp")], [COMPONENT])
+    assert "0 failures" in out
+
+
+SPRITE_BUDGET_TEST = r"""
+#include <cstdio>
+#include <cstddef>
+#include <initializer_list>
+#include "sprite_budget.h"
+using esphome::hearthmap_panel::sprite_budget_bytes;
+int main() {
+  int failures = 0;
+  const std::size_t reserve = 6U * 1024U * 1024U, bake = 2030U * 1024U;
+  // At 75 the budget is exactly what the fixed three quarters gave, for every spare size.
+  for (std::size_t spare = 0; spare < 40000; spare += 7) {
+    for (std::size_t big : {std::size_t{0}, std::size_t{13841U * 1024U}}) {
+      const std::size_t free_psram = reserve + bake + big + spare;
+      const std::size_t s = big + spare;
+      const std::size_t old = s / 4U * 3U > 256U * 1024U ? s / 4U * 3U : 256U * 1024U;
+      if (sprite_budget_bytes(free_psram, reserve, bake, 75) != old) {
+        std::printf("FAIL 75 at spare %zu\n", s);
+        ++failures;
+        break;
+      }
+    }
+  }
+  // The panel (2026-12-03): 10,381 KiB at 75 means about 13,841 KiB spare; 85 gives about 11,765.
+  const std::size_t free_psram = reserve + bake + 13841U * 1024U;
+  const std::size_t at75 = sprite_budget_bytes(free_psram, reserve, bake, 75) / 1024U;
+  const std::size_t at85 = sprite_budget_bytes(free_psram, reserve, bake, 85) / 1024U;
+  if (at75 != 10380 && at75 != 10381) { std::printf("FAIL panel 75: %zu\n", at75); ++failures; }
+  if (at85 < 11760 || at85 > 11770) { std::printf("FAIL panel 85: %zu\n", at85); ++failures; }
+  // Nothing spare: the floor of 256 KiB, whatever the share.
+  if (sprite_budget_bytes(reserve, reserve, bake, 90) != 256U * 1024U) { std::printf("FAIL floor\n"); ++failures; }
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_sprite_budget_share(tmp_path):
+    (tmp_path / "budget_test.cpp").write_text(SPRITE_BUDGET_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "budget_test.cpp")], [COMPONENT])
+    assert "0 failures" in out
 
 
 def test_panel_rotation_matches_the_lvgl_component(tmp_path):

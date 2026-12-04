@@ -171,11 +171,19 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc) {
 }
 
 TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint16_t* frame,
-                          Presenter& presenter, PresentBlock* why) {
+                          Presenter& presenter, PresentBlock* why, ShowTiming* timing) {
+  auto now = [timing]() -> std::uint32_t {
+    return timing != nullptr && timing->micros != nullptr ? timing->micros() : 0U;
+  };
   // The image cache is off in these builds (components/hearthmap/README.md), so pointing the
   // descriptor at new pixels is all LVGL needs to draw them on its next repaint.
   dsc.data = reinterpret_cast<const std::uint8_t*>(frame);
+  const std::uint32_t t0 = now();
   const PresentBlock verdict = present_check(image, dsc);
+  if (timing != nullptr) {
+    ++timing->checks;
+    timing->check_us += now() - t0;
+  }
   if (why != nullptr) *why = verdict;
   if (verdict == PresentBlock::Ok) {
     lv_area_t a;
@@ -183,7 +191,15 @@ TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint1
     // A tile's piece reads its rows out of the whole tile's frame: the stride is the tile's.
     const View565 tile{frame, static_cast<int>(dsc.header.w), static_cast<int>(dsc.header.h),
                        static_cast<int>(dsc.header.stride / 2U)};
-    if (presenter.present(a.x1, a.y1, tile)) return TileShown::Presented;
+    const std::uint32_t t1 = now();
+    const bool shown = presenter.present(a.x1, a.y1, tile);
+    if (timing != nullptr) {
+      timing->present_us += now() - t1;
+      if (shown)
+        timing->presented_px +=
+            static_cast<std::uint64_t>(tile.w) * static_cast<std::uint64_t>(tile.h);
+    }
+    if (shown) return TileShown::Presented;
   }
   if (image != nullptr) lv_obj_invalidate(image);
   return TileShown::Invalidated;

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/sprite_composer.h"
 #include "hearthmap/ui/theme.h"
@@ -51,13 +52,20 @@ struct PulseBudget {
 };
 
 struct PulseStats {
-  std::uint32_t frames = 0;          ///< Frames shown since construction.
-  std::uint32_t dropped = 0;         ///< Ring frames skipped because the clock moved on.
-  std::uint32_t captures = 0;        ///< Tiles captured since construction.
-  std::size_t tile_bytes = 0;        ///< Memory held by tiles, frames and tables now.
-  std::size_t rings_shown = 0;       ///< Rings with frames now.
-  std::size_t rooms_animated = 0;    ///< Room outlines with frames now.
-  std::uint32_t frame_divisor = 1;   ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
+  std::uint32_t frames = 0;         ///< Frames shown since construction.
+  std::uint32_t dropped = 0;        ///< Ring frames skipped because the clock moved on.
+  std::uint32_t captures = 0;       ///< Tiles captured since construction.
+  std::size_t tile_bytes = 0;       ///< Memory held by tiles, frames and tables now.
+  std::size_t rings_shown = 0;      ///< Rings with frames now.
+  std::size_t rooms_animated = 0;   ///< Room outlines with frames now.
+  std::uint32_t frame_divisor = 1;  ///< 1: full frame rate; 2, 4, 8: fewer frames to fit memory
+  /// The rate step as thirds of a divisor (frame time x 3 / the full rate's): 3 full, 4 for
+  /// 4/3 (36 ring frames a cycle), 6, 12, 24. frame_divisor is this / 3, rounded down.
+  std::uint32_t frame_rate3 = 3;
+  /// need_at() for every step of the ladder (kRateLadder3 order), now: what each would hold at
+  /// its peak. And the budget they are judged against.
+  std::array<std::size_t, 5> need_bytes{};
+  std::size_t budget_bytes = 0;
   std::uint32_t not_ready = 0;       ///< frames not shown: their set incomplete, or out of range.
   bool pending = false;              ///< prepare_step() has work.
   std::uint64_t frame_us = 0;        ///< Time in tick() (choosing and showing frames).
@@ -77,6 +85,9 @@ class PulseLayer {
   /// Frames per cycle may be divided by 2, 4 or 8 to fit memory. Every divided frame time must
   /// still divide the cycle, or the clock would ask for a frame past the end of a set.
   static constexpr std::uint32_t kMaxDivisor = 8;
+  /// The rate steps choose_divisor() walks, finest first, as thirds of a divisor (see
+  /// PulseStats::frame_rate3). Each frame time, base x step / 3, divides the cycle.
+  static constexpr std::array<std::uint32_t, 5> kRateLadder3 = {3, 4, 6, 12, 24};
   static constexpr std::uint32_t kTickMs = 16;  ///< ESPHome's refresh period
   static constexpr std::uint32_t kMaxInvalidationsPerTick = 20;
   static constexpr int kRingFrom = theme::kPulseRingFrom;
@@ -139,13 +150,27 @@ class PulseLayer {
     lv_obj_t* image;
     lv_image_dsc_t* dsc;
     const std::uint16_t* frame;
+    std::size_t slot;  ///< the piece's slot in a PresentTable (present_slots())
   };
   /// The frames chosen since the last call, for the embedder to show (present or invalidate).
   const BulkVector<Due>& take_due();
   /// Back on the list, for the next take_due() (the embedder ran out of invalidations).
   void requeue(const Due& d) { due_.push_back(d); }
 
+  /// Present table slots (D-082): one per piece of every tile, rings first.
+  std::size_t present_slots() const { return (rings_.size() + cells_.size()) * kMaxPieces; }
+  /// Pieces admitted to `table` are revoked before their tile moves, is re-cut, hidden, given a
+  /// new set or freed; nullptr: none (the default). Set before any piece is admitted.
+  void set_present_table(PresentTable* table) { table_ = table; }
+  /// What the player needs to push slot `slot`'s piece: where it is and the frames it plays, by
+  /// the same clock as tick(). False when the slot shows nothing now.
+  bool anim_piece(std::size_t slot, AnimPiece& out) const;
+
+  /// Diagnostics, for the perf log: counts, memory, and every rate step's need (need_at() five
+  /// times: not for the frame path).
   PulseStats stats() const;
+  /// prepare_step() has work. Cheap: what prepare_step() itself asks.
+  bool pending() const;
   /// Every tile that LVGL or a presenter may show points at a whole frame of a complete set of
   /// its own size. False, with the first problem in `why`, otherwise. For tests: walks all tiles.
   bool verify_shown(const char** why);
@@ -166,8 +191,9 @@ class PulseLayer {
     /// a piece on the bottom row of the last frame runs up to its x offset (< w) past the frames.
     BulkBuffer<std::uint16_t> px;
     std::size_t pad = 0;
-    std::uint16_t* frames() { return px.data() + kGuardWords; }
-    const std::uint16_t* frames() const { return px.data() + kGuardWords; }
+    // nullptr for a set holding nothing (an offset applied to a null pointer is undefined).
+    std::uint16_t* frames() { return px.empty() ? nullptr : px.data() + kGuardWords; }
+    const std::uint16_t* frames() const { return px.empty() ? nullptr : px.data() + kGuardWords; }
     std::size_t frame_words() const {
       return px.size() < 2 * kGuardWords + pad ? 0 : px.size() - 2 * kGuardWords - pad;
     }
@@ -310,6 +336,10 @@ class PulseLayer {
   void point(Tile& t, const std::uint16_t* frame);
   void set_src(Tile& t);
   void invalidate_tile(Tile& t);
+  /// Revokes the tile's pieces from the present table, if any: before anything about them moves
+  /// or their frames are freed (D-082).
+  void unpublish(const Tile& t);
+  std::size_t slot_of(const Tile& t, std::size_t piece) const;
   /// Removes the tile's pieces from the due list; true if any were there.
   bool drop_due(Tile& t);
   bool tile_shown(const Tile& t) const { return t.vis && t.pieces > 0 && t.pc[0].img != nullptr; }
@@ -325,7 +355,8 @@ class PulseLayer {
   void fit_cells_under(const lv_area_t& area);
   /// Admits `room` if everything fits at the coarsest rate with it; otherwise leaves it waiting.
   bool try_admit_room(std::size_t room);
-  std::size_t need_at(std::uint32_t div, bool with_rooms) const;
+  /// Peak bytes at rate step `rate3` (kRateLadder3), allocated pulses only.
+  std::size_t need_at(std::uint32_t rate3, bool with_rooms) const;
   bool fits_at_coarsest(bool with_rooms) const;
   /// Gives up a room's memory (it stays on, waiting); its cells no other room holds are freed.
   void drop_room(std::size_t room);
@@ -408,7 +439,7 @@ class PulseLayer {
   std::array<std::uint8_t, kCycleMs / kRoomStepMs> room_opa_{};  ///< per room step
   /// coverage -> alpha, per opa; all filled at construction (read by the worker).
   std::array<std::array<std::uint8_t, 256>, 256> opa_luts_{};
-  std::uint32_t divisor_ = 1;
+  std::uint32_t rate3_ = 3;  ///< the rate step in thirds (kRateLadder3)
   InlineWorker inline_worker_;
   Worker* worker_ = nullptr;
   BulkVector<RingRef> no_rings_;  ///< a cell's (empty) ring list, for tile_inputs()
@@ -424,6 +455,7 @@ class PulseLayer {
   std::size_t staging_px_ = 0;
   /// Both staging buffers at staging_px_, allocating them if a refusal left them short.
   bool ensure_staging();
+  PresentTable* table_ = nullptr;
   bool defer_ = false;
   bool frozen_ = false;
   bool paused_ = false;

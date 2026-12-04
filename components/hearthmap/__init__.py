@@ -22,6 +22,11 @@ YAML:
       # same jobs inline in loop() slices, a bisecting aid for the threading only (the jobs
       # themselves, kept sets, tile pieces and the step structure are the same either way):
       #           worker (true)
+      # with present: true, pulse frames pushed by a task on the other core (D-082), default
+      # true; false pushes them from loop() by the same player, as a single-core chip does:
+      #           presenter_task (true)
+      # the pulse sprites' share of spare PSRAM, percent 50..90 (D-082):
+      #           sprite_memory_share (75)
 
 Build-time work lives in hearthmap_codegen.py (pure Python, unit-tested); this file is only the
 ESPHome surface. See README.md for how core and ui_lvgl reach the build.
@@ -78,6 +83,8 @@ CONF_HOSTED_PACKET_POOL = "hosted_packet_pool"
 CONF_UI_STORAGE = "ui_storage"
 CONF_HISTORY_SEED = "history_seed"
 CONF_WORKER = "worker"
+CONF_PRESENTER_TASK = "presenter_task"
+CONF_SPRITE_MEMORY_SHARE = "sprite_memory_share"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -143,6 +150,14 @@ def _validate_document(config: dict) -> dict:
     return config
 
 
+def _sprite_share(value):
+    value = cv.int_(value)
+    try:
+        return gen.sprite_memory_share(value)
+    except ValueError as err:
+        raise cv.Invalid(str(err)) from err
+
+
 def _validate_present(config: dict) -> dict:
     if config[CONF_PRESENT] and CONF_DISPLAY_ID not in config:
         raise cv.Invalid("present: true needs display_id (the display LVGL draws to)", [CONF_PRESENT])
@@ -202,6 +217,13 @@ CONFIG_SCHEMA = cv.All(
             # the same jobs inline in loop() slices. It bisects the threading only: what the
             # jobs do (kept sets D-071, tile pieces D-070, their steps) is the same either way.
             cv.Optional(CONF_WORKER, default=True): cv.boolean,
+            # With `present: true`: pulse frames pushed by a task on the other core, which the
+            # main loop never waits on (D-082); `false` pushes them from loop() by the same
+            # frame player, as a single-core chip does (a bisecting aid).
+            cv.Optional(CONF_PRESENTER_TASK, default=True): cv.boolean,
+            # The pulse sprites' share of the PSRAM left past the 6 MiB reserve and the map bake,
+            # percent (D-082): more frames per cycle for less headroom.
+            cv.Optional(CONF_SPRITE_MEMORY_SHARE, default=gen.SPRITE_MEMORY_SHARE_DEFAULT): _sprite_share,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
@@ -334,6 +356,21 @@ async def to_code(config: dict) -> None:
         cg.add(var.set_ui_storage_psram(False))
     if not config[CONF_WORKER]:
         cg.add(var.set_worker_enabled(False))
+    presenter_task = config[CONF_PRESENTER_TASK]
+    if presenter_task and config[CONF_PRESENT]:
+        # The presenter task's bus lock covers LVGL's flushes only (D-082): with any other writer
+        # to the display on the main loop, the frame player runs there too.
+        writers = gen.display_writers_outside_lvgl(CORE.config, str(config[CONF_DISPLAY_ID]))
+        if writers:
+            _LOGGER.warning(
+                "hearthmap: presenter_task off: %s draws to the display outside LVGL's flush, so "
+                "pulse frames are pushed from loop() instead (D-082)",
+                "; ".join(writers),
+            )
+            presenter_task = False
+    if not presenter_task:
+        cg.add(var.set_presenter_task_enabled(False))
+    cg.add(var.set_sprite_memory_share(config[CONF_SPRITE_MEMORY_SHARE]))
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")
         if CORE.using_toolchain_esp_idf:

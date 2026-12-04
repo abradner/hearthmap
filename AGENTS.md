@@ -305,6 +305,11 @@ add rather than rewrite.
   no lock); keep walks out of anything periodic (D-067). Nothing counts underruns: a console
   tap was tried and never installed on the panel (D-068); the line shows on ESP-IDF's primary
   console only.
+- **`std::int32_t` is `long` on the panel's toolchain, `int` on the host.** So
+  `std::max({0, a - b})` with `a` and `b` of type `std::int32_t` compiles on the host and fails on
+  the ESP32-P4's GCC 14 ("deduced conflicting types for parameter '_Tp' ('int' and 'long int')",
+  seen 2026-12-03 in `frame_player.cpp`). Type the literal (`std::int32_t{0}`) wherever an
+  `int32_t` meets a literal in a template argument deduction; only the firmware compile catches it.
 
 ## 7. CI & Deployment
 
