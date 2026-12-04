@@ -2059,7 +2059,7 @@ int main() {
   CHECK(s.in_round() && s.rounds() == 1);
   CHECK(s.step(15999).kind == K::Idle);  // HA subscribes to actions after it connects
   HistorySeeder::Step st = s.step(16000);
-  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first && st.register_callback);
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first);
   CHECK(s.step(16001).kind == K::Idle);  // one at a time
   CHECK(!s.on_reply(first + 1, 16100).has_value());  // not ours
   std::optional<std::size_t> got = s.on_reply(first, 16200);
@@ -2067,43 +2067,70 @@ int main() {
   CHECK(!s.on_reply(first, 16201).has_value());  // already finished
   CHECK(s.step(16449).kind == K::Idle);         // spacing
   st = s.step(16450);
-  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == first + 1 && st.register_callback);
+  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == first + 1);
   // No reply: the round ends at the timeout. Its callback stays registered in ESPHome.
   CHECK(s.step(16450 + 19999).kind == K::Idle);
   HistorySeeder::Step to = s.step(16450 + 20000);
   CHECK(to.kind == K::TimedOut && to.target == 1);
   CHECK(!s.in_round());
   CHECK(s.step(16450 + 20001).kind == K::Idle);  // target 2 is never asked
-  // A reconnect starts a new round, whose first request reuses the callback left behind
-  // instead of registering another: at most one is ever outstanding.
+  // A reconnect starts a new round with a fresh call id: Home Assistant may still deliver the
+  // old request's reply on the new connection (its client object survives the reconnect), and a
+  // reused id would let that late reply be taken for the new request (PR 37 review).
   s.set_connected(true, 50000);  // still up: no new round
   CHECK(s.rounds() == 1);
   s.set_connected(false, 50001);
   s.set_connected(true, 60000);
   CHECK(s.rounds() == 2);
   st = s.step(75000);
-  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 1 && !st.register_callback);
-  // Dropping the connection mid-request leaves it outstanding too; a stray reply to it arrives
-  // later: ignored, but ESPHome erased the entry, so the next request registers afresh.
-  s.set_connected(false, 75100);
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 2);
+  CHECK(s.outstanding() == 2);  // first + 1 (never answered) and first + 2
+  // The old reply arrives late, on the new connection: not the request in flight; it only frees
+  // its own registration.
+  CHECK(!s.on_reply(first + 1, 75050).has_value());
+  CHECK(s.outstanding() == 1);
+  got = s.on_reply(first + 2, 75100);  // the new request's own reply still counts
+  CHECK(got.has_value() && *got == 0);
+  CHECK(s.outstanding() == 0);
+  // Dropping the connection mid-request leaves that one outstanding; the next round asks afresh.
+  st = s.step(75350);
+  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == first + 3);
+  s.set_connected(false, 75400);
   CHECK(!s.in_round());
-  CHECK(!s.on_reply(first + 1, 75200).has_value());
   s.set_connected(true, 80000);
   st = s.step(95000);
-  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 2 && st.register_callback);
-  got = s.on_reply(first + 2, 95100);
+  CHECK(st.kind == K::Send && st.target == 0 && st.call_id == first + 4);
+  got = s.on_reply(first + 4, 95100);
   CHECK(got.has_value() && *got == 0);
-  // stop(): the request could not be built; the round ends without waiting.
+  // stop(): the request could not be built and was never registered: it is not outstanding.
   st = s.step(95350);
-  CHECK(st.kind == K::Send && st.target == 1 && st.register_callback);
+  CHECK(st.kind == K::Send && st.target == 1 && st.call_id == first + 5);
+  const std::size_t before_stop = s.outstanding();
   s.stop();
   CHECK(!s.in_round());
+  CHECK(s.outstanding() == before_stop - 1);
   CHECK(s.step(200000).kind == K::Idle);
-  // The stopped request was never registered, so the next one registers rather than reuse it.
-  s.set_connected(false, 200001);
-  s.set_connected(true, 200002);
-  st = s.step(215002);
-  CHECK(st.kind == K::Send && st.target == 0 && st.register_callback);
+  // Bounded: unanswered registrations are never removed by ESPHome, so the seeder holds at most
+  // kMaxOutstanding; once that many wait, it asks nothing more (the round ends at once).
+  HistorySeeder b(1, t);
+  std::uint32_t at = 0;
+  for (std::size_t r = 0; r < HistorySeeder::kMaxOutstanding; ++r) {
+    b.set_connected(true, at);
+    st = b.step(at + 15000);
+    CHECK(st.kind == K::Send);
+    CHECK(b.step(at + 15000 + 20000).kind == K::TimedOut);
+    b.set_connected(false, at + 40000);
+    at += 50000;
+  }
+  CHECK(b.outstanding() == HistorySeeder::kMaxOutstanding);
+  b.set_connected(true, at);
+  CHECK(b.step(at + 15000).kind == K::Exhausted);
+  CHECK(!b.in_round());
+  // A late reply frees one, and the next round may ask again.
+  CHECK(!b.on_reply(HistorySeeder::kFirstCallId, at + 16000).has_value());
+  b.set_connected(false, at + 17000);
+  b.set_connected(true, at + 18000);
+  CHECK(b.step(at + 33000).kind == K::Send);
   // A whole round: every target answered, then Done once.
   HistorySeeder d(2, t);
   d.set_connected(true, 0);

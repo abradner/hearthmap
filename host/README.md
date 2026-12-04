@@ -51,6 +51,7 @@ The default build needs no SDL and opens no window. There is no SDL target yet.
 | `rotated-90-overlay-plant` | thirsty-many | `--layer soil --tap 604,526` (basil, where the turned map draws it) |
 | `history-week`, `history-gaps`, `history-single`, `history-watering` | the same names | `--layer soil --tap 580,119` (basil's sparkline, D-081: a full week; three days with two outages; one sample, so "No history yet"; a watering jump) |
 | `history-climate-week`, `-gaps`, `-flat`, `-single` | the same names | `--tap 220,292` (the living room's climate pin: temperature large, humidity small; a week, gaps, flat lines on the minimum span, one sample) |
+| `history-then-none` | history-week | `--tap 580,119 --tap 1200,780 --tap 220,292` (basil's graph, closed, then the living-room pin with no history: none of basil's labels left behind) |
 | `history-climate-week-humidity` | history-climate-week | `--layer humidity --tap 220,292` (the same pin on the humidity layer: humidity large, temperature small) |
 
 The rotated cases render configs CMake writes at configure time from `examples/flat/config.json`

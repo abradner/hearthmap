@@ -14,11 +14,16 @@
 // Two ways in:
 // - observe(): a live reading. A bucket's value is the mean of the observations made while it
 //   was the present bucket. The embedder observes at a fixed cadence (the panel: once a minute,
-//   from the current readings), which makes it the time-weighted mean of the value as it stood,
-//   the same quantity Home Assistant's statistics record; a sensor that holds a steady value
-//   (and so sends no new state) still fills its buckets while its reading is fresh.
-// - seed(): a value for a past span from another source (Home Assistant's recorder statistics).
-//   It fills only buckets that are still missing, so it never overwrites what the panel saw.
+//   from the current readings), so it is the mean of once-a-minute samples: close to, not
+//   exactly, the time-weighted mean of the value as it stood. A sensor that holds a steady value
+//   (and so sends no new state) still fills its buckets while its reading is fresh. Each sample
+//   is converted (moisture through the pin's calibration, clamped to 0..1) before averaging.
+// - seed(): a value for a past span from another source (Home Assistant's recorder statistics:
+//   the time-weighted mean of the raw states, converted after averaging). It approximates what
+//   observe() would have recorded: the two agree while the readings stay inside the calibrated
+//   span (the conversion is linear there) and differ when they cross its ends (clamping before
+//   averaging is not clamping after). It fills only buckets that are still missing, so it never
+//   overwrites what the panel saw.
 #pragma once
 
 #include <array>
@@ -71,6 +76,11 @@ inline constexpr int moisture_permille(HistoryCode code) {
   return static_cast<int>(code);
 }
 
+/// Timestamps: `now` (from a clock) is assumed to lie within +-2^53 seconds of 1970 (about 285
+/// million years); every clock and parser in this repo yields far less (the panel's clock is
+/// valid from 2019, fixtures parse years up to 9999). Bucket arithmetic on `now` is not guarded
+/// beyond that. A seed's `start`, which may come from a reply's text, is any int64: it is checked
+/// against the window before any arithmetic (HistoryRing::seed()).
 class HistoryRing {
  public:
   /// Bytes of storage for a ring of `buckets` completed buckets: one more holds the bucket in
@@ -195,6 +205,8 @@ struct HistorySource {
 /// Graph columns where no sample falls: below every quantity's range (temperature reaches
 /// negative values, so a gap cannot be -1).
 inline constexpr std::int16_t kSparkGap = -32768;
+/// The most columns a graph has: its column indices are int16. history_view() clamps to it.
+inline constexpr std::size_t kHistoryMaxColumns = 32767;
 /// The most day boundaries a week's window can hold.
 inline constexpr std::size_t kHistoryMaxDayTicks = 8;
 

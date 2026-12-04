@@ -83,6 +83,9 @@ set(HEARTHMAP_GOLDEN_CASES
   "history-climate-gaps|history-climate-gaps|--tap 220,292"
   "history-climate-flat|history-climate-flat|--tap 220,292"
   "history-climate-single|history-climate-single|--tap 220,292"
+  # Basil's graph, closed, then the living room's climate pin, which has no history: none of
+  # basil's labels may be left showing (PR 37 review: stale range and weekday letters).
+  "history-then-none|history-week|--tap 580,119 --tap 1200,780 --tap 220,292"
 )
 
 set(_update_commands)

@@ -145,10 +145,13 @@ them as graphs: a plant's moisture over its happy band; a climate pin's quantity
 being looked at, large, and its other quantity small below. Two sources fill them:
 
 - **Live**: once a minute, while Home Assistant is connected, the component observes every
-  series' current reading, if it is fresh, so a bucket holds the time-weighted mean of the
-  reading. While Home Assistant is away the buckets stay empty (a last value still inside its
-  `stale_after` would otherwise be recorded as a flat line), for the next connection's seed to
-  fill. A series needs two completed buckets (about an hour) before its graph appears; until then
+  series' current reading, if it is fresh, so a bucket holds the mean of those once-a-minute
+  samples (close to the time-weighted mean; Home Assistant's hourly means, which seed the
+  buckets, approximate it). While Home Assistant is away the buckets stay empty (a last value
+  still inside its `stale_after` would otherwise be recorded as a flat line), for the next
+  connection's seed to fill. This holds only when Home Assistant is the panel's one native-API
+  client subscribed to states: with another such client connected, an outage is not seen and is
+  recorded flat (D-046, D-081). A series needs two completed buckets (about an hour) before its graph appears; until then
   the overlay says "No history yet".
 - **Seeded from Home Assistant** (`history_seed: true`, the default): 15 s after each API
   connection the panel asks Home Assistant's recorder, one series at a time (every plant first,
