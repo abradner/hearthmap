@@ -1554,15 +1554,24 @@ owns: 336 buckets of 30 minutes (7 days) plus the bucket in progress, one byte e
 moisture fraction (1 - thirst, against the pin's own calibration) in steps of 1/250, 255 for no
 data; both sizes are constructor parameters (an ESP32-S3 port can pass fewer buckets or longer
 ones). **Bucket rule: the mean**, of observations made at a fixed cadence (the panel observes
-every plant once a minute from its current readings), which makes it the time-weighted mean of
-the reading as it stood: the quantity Home Assistant's statistics record, so seeded and observed
-buckets mean the same thing. "Last value" was rejected: it depends on when a bucket happened to
+every plant once a minute from its current readings), which makes it the mean of once-a-minute
+samples, close to the time-weighted mean of the reading as it stood: the quantity Home
+Assistant's statistics record, so seeded and observed buckets mean nearly the same thing.
+**Corrected (PR 37 review):** "the same thing" overstated it. The panel converts each sample
+(calibration, clamped to the span) before averaging; the Recorder's mean is of raw states,
+converted after. They agree while readings stay inside the calibrated span and differ when
+readings cross its ends; and once-a-minute samples only approximate a time-weighted mean. "Last value" was rejected: it depends on when a bucket happened to
 close and does not match the seed. Observing on every state update was rejected: Home Assistant
 pushes a state only when it changes, so a steady plant would leave every bucket a gap. Only
 Fresh readings are observed (`assess()`), and on the panel only while Home Assistant is
 connected: a reading inside its `stale_after` would otherwise stay Fresh through an outage and
 be recorded as a flat line the seed cannot repair (it fills only empty buckets), so while
-disconnected the rings only advance. A bucket with no observation stays a gap; a clock stepping
+disconnected the rings only advance. **Limit (PR 37 review):** "connected" is ESPHome's "an API
+client with a state subscription is connected", exact only when Home Assistant is the only such
+client (D-046's known limit). With another native-API client subscribed to states, a Home
+Assistant outage still reads as connected: re-stamped readings stay Fresh and are recorded as
+flat lines, and the seed, which fills only empty buckets, cannot replace them when Home Assistant
+returns. A bucket with no observation stays a gap; a clock stepping
 back within the window rewrites nothing (observations wait until time reaches the present
 again, at most that long); a step back of more than the window (a clock that was far ahead,
 corrected) clears the ring so it works again at once; a forward jump or silence longer than the
@@ -1624,13 +1633,17 @@ shape, admin service with no user on the device's call) and for the integration'
 (`test_cpp.py`). **Not verified:** any of it against a live Home Assistant, or on the panel.
 **Costs:** ESPHome's API server drops a reply callback only when a reply with its call id
 arrives (`api_server.cpp`, `handle_action_response`): not on a timeout, a disconnect, or an
-action it dropped before Home Assistant subscribed. So the seeder keeps the call id of a request
-that got no reply and reuses it for the next round's first request instead of registering
-another callback; the callback captures only the call id. At most one callback is registered at
-any time for the life of the firmware: one entry in ESPHome's vector, a call id and a
-`std::function` (about 20 B of internal RAM on the ESP32; the 8 B capture fits the function's
-in-place storage, by the C++ library's rules, not measured). A reuse happens only after a
-reconnect, when a reply to the old request can no longer arrive.
+action it dropped before Home Assistant subscribed. **Corrected (PR 37 review):** this said the
+seeder reused an unanswered request's call id for the next round's first request, "when a reply
+to the old request can no longer arrive". That was wrong: Home Assistant's ESPHome client object
+survives a reconnect (`manager.py` keeps one `cli` and sends replies through it), so a slow
+request's reply can arrive on the new connection and was taken for the newer request, which then
+lost its own reply. Now every request gets a fresh call id, and the seeder bounds the callbacks
+left registered: at most four unanswered at once (`HistorySeeder::kMaxOutstanding`); with four
+waiting, a round asks nothing and logs why, and any late reply frees one. Each is one entry in
+ESPHome's vector, a call id and a `std::function` (about 20 B of internal RAM on the ESP32; the
+8 B capture fits the function's in-place storage, by the C++ library's rules, not measured):
+at most about 80 B for the life of the firmware.
 **Risk:** the device option lets the firmware call any action, not just this one (R-005).
 **Would change if:** Home Assistant offers a per-action grant or a history action; the panel
 wants finer seeded data; or the owner wants the history to survive a reboot without Home
