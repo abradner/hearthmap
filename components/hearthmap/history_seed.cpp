@@ -150,21 +150,32 @@ HistorySeeder::Step HistorySeeder::step(std::uint32_t now_ms) {
     s.kind = Step::Kind::Done;
     return s;
   }
+  if (outstanding_count_ >= kMaxOutstanding) {
+    round_ = false;
+    s.kind = Step::Kind::Exhausted;
+    return s;
+  }
   in_flight_ = true;
   flight_target_ = next_++;
-  flight_registered_ = !outstanding_.has_value();
-  if (flight_registered_) outstanding_ = next_id_++;
-  flight_id_ = *outstanding_;
+  flight_id_ = next_id_++;
+  outstanding_[outstanding_count_++] = flight_id_;
   sent_ms_ = now_ms;
   s.kind = Step::Kind::Send;
   s.target = flight_target_;
   s.call_id = flight_id_;
-  s.register_callback = flight_registered_;
   return s;
 }
 
+void HistorySeeder::forget(std::uint32_t call_id) {
+  for (std::size_t i = 0; i < outstanding_count_; ++i) {
+    if (outstanding_[i] != call_id) continue;
+    outstanding_[i] = outstanding_[--outstanding_count_];
+    return;
+  }
+}
+
 std::optional<std::size_t> HistorySeeder::on_reply(std::uint32_t call_id, std::uint32_t now_ms) {
-  if (outstanding_ == call_id) outstanding_.reset();  // ESPHome dropped its callback
+  forget(call_id);  // ESPHome dropped its callback
   if (!round_ || !in_flight_ || call_id != flight_id_) return std::nullopt;
   in_flight_ = false;
   next_at_ms_ = now_ms + timing_.spacing_ms;
@@ -172,7 +183,7 @@ std::optional<std::size_t> HistorySeeder::on_reply(std::uint32_t call_id, std::u
 }
 
 void HistorySeeder::stop() {
-  if (in_flight_ && flight_registered_) outstanding_.reset();  // it was never registered
+  if (in_flight_) forget(flight_id_);  // it was never registered
   in_flight_ = false;
   round_ = false;
 }

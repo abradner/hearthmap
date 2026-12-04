@@ -191,6 +191,19 @@ TEST_CASE("observe_history: fresh moisture is observed as 1 - thirst; stale reco
   observe_history(config, readings, kFlatNow + kBucket, h);
   CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
   CHECK(k.ring(basil, Role::Moisture).code_at(1) == encode_moisture(30.0 / 55.0));
+  // Too old: a number, but not confirmed for longer than stale_after. Nothing observed either
+  // (PR 37 review: the Unavailable case above returns before the age is ever checked).
+  Reading& r = readings.by_entity["sensor.example_basil_moisture"];
+  r.state = ReadingState::Value;
+  r.value = 50;
+  const Timestamp later = kFlatNow + 2 * static_cast<Timestamp>(kBucket);
+  r.last_updated = later - config.stale_after - 60;
+  observe_history(config, readings, later, h);
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == kHistoryMissing);
+  // Positive control: the same number, just confirmed, is observed.
+  r.last_updated = later;
+  observe_history(config, readings, later, h);
+  CHECK(k.ring(basil, Role::Moisture).code_at(0) == encode_moisture(50.0 / 55.0));
 }
 
 TEST_CASE("seed_history converts raw values with the pin's calibration") {
@@ -597,4 +610,45 @@ TEST_CASE("a climate overlay's first graph follows the active layer; the second 
         static_cast<std::int16_t>(std::lround(b.comfort_min * 100)));
   CHECK(vm.overlay_history[0].band->second ==
         static_cast<std::int16_t>(std::lround(b.comfort_max * 100)));
+}
+
+TEST_CASE("day ticks follow the window the columns read, also when now is before the present") {
+  // PR 37 review: with `now` two buckets before the ring's present the columns read the window
+  // ending at the present, and the ticks must come from that same window.
+  Ring r(48);
+  r.ring.observe(kFlatNow - 3600, 0.5);
+  r.ring.observe(kFlatNow - 7200, 0.5);
+  r.ring.advance(kFlatNow + 2 * kBucket);  // the present is two buckets after kFlatNow
+  HistoryView v;
+  history_view(r.ring, kFlatNow, spec(48), v);
+  // The window ends at kFlatNow + 1 h: it starts at 10:00 UTC Wednesday, so midnight is 14 hours
+  // (28 buckets) in.
+  REQUIRE(v.day_ticks == 1);
+  CHECK(v.day_tick_columns[0] == 28);
+}
+
+TEST_CASE("column-to-bucket mapping holds at the largest ring and plot") {
+  // PR 37 review: on a 32-bit size_t, (2c + 1) * window wrapped for a 65,535-bucket ring drawn
+  // into 65,535 columns. The products are 64-bit now, and columns are clamped to the int16 range
+  // the view's column indices use (kHistoryMaxColumns), so that case cannot arise.
+  const std::size_t n = 65535;
+  std::vector<HistoryCode> st(HistoryRing::storage_size(n));
+  HistoryRing ring(st.data(), n, 1);
+  const Timestamp t0 = 1'000'000'000;
+  ring.observe(t0, 0.25);                                  // the oldest bucket in the window
+  ring.observe(t0 + 32768, 0.5);                           // the middle
+  ring.observe(t0 + static_cast<Timestamp>(n) - 1, 0.75);  // the newest
+  HistoryView v;
+  history_view(ring, t0 + static_cast<Timestamp>(n), spec(n), v);
+  REQUIRE(v.available);
+  REQUIRE(v.columns.size() == kHistoryMaxColumns);
+  CHECK(v.columns.front() == 2500);
+  CHECK(v.columns[16384] == 5000);  // buckets 32768..32769 (about), the middle one present
+  CHECK(v.columns.back() == 7500);
+  CHECK(v.latest_column == static_cast<std::int16_t>(kHistoryMaxColumns - 1));
+  // Fewer columns: the mean branch.
+  history_view(ring, t0 + static_cast<Timestamp>(n), spec(3), v);
+  CHECK(v.columns[0] == 2500);
+  CHECK(v.columns[1] == 5000);
+  CHECK(v.columns[2] == 7500);
 }

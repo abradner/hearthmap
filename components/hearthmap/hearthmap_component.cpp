@@ -1040,6 +1040,13 @@ void HearthmapComponent::seed_history_step_() {
                "Each plant's history fills from live readings meanwhile",
                this->seed_targets_[step.target].entity);
       break;
+    case HistorySeeder::Step::Kind::Exhausted:
+      ESP_LOGW(TAG,
+               "history: %u requests to Home Assistant are still unanswered; not asking again "
+               "until one is (each keeps a reply callback in ESPHome's API). Each series fills "
+               "from live readings meanwhile",
+               static_cast<unsigned>(this->seeder_->outstanding()));
+      break;
     case HistorySeeder::Step::Kind::Done:
       ESP_LOGI(TAG,
                "history: asked Home Assistant for %u series in %u s: %u seeded (%u buckets), %u "
@@ -1082,9 +1089,9 @@ void HearthmapComponent::send_seed_request_(const HistorySeeder::Step& step) {
   req.call_id = step.call_id;
   req.wants_response = true;
   req.response_template = StringRef(built.response_template, strlen(built.response_template));
-  if (step.register_callback) {
-    // Captures only the call id (the target is the seeder's to know), and is registered only
-    // when no earlier one is still waiting: at most one is ever outstanding (history_seed.h).
+  {
+    // A fresh id per request; captures only the id (the target is the seeder's to know). The
+    // seeder bounds how many such callbacks may wait unanswered (history_seed.h).
     const uint32_t call_id = step.call_id;
     api::global_api_server->register_action_response_callback(
         call_id, [this, call_id](const api::ActionResponse& response) {
