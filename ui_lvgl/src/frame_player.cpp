@@ -158,8 +158,11 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   batch_count_ = 0;
   batch_slot_count_ = 0;
   if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
-      !batches_.resize(batches) || !batch_slots_.resize(slots) || !watch_.assign(slots, Watch{})) {
+      !batches_.resize(batches) || !batch_slots_.resize(slots) || !watch_.assign(slots, Watch{}) ||
+      !extra_.resize(slots * kMaxExtraParts) || !extra_n_.assign(slots, 0)) {
     watch_.release();
+    extra_.release();
+    extra_n_.release();
     pieces_.release();
     on_.release();
     batch_of_.release();
@@ -178,6 +181,8 @@ void PresentTable::release() {
   batches_.release();
   batch_slots_.release();
   watch_.release();
+  extra_.release();
+  extra_n_.release();
   batch_count_ = 0;
   batch_slot_count_ = 0;
   ++generation_;
@@ -193,30 +198,70 @@ void PresentTable::drop_batches_with(std::size_t slot) {
 }
 
 void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
-  publish(slot, p, p.x, p.y, p.w, p.h);
+  publish_parts(slot, &p, 1, p.x, p.y, p.w, p.h, nullptr, 0);
 }
 
 void PresentTable::publish(std::size_t slot, const AnimPiece& p, std::int32_t wx, std::int32_t wy,
                            std::int32_t ww, std::int32_t wh) {
-  if (slot >= pieces_.size()) return;
-  watch_[slot] = Watch{wx, wy, ww, wh, 0};
+  publish_parts(slot, &p, 1, wx, wy, ww, wh, nullptr, 0);
+}
+
+void PresentTable::publish_parts(std::size_t slot, const AnimPiece* parts, std::size_t n,
+                                 std::int32_t wx, std::int32_t wy, std::int32_t ww, std::int32_t wh,
+                                 const PlanRect* repaint, std::size_t nrep) {
+  if (slot >= pieces_.size() || n == 0 || n > 1 + kMaxExtraParts || nrep > kMaxRepaint) return;
+  set_watch(slot, wx, wy, ww, wh, kAdmitted, repaint, nrep);
   const Locked hold(*lock_);
   drop_batches_with(slot);
-  pieces_[slot] = p;
+  pieces_[slot] = parts[0];
+  for (std::size_t i = 1; i < n; ++i) extra_[slot * kMaxExtraParts + i - 1] = parts[i];
+  extra_n_[slot] = static_cast<std::uint8_t>(n - 1);
   on_[slot] = 1;
   ++generation_;
   ++membership_;
+}
+
+void PresentTable::set_watch(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                             std::int32_t h, std::uint8_t state, const PlanRect* repaint,
+                             std::size_t nrep) {
+  Watch& wt = watch_[slot];
+  wt.x = x;
+  wt.y = y;
+  wt.w = w;
+  wt.h = h;
+  wt.state = state;
+  wt.nrep = static_cast<std::uint8_t>(nrep);
+  for (std::size_t i = 0; i < nrep; ++i) wt.rep[i] = repaint[i];
 }
 
 void PresentTable::park(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
                         std::int32_t h) {
   if (slot >= watch_.size()) return;
   revoke(slot);
-  watch_[slot] = Watch{x, y, w, h, 1};
+  set_watch(slot, x, y, w, h, kParked, nullptr, 0);
+}
+
+void PresentTable::refuse(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                          std::int32_t h, const PlanRect* repaint, std::size_t nrep) {
+  if (slot >= watch_.size() || nrep > kMaxRepaint) return;
+  revoke(slot);
+  set_watch(slot, x, y, w, h, kRefused, repaint, nrep);
+}
+
+const PlanRect* PresentTable::repaint(std::size_t slot, std::size_t* n) const {
+  if (slot >= watch_.size()) {
+    *n = 0;
+    return nullptr;
+  }
+  *n = watch_[slot].nrep;
+  return watch_[slot].rep;
 }
 
 void PresentTable::revoke(std::size_t slot) {
-  if (slot < watch_.size()) watch_[slot].parked = 0;
+  if (slot < watch_.size()) {
+    watch_[slot].state = kAdmitted;
+    watch_[slot].nrep = 0;
+  }
   if (slot >= on_.size() || on_[slot] == 0) return;
   const Locked hold(*lock_);
   drop_batches_with(slot);
@@ -225,6 +270,13 @@ void PresentTable::revoke(std::size_t slot) {
   ++membership_;
 }
 
+namespace {
+bool meets_rect(std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h, std::int32_t x1,
+                std::int32_t y1, std::int32_t x2, std::int32_t y2) {
+  return x <= x2 && x1 < x + w && y <= y2 && y1 < y + h;
+}
+}  // namespace
+
 void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
                                std::int32_t margin) {
   x1 -= margin;
@@ -232,16 +284,18 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
   x2 += margin;
   y2 += margin;
   // Each slot is judged by its watched rectangle (the writer's alone, read without the lock):
-  // the piece, or for a piece admitted cropped, the whole image it was cropped from, so a change
-  // to what hid the rest (the card closing) revokes it too. Parked pieces are unparked the same
-  // way: anything repainted over them may uncover them.
-  auto meets = [&](const Watch& w) {
-    return w.x <= x2 && x1 < w.x + w.w && w.y <= y2 && y1 < w.y + w.h;
-  };
+  // the piece, or for a piece admitted in parts or cropped, the whole image, so a change to what
+  // hid the rest (the card closing) revokes it too. Parked and refused pieces are released the
+  // same way: anything that changes over them may uncover them.
+  auto meets = [&](const Watch& w) { return meets_rect(w.x, w.y, w.w, w.h, x1, y1, x2, y2); };
   bool any = false;
   for (std::size_t s = 0; s < on_.size(); ++s) {
-    if (watch_[s].parked != 0 && meets(watch_[s])) watch_[s].parked = 0;
-    any = any || (on_[s] != 0 && meets(watch_[s]));
+    Watch& w = watch_[s];
+    if (w.state != kAdmitted && meets(w)) {
+      w.state = kAdmitted;
+      w.nrep = 0;
+    }
+    any = any || (on_[s] != 0 && meets(w));
   }
   if (!any) return;  // the common case (a pin, a label): no lock taken
   const Locked hold(*lock_);
@@ -249,6 +303,35 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
     if (on_[s] != 0 && meets(watch_[s])) {
       drop_batches_with(s);
       on_[s] = 0;
+      watch_[s].nrep = 0;
+    }
+  }
+  ++generation_;
+  ++membership_;
+}
+
+void PresentTable::revoke_rendered(std::int32_t x1, std::int32_t y1, std::int32_t x2,
+                                   std::int32_t y2) {
+  // What the player pushes, only: a render elsewhere in a piece's image (its repaint rectangles,
+  // under what hides the rest) cannot overwrite a push.
+  auto pushed_meets = [&](std::size_t s) {
+    const AnimPiece& p = pieces_[s];
+    if (meets_rect(p.x, p.y, p.w, p.h, x1, y1, x2, y2)) return true;
+    for (std::size_t i = 0; i < extra_n_[s]; ++i) {
+      const AnimPiece& e = extra_[s * kMaxExtraParts + i];
+      if (meets_rect(e.x, e.y, e.w, e.h, x1, y1, x2, y2)) return true;
+    }
+    return false;
+  };
+  bool any = false;
+  for (std::size_t s = 0; s < on_.size() && !any; ++s) any = on_[s] != 0 && pushed_meets(s);
+  if (!any) return;
+  const Locked hold(*lock_);
+  for (std::size_t s = 0; s < on_.size(); ++s) {
+    if (on_[s] != 0 && pushed_meets(s)) {
+      drop_batches_with(s);
+      on_[s] = 0;
+      watch_[s].nrep = 0;
     }
   }
   ++generation_;
@@ -256,7 +339,10 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
 }
 
 void PresentTable::revoke_all() {
-  for (Watch& w : watch_) w.parked = 0;
+  for (Watch& w : watch_) {
+    w.state = kAdmitted;
+    w.nrep = 0;
+  }
   const Locked hold(*lock_);
   for (std::size_t s = 0; s < on_.size(); ++s) {
     on_[s] = 0;
@@ -312,7 +398,8 @@ FramePlayer::FramePlayer(PresentTable& table, Presenter& presenter)
   ok_ = slots > 0 && pieces_.resize(slots) && on_.assign(slots, 0) &&
         batches_.resize(table.batch_capacity()) && batch_slots_.resize(slots) &&
         in_batch_.assign(slots, 0) && last_.assign(slots, -1) && last_px_.assign(slots, 0U) &&
-        parts_.resize(parts);
+        parts_.resize(parts) && extra_.resize(slots * PresentTable::kMaxExtraParts) &&
+        extra_n_.assign(slots, 0);
 }
 
 FramePlayer::Stats FramePlayer::stats() const {
@@ -336,6 +423,11 @@ bool FramePlayer::snapshot() {
   for (std::size_t s = 0; s < slots; ++s) {
     on_[s] = table_->on()[s];
     pieces_[s] = table_->pieces()[s];
+    extra_n_[s] = on_[s] != 0 ? table_->extra_counts()[s] : 0U;
+    for (std::size_t i = 0; i < extra_n_[s]; ++i) {
+      const std::size_t at = s * PresentTable::kMaxExtraParts + i;
+      extra_[at] = table_->extra_parts()[at];
+    }
     in_batch_[s] = 0;
     // A slot that now holds another piece (or none) starts again: its next frame is pushed.
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(pieces_[s].px);
@@ -402,12 +494,20 @@ bool FramePlayer::push_alone(std::size_t slot, std::uint32_t now_ms) {
   if (index < 0 || index == last_[slot]) return true;
   const Locked hold(table_->lock());
   if (table_->generation() != seen_gen_) return false;  // changed since the copy: start again
-  const bool ok = presenter_->present(p.x, p.y, frame_view(p, index));
+  bool ok = presenter_->present(p.x, p.y, frame_view(p, index));
+  std::uint32_t px = static_cast<std::uint32_t>(p.w * p.h);
+  // A piece shown through several rectangles: the rest of them, the same frame, under the same
+  // hold (together they are at most the piece's own pixels).
+  for (std::size_t i = 0; ok && i < extra_n_[slot]; ++i) {
+    const AnimPiece& e = extra_[slot * PresentTable::kMaxExtraParts + i];
+    ok = presenter_->present(e.x, e.y, frame_view(e, index));
+    px += static_cast<std::uint32_t>(e.w * e.h);
+  }
   if (ok) {
     bump(pushes_);
     bump(frames_);
     bump(skipped_, passed(p, last_[slot], index));
-    bump(px_, static_cast<std::uint32_t>(p.w * p.h));
+    bump(px_, px);
   } else {
     bump(refused_);
   }

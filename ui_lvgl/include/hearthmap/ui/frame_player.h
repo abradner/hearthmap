@@ -121,16 +121,32 @@ class PresentTable {
 
   // ---- the writer (LVGL's thread). Reads need no lock: it is the only writer. ----
   void publish(std::size_t slot, const AnimPiece& p);
-  /// As publish(), for a piece cropped to what shows of its image (present.h, visible_part()):
+  /// As publish(), for a piece cropped to what shows of its image (present.h, visible_rects()):
   /// LVGL's invalidations revoke it when they meet (wx, wy, ww, wh), the whole image, not only
   /// the crop, so a change to what hid the rest makes it be checked again.
   void publish(std::size_t slot, const AnimPiece& p, std::int32_t wx, std::int32_t wy,
                std::int32_t ww, std::int32_t wh);
+  /// A piece whose image shows through several rectangles (what an opaque object over it
+  /// leaves, present.h, visible_rects()): `parts` (1 to 1 + kMaxExtraParts, each a crop of the
+  /// same frames) are pushed together, never batched with others. It is watched over (wx, wy,
+  /// ww, wh), the whole image. `repaint` (at most kMaxRepaint) are rectangles of the image that
+  /// must be drawn by LVGL (under the rounded corner of what covers it): the writer invalidates
+  /// them with each frame (repaint()).
+  static constexpr std::size_t kMaxExtraParts = 7;
+  static constexpr std::size_t kMaxRepaint = 8;
+  void publish_parts(std::size_t slot, const AnimPiece* parts, std::size_t n, std::int32_t wx,
+                     std::int32_t wy, std::int32_t ww, std::int32_t wh, const PlanRect* repaint,
+                     std::size_t nrep);
   void revoke(std::size_t slot);
-  /// Revokes every piece whose rectangle meets (x1, y1)-(x2, y2) (inclusive), grown by `margin`.
-  /// For LVGL's invalidations, which may run inside LVGL's own callbacks.
+  /// Revokes every piece whose watched rectangle meets (x1, y1)-(x2, y2) (inclusive), grown by
+  /// `margin`, and releases parked and refused ones there. For LVGL's invalidations, which may
+  /// run inside LVGL's own callbacks: something changed there.
   void revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
                    std::int32_t margin);
+  /// Revokes every piece whose pushed rectangles meet the area: for LVGL's renders, which would
+  /// overwrite a push landing between the render and its flush (D-082). Parked and refused
+  /// pieces are not pushed, so a render leaves them as they are.
+  void revoke_rendered(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);
   void revoke_all();
   bool published(std::size_t slot) const { return slot < on_.size() && on_[slot] != 0; }
   /// A piece wholly under an opaque object (present.h, covered_whole()) is parked at its
@@ -138,7 +154,24 @@ class PresentTable {
   /// player never sees it. Every revocation that would revoke a piece there (revoke(),
   /// revoke_area(), revoke_all(), publish()) unparks it, so the next frame checks it again.
   void park(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h);
-  bool parked(std::size_t slot) const { return slot < watch_.size() && watch_[slot].parked != 0; }
+  bool parked(std::size_t slot) const {
+    return slot < watch_.size() && watch_[slot].state == kParked;
+  }
+  /// A piece partly under something, which cannot be pushed: refused until revoke_area() meets
+  /// its image (or it is revoked), shown meanwhile by LVGL repainting its repaint() rectangles
+  /// with each frame, without being checked again.
+  void refuse(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h,
+              const PlanRect* repaint, std::size_t nrep);
+  bool refused(std::size_t slot) const {
+    return slot < watch_.size() && watch_[slot].state == kRefused;
+  }
+  /// The rectangles the writer must have LVGL repaint with each frame of a refused piece, or of
+  /// an admitted one in parts.
+  const PlanRect* repaint(std::size_t slot, std::size_t* n) const;
+  /// The extra parts of an admitted piece (0 for a whole or cropped one): never batched.
+  std::size_t extra_count(std::size_t slot) const {
+    return slot < extra_n_.size() ? extra_n_[slot] : 0U;
+  }
   const AnimPiece& piece(std::size_t slot) const { return pieces_[slot]; }
   /// Replaces every batch: batch b's slots are slot_list[first, first + parts). Every slot must be
   /// published, and at most `batches` batches and 4 x `slots` slots (reserve()) are kept.
@@ -153,6 +186,8 @@ class PresentTable {
   std::uint32_t generation() const { return generation_; }
   const BulkBuffer<AnimPiece>& pieces() const { return pieces_; }
   const BulkBuffer<std::uint8_t>& on() const { return on_; }
+  const BulkBuffer<AnimPiece>& extra_parts() const { return extra_; }
+  const BulkBuffer<std::uint8_t>& extra_counts() const { return extra_n_; }
   const BulkBuffer<AnimBatch>& batches() const { return batches_; }
   std::size_t batch_capacity() const { return batches_.size(); }
   std::size_t batch_count() const { return batch_count_; }
@@ -168,13 +203,20 @@ class PresentTable {
   BulkBuffer<AnimBatch> batches_;
   BulkBuffer<std::uint32_t> batch_slots_;
   BulkBuffer<std::uint32_t> batch_of_;  ///< per slot: its batch + 1, 0 for none
-  /// Per slot, what revoke_area() judges it by, and whether it is parked. The writer's alone
-  /// (the player never reads it): no lock.
+  static constexpr std::uint8_t kAdmitted = 0, kParked = 1, kRefused = 2;
+  /// Per slot, what revoke_area() judges it by, its state, and the rectangles LVGL must repaint
+  /// with each frame. The writer's alone (the player never reads it): no lock.
   struct Watch {
     std::int32_t x = 0, y = 0, w = 0, h = 0;
-    std::uint8_t parked = 0;
+    std::uint8_t state = kAdmitted;
+    std::uint8_t nrep = 0;
+    PlanRect rep[kMaxRepaint]{};
   };
+  void set_watch(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h,
+                 std::uint8_t state, const PlanRect* repaint, std::size_t nrep);
   BulkBuffer<Watch> watch_;
+  BulkBuffer<AnimPiece> extra_;       ///< per slot, kMaxExtraParts parts after pieces_[slot]
+  BulkBuffer<std::uint8_t> extra_n_;  ///< per slot, how many of them are in use
   std::size_t batch_count_ = 0;
   std::size_t batch_slot_count_ = 0;
   std::uint32_t generation_ = 0;
@@ -230,6 +272,8 @@ class FramePlayer {
   /// been freed, and an invalid pointer may not even be compared.
   BulkBuffer<std::uintptr_t> last_px_;
   BulkBuffer<PresentPart> parts_;
+  BulkBuffer<AnimPiece> extra_;  ///< the table's extra parts, copied with the rest
+  BulkBuffer<std::uint8_t> extra_n_;
   // Written by tick() alone (a relaxed load and store, no read-modify-write, as D-069's worker
   // does), read by stats() from any thread.
   std::atomic<std::uint32_t> ticks_{0}, pushes_{0}, refused_{0}, frames_{0}, skipped_{0},

@@ -2055,6 +2055,63 @@ TEST_CASE("a Screen moved after it was built admits no piece at its old position
   CHECK(published == 0);
 }
 
+namespace {
+/// Takes nothing: every piece must be drawn by LVGL.
+struct RefusingPresenter final : Presenter {
+  bool present(int, int, const View565&) override { return false; }
+  bool accepts(int, int, int, int) const override { return false; }
+};
+}  // namespace
+
+TEST_CASE("a piece refused as partly covered is not checked again until something changes there") {
+  // A box drawn after the ring covers part of it, and the presenter takes nothing: the piece is
+  // refused and drawn by LVGL with each frame, but its check (a walk of the object tree) runs
+  // once, not once a frame; a change over it (the box moving) has it checked again.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  lv_obj_update_layout(rig.w().root);
+  lv_area_t ring;
+  lv_obj_get_coords(rig.w().pin_pulse[0], &ring);
+  lv_obj_t* card = lv_obj_create(rig.w().root);  // after the map: drawn over the ring
+  lv_obj_remove_style_all(card);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_pos(card, ring.x1 + 20, ring.y1 + 20);  // over its lower right part
+  lv_obj_set_size(card, 300, 300);
+  rig.display.render();
+  RefusingPresenter presenter;
+  Screen::ShownFrames tally;
+  std::uint32_t t = 0;
+  for (; t <= 1600; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+  }
+  MESSAGE("checks " << tally.checks << ", fallbacks " << tally.invalidated);
+  CHECK(tally.invalidated > 20);  // drawn by LVGL, frame after frame
+  CHECK(tally.checks <= 2);       // checked once (twice if the first frame raced the box)
+  // The box moves away: the change over the piece has it checked again, and it is shown whole.
+  const std::uint32_t checks = tally.checks;
+  lv_obj_set_pos(card, 1000, 700);
+  for (const std::uint32_t end = t + 400; t <= end; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(presenter, &tally);
+  }
+  CHECK(tally.checks > checks);
+  rig.display.render();
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+  lv_obj_delete(card);
+}
+
 TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
   NoBusLock lock;
   PresentTable table(lock);

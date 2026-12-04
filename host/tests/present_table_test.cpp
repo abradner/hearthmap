@@ -412,6 +412,7 @@ struct CardRun {
   std::size_t end_differing = 0;     ///< at the end only, against LVGL's full render
   std::uint32_t parked = 0;          ///< frames not drawn at all while the card was open
   std::uint32_t admitted = 0;        ///< admissions while it was open (cropped ones included)
+  std::uint32_t repainted = 0;       ///< small rectangles LVGL drew of admitted pieces
 };
 
 /// plant_rows(), soil: the card opens over the top row (plant 0 tapped at 1008 ms), stays open
@@ -471,6 +472,7 @@ CardRun card_over_rings(bool compare) {
       r.pushes += presenter.pushes - pushes_before;
       r.parked += tally.parked;
       r.admitted += tally.admitted;
+      r.repainted += tally.repainted;
       lv_area_t card;
       lv_obj_get_coords(w.overlay_card, &card);
       for (lv_obj_t* ring : w.pin_pulse) {
@@ -517,24 +519,27 @@ CardRun card_over_rings(bool compare) {
 TEST_CASE("present table: an open card over pulsing rings costs no work per frame") {
   // On the panel (b8f0fba, a card open over pulsing plants) every covered piece fell back to an
   // LVGL invalidation on each of its frames, after a check of the object tree, and the loop fell
-  // to 8 turns a second. A piece wholly under the opaque card shows nothing: it costs nothing
-  // per frame until the card goes. A piece the card hides along one edge is pushed cropped to
-  // what shows. Only pieces it hides at a corner, or that the hint pill reaches, still fall back.
-  // Before this change: 190 fallbacks and 190 checks in 1.8 s, 1,040 kpx asked to repaint.
+  // to 8 turns a second; 36e18ac parked the pieces wholly under the card and cropped those it
+  // hid along one edge, and the panel still showed 6 fallbacks and 6 checks a frame: pieces at
+  // the card's corners and around its hint pill (rounded, with an extra draw margin). Here the
+  // card clips pieces at its corners and along two edges, and the hint pill reaches others.
+  // Every one of them must cost no check and no fallback per frame: parked, or pushed through
+  // the rectangles that show, with LVGL drawing only the slivers under the pill's corners and
+  // margin. Before: 190 fallbacks and 190 checks in 1.8 s (b8f0fba), 13 and 13 (36e18ac).
   const CardRun r = card_over_rings(false);
   std::printf(
       "card over rings [plant rows, soil, card open %.1f s]: %u fallbacks, %u checks, %u parked, "
-      "%u admitted, %.0f kpx asked to repaint in %u refreshes, %u pushes\n",
+      "%u admitted, %u slivers repainted, %.1f kpx asked to repaint in %u refreshes, %u pushes\n",
       static_cast<double>(r.open_steps) * kTickMs / 1000.0, r.fallbacks, r.checks, r.parked,
-      r.admitted, static_cast<double>(r.invalidated_px) / 1000.0, r.renders, r.pushes);
+      r.admitted, r.repainted, static_cast<double>(r.invalidated_px) / 1000.0, r.renders, r.pushes);
   REQUIRE(r.open_steps > 100);
   REQUIRE(r.rings_under_card > 0);
-  CHECK(r.parked > 50);  // the pieces under the card: frames that cost nothing
-  CHECK(r.pushes > 50);  // the rings beside it, and the cropped ones, still animate
-  // At most 15 fallbacks and 15 checks a second while it is open (105 a second before).
-  CHECK(r.fallbacks * 1000U <= 15U * kTickMs * r.open_steps);
-  CHECK(r.checks * 1000U <= 15U * kTickMs * r.open_steps);
-  CHECK(r.invalidated_px < 300000U);
+  CHECK(r.parked > 50);    // the pieces under the card: frames that cost nothing
+  CHECK(r.pushes > 50);    // the rings beside it, whole or in parts, still animate
+  CHECK(r.repainted > 0);  // the slivers under the hint pill's corners are drawn by LVGL
+  CHECK(r.fallbacks == 0);
+  CHECK(r.checks == 0);
+  CHECK(r.invalidated_px < 20000U);  // only those slivers (1,040 kpx before)
   CHECK(r.end_differing == 0);
 }
 

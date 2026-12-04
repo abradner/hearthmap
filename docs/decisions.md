@@ -1968,7 +1968,7 @@ or rounded one does not), is *parked* in the present table (`PresentTable::park(
 descriptor still moved so a repaint shows the current frame. Any revocation that would revoke a
 piece there unparks it (an LVGL invalidation or refresh over it, the card closing, the layer
 moving or freeing it), and it is checked again at its next frame. (2) A piece the object hides
-along one whole edge is admitted cropped to what shows (`visible_part()`), if nothing else drawn
+along one whole edge is admitted cropped to what shows (`visible_part()`, since replaced by `visible_rects()`, below), if nothing else drawn
 after it reaches into the rest; it is watched over the whole image, so the card closing revokes
 it (`PresentTable::publish()` with a watched rectangle). (3) `present_check()` no longer counts
 a plain container that puts no pixels of its own on the screen (the base object class, no style
@@ -1988,6 +1988,39 @@ empty box as "something over the tile"; they now give it a background. **What th
 show** with a card open over pulsing plants: `fallback` near zero (a few a second, from pieces at
 the card's corners or under its hint), the loop back near its idle rate, and `checks` in single
 figures per window. Not verified on the panel.
+**Measured on the panel (36e18ac, 2026-12-04, a plant card held open ~90 s, rate /4, about 30
+pins pulsing):** loop 31-32/s against 58 idle; `fallback 228 (covered)` and `checks 228, ~300 ms`
+per 5 s window: six pieces a frame, each checked again every frame (about 1.3 ms a check) and
+each repainted by LVGL (38 refreshes, ~1,350 ms). Read on the host from the owner's config
+(counts only, nothing from it here): the pieces at the card's two left corners, and those the
+hint pill reaches (rounded, radius 6, and a label's extra draw margin of 5 px), which the
+one-band crop could not express. **Amended:** (1) a piece refused as partly covered stays refused
+until something changes over its image (`PresentTable::refuse()`, released by the same
+invalidations that release a parked piece): its check runs once. LVGL's renders no longer revoke
+by a piece's whole image but by what is pushed of it (`revoke_rendered()`: a render can only
+overwrite a push), and the Screen's own repaints of a piece's slivers revoke nothing
+(`repaint_own()`: they lie inside that piece's image). (2) What shows of a covered piece is
+worked out as rectangles (`visible_rects()`): every object drawn after it takes away its opaque
+part by LVGL's own cover test (for a rounded one, the two bands its corners leave); each
+rectangle left is pushed if nothing is drawn over it, and otherwise split along what is drawn
+there (an object's area grown by its extra draw size), so LVGL draws only those slivers. Up to
+eight of each; a piece shown in parts is pushed as all of them in one hold and never batched
+(`PresentTable::publish_parts()`), watched over its whole image. Past eight, or if the presenter
+refuses a part, the piece is refused whole (drawn by LVGL, not rechecked). **Host, the same
+scene:** 0 fallbacks and 0 checks while open (13 and 13 at 36e18ac), 41 slivers repainted in
+1.8 s, 5.5 kpx asked to repaint (117 before; 1,040 at b8f0fba); the owner's config read the same
+way: 0 fallbacks, 0 checks (40 and 0 with the sticky refusal alone, 60 and 60 at 36e18ac). The
+slivers are the only per-frame LVGL work left: a few hundred pixels at the hint's corners and
+margin, for pieces the hint reaches. **Guard:** the host card test now asserts 0 fallbacks and 0
+checks, and fails with parts limited to one, the drawn-area split removed, own repaints
+revoking, or renders revoking by image; a refused piece's single check is
+`screen_test.cpp` "a piece refused as partly covered is not checked again until something
+changes there" (24 checks without the sticky state); `frame_player_test.cpp` covers parts,
+`revoke_rendered()` against `revoke_area()` and refusal. The overlay test with a graph redrawn
+under rings caught one fault while this was built (a sliver repaint skipped when no tally was
+passed). **On the panel with a card open** expect `fallback` 0, `checks` 0 at steady state, LVGL
+refreshes only for the card's own changes and the slivers (a few small areas a frame when the
+hint reaches a pulsing pin), and the loop close to its idle rate. Not verified on the panel.
 
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),

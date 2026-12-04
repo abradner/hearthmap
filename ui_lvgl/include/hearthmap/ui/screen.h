@@ -243,6 +243,8 @@ class Screen {
     /// Frames of pieces wholly under an opaque object (the open card): neither presented nor
     /// invalidated, since nothing of them shows (PresentTable::park()).
     std::uint32_t parked = 0;
+    /// Rectangles of admitted pieces LVGL was asked to draw (under a rounded corner over them).
+    std::uint32_t repainted = 0;
     std::uint32_t batches = 0;  ///< batches planned, the last time membership changed
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows

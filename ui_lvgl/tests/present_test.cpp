@@ -336,41 +336,77 @@ TEST_CASE("present: wholly under one later opaque object, and nothing else count
   clean(d);
 }
 
-TEST_CASE("present: a band hidden along one edge leaves the rest presentable; a corner does not") {
+TEST_CASE("present: what shows of a tile under an opaque object, by edge, corner and rounding") {
   host::HeadlessDisplay d(200, 120);
   clean(d);
   Tile t(d.screen(), 30, 20);                        // 30..45 x 20..35
   lv_obj_t* card = box(d.screen(), 40, 0, 60, 100);  // hides x 40..45 of the tile
   lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_update_layout(card);
   REQUIRE(present_check(t.obj, t.dsc) == PresentBlock::Covered);
-  lv_area_t rest{};
-  REQUIRE(visible_part(t.obj, &rest));
-  CHECK(rest.x1 == 30);
-  CHECK(rest.x2 == 39);
-  CHECK(rest.y1 == 20);
-  CHECK(rest.y2 == 35);
-  // Something else over the rest: no crop.
-  lv_obj_t* pin = box(d.screen(), 32, 22, 4, 4);
-  lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
-  CHECK_FALSE(visible_part(t.obj, &rest));
-  lv_obj_delete(pin);
-  // A translucent card hides nothing.
-  lv_obj_set_style_bg_opa(card, LV_OPA_70, 0);
-  CHECK_FALSE(visible_part(t.obj, &rest));
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  // Over one corner only: what shows is not one rectangle.
+  VisibleRects v;
+  REQUIRE(visible_rects(t.obj, &v));
+  REQUIRE(v.npush == 1);
+  CHECK(v.nrepaint == 0);
+  CHECK(v.push[0].x1 == 30);
+  CHECK(v.push[0].x2 == 39);
+  CHECK(v.push[0].y1 == 20);
+  CHECK(v.push[0].y2 == 35);
+  // Over one corner: two rectangles show, both pushable.
   lv_obj_set_pos(card, 40, 30);
-  lv_obj_update_layout(card);
-  CHECK_FALSE(visible_part(t.obj, &rest));
-  // A band along the top.
-  lv_obj_set_pos(card, 0, 0);
-  lv_obj_set_size(card, 100, 25);
-  lv_obj_update_layout(card);
-  REQUIRE(visible_part(t.obj, &rest));
-  CHECK(rest.y1 == 25);
-  CHECK(rest.y2 == 35);
-  CHECK(rest.x1 == 30);
-  CHECK(rest.x2 == 45);
+  REQUIRE(visible_rects(t.obj, &v));
+  CHECK(v.npush == 2);
+  CHECK(v.nrepaint == 0);
+  std::int32_t px = 0;
+  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
+  CHECK(px == 16 * 16 - 6 * 6);  // all but the hidden 6 x 6 corner
+  // Something translucent drawn over what shows: only its own 4 x 4 must be drawn by LVGL.
+  lv_obj_t* pin = box(d.screen(), 32, 22, 4, 4);
+  lv_obj_set_style_bg_opa(pin, LV_OPA_50, 0);
+  REQUIRE(visible_rects(t.obj, &v));
+  REQUIRE(v.nrepaint == 1);
+  CHECK(lv_area_get_size(&v.repaint[0]) == 4 * 4);
+  px = 0;
+  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
+  CHECK(px == 16 * 16 - 6 * 6 - 4 * 4);
+  // Opaque, it hides its part too.
+  lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
+  REQUIRE(visible_rects(t.obj, &v));
+  CHECK(v.nrepaint == 0);
+  px = 0;
+  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
+  CHECK(px == 16 * 16 - 6 * 6 - 4 * 4);
+  // A ninth rectangle is past what a piece is split into: none at all then.
+  lv_obj_t* more[4];
+  for (int k = 0; k < 4; ++k) {
+    more[k] = box(d.screen(), 31 + 2 * k, 28 + (k % 2) * 3, 1, 1);
+    lv_obj_set_style_bg_opa(more[k], LV_OPA_COVER, 0);
+  }
+  CHECK_FALSE(visible_rects(t.obj, &v));
+  for (lv_obj_t* m : more) lv_obj_delete(m);
+  lv_obj_delete(pin);
+  // A translucent card hides nothing: what it overlaps is LVGL's to draw, the rest is pushed.
+  lv_obj_set_style_bg_opa(card, LV_OPA_70, 0);
+  REQUIRE(visible_rects(t.obj, &v));
+  REQUIRE(v.nrepaint == 1);
+  CHECK(lv_area_get_size(&v.repaint[0]) == 6 * 6);
+  CHECK(v.npush == 2);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  // A rounded card across the tile's middle: its corners (inside the tile) blend, so they are
+  // LVGL's; the rest of the card hides, and the rest of the tile is pushed.
+  lv_obj_set_pos(card, 25, 24);
+  lv_obj_set_size(card, 30, 8);  // y 24..31, x 25..54: the tile's middle band, ends outside
+  lv_obj_set_style_radius(card, 3, 0);
+  REQUIRE(visible_rects(t.obj, &v));
+  CHECK(v.nrepaint == 0);  // its corners are outside the tile
+  CHECK(v.npush == 2);
+  lv_obj_set_pos(card, 34, 24);  // now its left corners are inside the tile
+  REQUIRE(visible_rects(t.obj, &v));
+  CHECK(v.nrepaint >= 1);
+  std::int32_t rep = 0;
+  for (std::size_t i = 0; i < v.nrepaint; ++i) rep += lv_area_get_size(&v.repaint[i]);
+  // Its two left corners (3 x 3 each) and the strips of the tile beside them that the cut leaves
+  // with them: never the hidden middle.
+  CHECK(rep >= 2 * 3 * 3);
+  CHECK(rep <= 2 * 3 * 7);
   clean(d);
 }

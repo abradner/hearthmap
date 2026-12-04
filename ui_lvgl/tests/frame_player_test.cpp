@@ -471,3 +471,52 @@ TEST_CASE(
   table.revoke_area(22, 0, 23, 7, 0);
   CHECK_FALSE(table.published(1));
 }
+
+TEST_CASE("a piece in parts is pushed through each part; renders and changes revoke it apart") {
+  NoBusLock lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(4, 4));
+  RecordingPresenter presenter;
+  FramePlayer player(table, presenter);
+  Frames a(16, 16, 48, 100);
+  // The image is 16 x 16 at (0, 0); what shows is its left 6 columns and its bottom 4 rows.
+  AnimPiece whole = piece(0, 0, 16, 16, a, 48, 33);
+  AnimPiece left = whole, bottom = whole;
+  left.w = 6;
+  left.h = 12;
+  bottom.y = 12;
+  bottom.h = 4;
+  bottom.px += 12 * 16;
+  const AnimPiece parts[] = {left, bottom};
+  const PlanRect sliver{6, 11, 2, 1};  // under a rounded corner: LVGL's to draw
+  table.publish_parts(0, parts, 2, 0, 0, 16, 16, &sliver, 1);
+  CHECK(table.extra_count(0) == 1);
+  std::size_t n = 0;
+  const PlanRect* rep = table.repaint(0, &n);
+  REQUIRE(n == 1);
+  CHECK(rep[0].x == 6);
+  player.tick(0);
+  REQUIRE(presenter.singles == 2);  // both parts, the same frame
+  CHECK(presenter.first_px == std::vector<std::uint16_t>{100, 100});
+  CHECK(player.stats().frames == 1);
+  // A render over the hidden middle (where nothing is pushed) leaves it admitted...
+  table.revoke_rendered(8, 2, 14, 10);
+  CHECK(table.published(0));
+  // ...a render over a pushed part revokes it (a push could land under it, D-082)...
+  table.revoke_rendered(1, 1, 2, 2);
+  CHECK_FALSE(table.published(0));
+  // ...and so does a change anywhere over the image, even where nothing is pushed.
+  table.publish_parts(0, parts, 2, 0, 0, 16, 16, &sliver, 1);
+  table.revoke_area(10, 2, 12, 4, 0);
+  CHECK_FALSE(table.published(0));
+  CHECK(table.repaint(0, &n) != nullptr);
+  CHECK(n == 0);  // nothing left to repaint once revoked
+  // Refused: not pushed, its repaint kept until a change over it.
+  table.refuse(1, 32, 0, 16, 16, &sliver, 1);
+  CHECK(table.refused(1));
+  CHECK_FALSE(table.published(1));
+  table.revoke_rendered(32, 0, 47, 15);  // its own repaint being drawn: still refused
+  CHECK(table.refused(1));
+  table.revoke_area(40, 4, 41, 5, 0);  // a change over it: checked again
+  CHECK_FALSE(table.refused(1));
+}
