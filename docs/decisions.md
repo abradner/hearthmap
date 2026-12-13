@@ -2288,13 +2288,22 @@ display path already cut overlapping tiles into disjoint pieces for pushing (D-0
 piece read its pixels out of its tile's set. This is step 1 of four (step 2 stores only the
 changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 2 to 4 is built.
 **Default:** frame sets are owned by disjoint pieces of the union of the ring tiles.
-- **The cut is fixed by geometry at construction** (`PulseLayer::cut_ring_pieces()`): every
-  pin's ring tile (any pin can pulse on its own layer), in config order, splits the rectangles
-  already cut into the part inside it and the parts outside, and adds what nothing covered yet;
-  neighbours inside the same tiles are merged into rectangles. Each piece is then inside or
-  outside every tile (its `cover`), aligned, and never larger than a tile (inside the presenter's
-  128 x 128). Pins never move, so a plant turning dry or wet never re-cuts anything: it changes
-  which pieces need frames and what they show, never where they are.
+- **The cut is fixed by geometry at construction, one per layer** (`PulseLayer::cut_ring_pieces()`):
+  the ring tile of every pin that can pulse on the layer (a binding feeding it, as the view model
+  decides `on_active_layer`: the Screen passes a layer mask per pin), in config order, splits the
+  rectangles already cut into the part inside it and the parts outside, and adds what nothing
+  covered yet; neighbours inside the same tiles are merged into rectangles. Each piece is then
+  inside or outside every such tile (its `cover`), aligned, and never larger than a tile (inside
+  the presenter's 128 x 128). Pins never move, so a plant turning dry or wet never re-cuts
+  anything: it changes which pieces need frames and what they show, never where they are. A
+  layer change (`set_layer()`, called by `Screen::update()` before any ring of the new layer
+  starts) gives every piece up and lays the images out as the new layer's cut; the pieces, their
+  images and their present slots are made once for the largest cut, and every list a piece or
+  ring keeps is reserved then for the most any layer puts in it, so nothing grows at run time
+  (D-064). A ring left on that cannot pulse on the shown layer (only between the switch and the
+  Screen turning it off) is in no piece, draws nothing and never shows. The first version cut
+  every layer by every pin, so climate pins cut the soil layer's rings into more, smaller pieces;
+  a review asked for this.
 - **A piece needs frames while a pulsing ring's tile holds it** (`piece_live()`), so the pieces
   holding frames are exactly the union of the pulsing rings' tiles, at any N: the fixed cut costs
   no pixels at small N (only a piece's 32 guard words and padding row per set, and more, smaller
@@ -2325,9 +2334,10 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   `verify_shown()` also checks that a shown piece belongs to a shown ring's tile and that a shown
   ring's tile has no piece hidden.
 - **Objects:** ring pieces are images in one container the map's size
-  (`ScreenWidgets::ring_pulse`, with D-053's cover callback for joined repaints); each pin keeps
-  an empty marker the size and place of its ring's tile (`pin_pulse`), shown while the ring is.
-  Present table slots are one per ring piece, then four per cell; `present.cpp` and
+  (`ScreenWidgets::ring_pulse`, with D-053's cover callback for joined repaints), as many as the
+  largest layer's cut; each pin keeps an empty marker the size and place of its ring's tile
+  (`pin_pulse`), shown while the ring is. Present table slots are one per ring piece of the
+  largest cut, then four per cell; `present.cpp` and
   `frame_player.cpp` are unchanged (pieces were already their unit).
 - **Step 2 later** changes only `FrameSet` behind the piece (spans and a live buffer per piece);
   nothing outside `PulseLayer` reads a piece's frames but through `AnimPiece` and the descriptor.
@@ -2362,8 +2372,18 @@ captures 1,044 and 1,075 kpx against 736 and 743. **Pushes** at /2, the panel's 
 pieces go out in one batch (D-082). **Trade:** where pins that are not pulsing sit among pulsing
 ones, their tiles still cut the pulsing tiles (the cut is fixed for every pin), so there are more,
 smaller pieces: a few more checks under a press (D-083's amendment) and, on a denser house than
-`plant_rows()`, more pushes for the same pixels. A cut per layer (only the pins that can pulse on
-the shown layer) would remove that; not built. Room outline cells are unchanged (their storage
+`plant_rows()`, more pushes for the same pixels. The cut per layer removes that for pins of other
+layers, not for watered plants among thirsty ones (they can pulse on the same layer).
+`hearthmap_pulse_measure` at /2, all plants thirsty, soil, all-pins cut then per-layer cut:
+`plant_rows()` (plants only) 59 and 59 pieces, 13 and 13 with a side of 8 px or less, 623 and 623
+pushes a second (its press-ring bounds stay at 12 checks, 9 admissions, 6 fallbacks); the example
+30 and 9 pieces, 1 and 0 slivers, 423 and 392 pushes a second (392 per tile: its plants' tiles
+do not overlap). Need rises by 3 KiB (the capture staging is sized for the largest piece of any
+layer). Merging a sliver into a neighbour was considered and not built: the merge pass already
+joins every pair inside the same tiles whose union is a rectangle, so a sliver's neighbours sit
+in other tiles, and a merged piece would be partly inside a tile, breaking the rule that a piece
+needs frames exactly while a pulsing ring's tile holds it (it would hold frames for pixels no
+pulsing tile covers). Room outline cells are unchanged (their storage
 was not shared). **Guard:** `ui_lvgl/tests/pulse_pieces_test.cpp`: the cut is disjoint, each piece
 inside or outside every tile, and the union of the tiles; every frame of every live piece, and
 every pixel of every pulsing tile as LVGL draws the screen at seven moments, equals the per-tile

@@ -125,6 +125,8 @@ struct PulseCounters {
   std::uint64_t captured_px = 0;     ///< pixels rendered by sprite captures since construction
   std::size_t ring_units = 0;        ///< sprite units that hold ring frames now (D-084)
   std::size_t ring_unit_px = 0;      ///< and their pixels
+  std::size_t ring_pieces = 0;       ///< ring pieces in the shown layer's cut (D-084)
+  std::size_t ring_slivers = 0;      ///< of those, with a side of 8 px or less
 };
 
 /// Raw pointers to the widgets, for tests and for embedders that want to restyle. Owned by the

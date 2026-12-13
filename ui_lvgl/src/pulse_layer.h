@@ -82,6 +82,8 @@ struct PulseStats {
   std::uint64_t captured_px = 0;     ///< pixels rendered by captures (two per unit built)
   std::size_t ring_units = 0;        ///< units holding ring frames, or needing them, now
   std::size_t ring_unit_px = 0;      ///< their pixels
+  std::size_t ring_pieces = 0;       ///< pieces in the cut of the shown layer (D-084)
+  std::size_t ring_slivers = 0;      ///< of those, pieces with a side of kTileAlign px or less
 };
 
 /// One ring piece as the layer holds it now (PulseLayer::piece_view(), for tests and tools).
@@ -121,10 +123,15 @@ class PulseLayer {
   /// `map` is the map container at `map_origin` (screen px) of `map_size`. `pins` are the pin
   /// containers, hidden while the scene under a piece is captured. Sprites are created above
   /// everything already in `map`, so construct this after the pins.
+  ///
+  /// `pin_layers`: per pin, a bit per layer (index_of(Layer)) on which its ring can pulse. Each
+  /// layer's ring tiles are cut by only those pins (D-084); empty: every pin on one layer, 0.
+  /// The cut of layer 0 is shown until set_layer().
   PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size,
              const std::vector<std::vector<lv_point_precise_t>>& room_outlines,
              const std::vector<lv_point_t>& pin_centres, std::vector<lv_obj_t*> pins,
-             PulseBudget budget, const SpriteComposer& ops);
+             PulseBudget budget, const SpriteComposer& ops,
+             const std::vector<std::uint8_t>& pin_layers = {});
   ~PulseLayer();
   PulseLayer(const PulseLayer&) = delete;
   PulseLayer& operator=(const PulseLayer&) = delete;
@@ -139,6 +146,11 @@ class PulseLayer {
   lv_obj_t* ring_pieces_object() const { return ring_box_; }
 
   void set_ring(std::size_t pin, bool on);
+  /// The layer shown (its index, as in `pin_layers`): its cut replaces the ring pieces. Every
+  /// piece is given up and laid out again where the new cut puts it, so call it with the map
+  /// about to change colours (mark_all_dirty(true) follows); nothing if it is the shown one.
+  /// A ring left on that cannot pulse on the new layer shows nothing until it is turned off.
+  void set_layer(std::size_t layer);
   /// colour: 0xRRGGBB; `on` false hides the outline.
   void set_room(std::size_t room, bool on, std::uint32_t colour);
   /// Something under `area` (screen px) changed: recompose the pieces and cells it touches.
@@ -214,7 +226,8 @@ class PulseLayer {
 
   /// For tests and tools (D-084): the ring pieces of the fixed cut, and the pieces inside ring
   /// `ring`'s tile.
-  std::size_t piece_count() const { return pieces_.size(); }
+  /// The pieces of the shown layer's cut are piece 0 to piece_count() - 1.
+  std::size_t piece_count() const { return piece_n_; }
   PulsePieceView piece_view(std::size_t piece) const;
   std::vector<std::size_t> pieces_of_ring(std::size_t ring) const;
   lv_area_t ring_tile(std::size_t ring) const { return rings_[ring].area; }
@@ -305,8 +318,11 @@ class PulseLayer {
     std::uint32_t phase_ms = 0;  ///< a whole number of frames at the coarsest rate
     bool on = false;
     bool allocated = false;
-    /// On, allocated, not veiled, and every piece of its tile plays a set that shows it: its
-    /// pieces are shown (the ring appears whole).
+    /// Its pin can pulse on the shown layer: its tile is in the cut (a ring outside it has no
+    /// pieces, is drawn by none and never shows).
+    bool in_cut = true;
+    /// On, allocated, in the cut, not veiled, and every piece of its tile plays a set that shows
+    /// it: its pieces are shown (the ring appears whole).
     bool vis = false;
     int shown_step = -1;  ///< its frame last counted (PulseStats::frames, dropped)
     std::uint32_t shown_ms = 0;
@@ -418,8 +434,18 @@ class PulseLayer {
   /// Removes the unit's views from the due list; true if any were there.
   bool drop_due(Tile& t);
   bool tile_shown(const Tile& t) const { return t.vis && t.pieces > 0 && t.pc[0].img != nullptr; }
-  /// The fixed cut of every ring tile into pieces (the constructor's last step).
-  void cut_ring_pieces();
+  /// One rectangle of a layer's cut, and the rings whose tile holds it (config order).
+  struct CutPiece {
+    lv_area_t a{};
+    BulkVector<std::size_t> cover;
+  };
+  /// The fixed cut of the ring tiles of the pins that can pulse on `layer` into pieces.
+  void cut_ring_pieces(std::size_t layer, BulkVector<CutPiece>& out) const;
+  /// Pin `pin`'s ring can pulse on `layer` (pin_layers; every pin on layer 0 without them).
+  bool pin_on_layer(std::size_t pin, std::size_t layer) const;
+  /// Lays the pieces out as `layer`'s cut, with every list a piece or ring keeps (within the
+  /// capacities reserved at construction: nothing grows, D-064).
+  void apply_cut(std::size_t layer);
   /// The aligned box, within the cell, of the strokes of the rooms through it that pulse (and
   /// of `with`, if it is one of them); the current area when none.
   lv_area_t cell_area(const Cell& c, std::size_t with) const;
@@ -551,7 +577,11 @@ class PulseLayer {
   std::vector<lv_obj_t*> pins_;
   BulkVector<lv_obj_t*> never_captured_;
   BulkVector<Ring> rings_;
-  BulkVector<RingPiece> pieces_;
+  BulkVector<RingPiece> pieces_;  ///< as many as the largest layer's cut; the shown one first
+  std::size_t piece_n_ = 0;       ///< pieces in the shown layer's cut
+  BulkVector<BulkVector<CutPiece>> cuts_;  ///< per layer, fixed at construction
+  BulkVector<std::uint8_t> pin_layers_;
+  std::size_t layer_ = 0;  ///< the cut laid out now
   BulkVector<Room> rooms_;
   BulkVector<Cell> cells_;
   std::vector<lv_obj_t*> ring_marker_;

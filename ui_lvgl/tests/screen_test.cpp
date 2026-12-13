@@ -100,6 +100,27 @@ std::uint32_t bg_rgb(lv_obj_t* o) {
   return lv_color_to_u32(lv_obj_get_style_bg_color(o, LV_PART_MAIN)) & 0xFFFFFFU;
 }
 
+/// Lets pins `pins` of `c` pulse on the temperature layer, as a test view model that puts them at
+/// danger there assumes: the Screen cuts each layer's ring tiles by the pins whose bindings feed
+/// it (D-084), as build_view_model() decides on_active_layer. A pin whose kind cannot feed
+/// temperature (a plant) becomes a temperature pin; the others gain a temperature binding.
+void feeds_temperature(Config& c, std::initializer_list<std::size_t> pins) {
+  for (std::size_t i : pins) {
+    Pin& p = c.pins[i];
+    const std::string entity = "sensor.example_" + p.id + "_t";
+    if (p.kind == PinKind::Plant || p.kind == PinKind::Soil) {
+      p.kind = PinKind::Temperature;
+      p.entities = {{Role::Temperature, entity}};
+      p.calibration.reset();
+      p.photo.reset();
+    } else {
+      bool fed = false;
+      for (const EntityBinding& b : p.entities) fed = fed || b.role == Role::Temperature;
+      if (!fed) p.entities.push_back({Role::Temperature, entity});
+    }
+  }
+}
+
 // Everything a test needs: display, config, sink, photos, heat buffer and a Screen.
 struct Rig {
   host::HeadlessDisplay display{1280, 800};
@@ -2893,6 +2914,7 @@ TEST_CASE("building pulse sprites never grows a container the port could refuse"
   {
     Config c = test::small_config();
     c.pins[1].position = MapPoint{0.25, 0.33};  // the fern's ring overlaps the west pin's
+    feeds_temperature(c, {1, 3});
     Rig rig(c, 64U * 1024U * 1024U, 1);
     mem.refuse_small = true;
     ViewModel vm = test::temperature_vm(rig.config);
@@ -3046,6 +3068,7 @@ TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of ring
   // exactly what two far apart need.
   Config c = test::small_config();
   c.pins[1].position = MapPoint{0.25, 0.33};
+  feeds_temperature(c, {1, 3});
   auto danger_in = [](ViewModel& m, std::size_t i, bool on) {
     m.pins[i].on_active_layer = true;
     m.pins[i].active_value = 33.0;
@@ -3217,6 +3240,7 @@ TEST_CASE("a piece low in its tile claims no memory past its frame set, in the l
   // frame, runs past the frames by that offset. verify_pulse_frames() checks it fits the set.
   Config c = test::small_config();
   c.pins[1].position = MapPoint{0.20, 0.33};
+  feeds_temperature(c, {1});
   Rig rig(c, 64U * 1024U * 1024U, 1);
   ViewModel vm = test::temperature_vm(rig.config);
   auto danger = [&](std::size_t i) {
@@ -3436,6 +3460,7 @@ TEST_CASE("the need is the exact peak of a rebuild with overlapping rings and ou
   // composition (its new set and its tables) is the peak, and the need must be exactly it.
   Config cfg = test::small_config();
   cfg.pins[1].position = MapPoint{cfg.pins[0].position.x + 0.03, cfg.pins[0].position.y};
+  feeds_temperature(cfg, {1});
   Rig rig(cfg, 64U * 1024U * 1024U, 1);
   ViewModel vm = one_ring(rig);
   vm.pins[1].on_active_layer = true;

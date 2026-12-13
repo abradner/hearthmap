@@ -1035,6 +1035,19 @@ struct Screen::Impl {
       const lv_point_precise_t c = map_px(pin.position);
       centres.push_back(lv_point_t{static_cast<std::int32_t>(c.x), static_cast<std::int32_t>(c.y)});
     }
+    // Per pin, the layers its ring can pulse on (a binding that feeds an enabled layer, as the
+    // view model decides on_active_layer): each layer's ring tiles are cut by those pins only.
+    std::vector<std::uint8_t> pin_layers;
+    for (const Pin& pin : config.pins) {
+      std::uint8_t m = 0;
+      for (const EntityBinding& b : pin.entities) {
+        const std::optional<Layer> l = layer_of(b.role);
+        if (l && config.layer(*l).enabled && feeds_layer(pin.kind, b.role)) {
+          m = static_cast<std::uint8_t>(m | (1U << index_of(*l)));
+        }
+      }
+      pin_layers.push_back(m);
+    }
     detail::PulseBudget budget;
     if (deps.pulse_memory_bytes != 0) budget.memory_bytes = deps.pulse_memory_bytes;
     budget.micros = deps.micros;
@@ -1043,7 +1056,8 @@ struct Screen::Impl {
     pulses = make_bulk<detail::PulseLayer>(
         w.map, lv_point_t{a.x, a.y}, lv_point_t{a.width, a.height}, room_points, centres, w.pin,
         budget,
-        deps.sprite_composer != nullptr ? *deps.sprite_composer : detail::cpu_sprite_composer());
+        deps.sprite_composer != nullptr ? *deps.sprite_composer : detail::cpu_sprite_composer(),
+        pin_layers);
     w.room_pulse = pulses->room_objects();
     w.pin_pulse = pulses->ring_objects();
     w.outline_pulse = pulses->outline_object();
@@ -2431,6 +2445,8 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_heat_dim(status.heat_behind);
   impl_->update_baked(status.heat_baked);
   impl_->update_tabs(vm);
+  // The shown layer's cut of the ring tiles, before any ring of it starts (D-084).
+  if (impl_->pulses) impl_->pulses->set_layer(index_of(vm.active_layer));
   impl_->update_rooms(vm);
   impl_->update_pins(vm);
   // The detail first: an open sidebar takes the HUD's column (update_hud() then does nothing).
@@ -2664,6 +2680,8 @@ PulseCounters Screen::pulse_counters() const {
   c.captured_px = s.captured_px;
   c.ring_units = s.ring_units;
   c.ring_unit_px = s.ring_unit_px;
+  c.ring_pieces = s.ring_pieces;
+  c.ring_slivers = s.ring_slivers;
   return c;
 }
 

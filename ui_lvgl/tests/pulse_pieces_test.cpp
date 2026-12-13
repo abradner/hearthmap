@@ -4,6 +4,7 @@
 // be compared with what the per-tile layer composed for the same pixels.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -36,6 +37,8 @@ struct Scene {
   std::vector<std::vector<lv_point_precise_t>> rooms;
   std::vector<std::size_t> rings_on;
   std::vector<std::size_t> rooms_on;
+  /// Per pin, the layers it can pulse on (PulseLayer's pin_layers); empty: every pin on layer 0.
+  std::vector<std::uint8_t> layers;
 };
 
 std::vector<lv_point_precise_t> rect_outline(lv_value_precise_t x0, lv_value_precise_t y0,
@@ -106,7 +109,7 @@ struct Fixture {
     b.memory_bytes = memory;
     b.min_divisor = min_divisor;
     layer = std::make_unique<PulseLayer>(map, kMapAt, kMapSize, s.rooms, s.pins, pins, b,
-                                         cpu_sprite_composer());
+                                         cpu_sprite_composer(), s.layers);
     lv_obj_update_layout(display.screen());
   }
 
@@ -580,5 +583,79 @@ TEST_CASE("ring pieces: a ring left waiting for memory rebuilds nothing") {
   const char* why = "";
   const bool ok = f.layer->verify_shown(&why);
   INFO(why);
+  CHECK(ok);
+}
+
+TEST_CASE("ring pieces: each layer's tiles are cut only by the pins that can pulse on it") {
+  // The dense row's six rings pulse on layer 0; its two other pins (and a third, far away) only
+  // on layer 1, as climate pins never pulse on soil. Layer 0's cut is the cut of its six tiles
+  // alone: the two pins between them no longer split them into more, smaller pieces.
+  Scene s = dense_row();
+  s.pins.push_back(lv_point_t{520, 380});
+  s.layers = {1, 1, 1, 1, 1, 1, 2, 2, 2};
+  Scene alone = dense_row();  // the six rings' pins only
+  alone.pins.resize(6);
+  Fixture f(s, kMuch);
+  Fixture ref(alone, kMuch);
+  Fixture all_pins(dense_row(), kMuch);  // every pin cuts (no pin_layers)
+  auto areas = [](const Fixture& x) {
+    std::vector<std::array<std::int32_t, 4>> v;
+    for (std::size_t i = 0; i < x.layer->piece_count(); ++i) {
+      const lv_area_t a = x.layer->piece_view(i).area;
+      v.push_back({a.x1, a.y1, a.x2, a.y2});
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  CHECK(areas(f) == areas(ref));
+  REQUIRE(all_pins.layer->piece_count() > f.layer->piece_count());
+  const std::size_t slots = f.layer->present_slots();
+
+  // Layer 0: every frame is the per-tile composition (the tile on top decided by the test).
+  f.start(s);
+  REQUIRE(f.stats().rings_shown == 6U);
+  std::size_t bad = 0;
+  CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
+  CHECK(bad == 0U);
+
+  // To layer 1 with the six still on (the Screen turns them off after the switch): the pieces
+  // are laid out as layer 1's cut, none of the six shows, holds frames or counts in the need.
+  f.layer->set_layer(1);
+  CHECK(f.layer->present_slots() == slots);  // sized once, for the largest cut
+  f.settle();
+  PulseStats st = f.stats();
+  CHECK(st.rings_shown == 0U);
+  CHECK(st.ring_units == 0U);
+  for (std::size_t r = 0; r < 6; ++r) CHECK(lv_obj_is_hidden(f.layer->ring_objects()[r]));
+  std::vector<std::size_t> one;
+  for (std::size_t r = 6; r < 9; ++r) one.push_back(r);
+  for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+    for (std::size_t r : f.layer->piece_view(i).cover) CHECK(contains(one, r));
+  }
+  for (std::size_t r = 0; r < 6; ++r) f.layer->set_ring(r, false);
+  for (std::size_t r : one) f.layer->set_ring(r, true);
+  f.settle();
+  st = f.stats();
+  CHECK(st.rings_shown == 3U);
+  CHECK(st.ring_unit_px == union_px(f, one));
+  bad = 0;
+  CHECK(compare_with_tiles(f, one, bad) > 0U);
+  CHECK(bad == 0U);
+  const char* why = "";
+  bool ok = f.layer->verify_shown(&why);
+  INFO(why);
+  CHECK(ok);
+
+  // And back: layer 0's cut again, its rings shown whole and right.
+  for (std::size_t r : one) f.layer->set_ring(r, false);
+  f.layer->set_layer(0);
+  for (std::size_t r : s.rings_on) f.layer->set_ring(r, true);
+  f.settle();
+  CHECK(areas(f) == areas(ref));
+  CHECK(f.stats().rings_shown == 6U);
+  bad = 0;
+  CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
+  CHECK(bad == 0U);
+  ok = f.layer->verify_shown(&why);
   CHECK(ok);
 }

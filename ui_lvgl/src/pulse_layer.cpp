@@ -188,8 +188,10 @@ bool same_area(const lv_area_t& a, const lv_area_t& b) {
 PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size,
                        const std::vector<std::vector<lv_point_precise_t>>& room_outlines,
                        const std::vector<lv_point_t>& pin_centres, std::vector<lv_obj_t*> pins,
-                       PulseBudget budget, const SpriteComposer& ops)
+                       PulseBudget budget, const SpriteComposer& ops,
+                       const std::vector<std::uint8_t>& pin_layers)
     : map_(map), budget_(budget), ops_(&ops), origin_(map_origin), pins_(std::move(pins)) {
+  pin_layers_.assign(pin_layers.begin(), pin_layers.end());
   map_area_ = {map_origin.x, map_origin.y, map_origin.x + map_size.x - 1,
                map_origin.y + map_size.y - 1};
   // Sprites live inside the aligned part of the map (a pulse within kTileAlign px of an
@@ -356,8 +358,67 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   lv_obj_set_pos(ring_box_, 0, 0);
   lv_obj_set_size(ring_box_, map_size.x, map_size.y);
   lv_obj_add_event_cb(ring_box_, opaque_tiles_cover_cb, LV_EVENT_COVER_CHECK, nullptr);
-  cut_ring_pieces();
+  // A cut per layer, of the tiles of the pins that can pulse there (D-084): a pin that never
+  // pulses on a layer does not cut its rings into more, smaller pieces. The pieces, their images
+  // and their present slots are made once for the largest cut; every list a piece or ring keeps
+  // is reserved now for the most any layer puts in it, so a layer change grows nothing (D-064).
+  std::size_t layers = 1;
+  for (std::uint8_t m : pin_layers_) {
+    for (std::size_t b = 0; b < 8; ++b)
+      layers = ((m >> b) & 1U) != 0U ? std::max(layers, b + 1) : layers;
+  }
+  cuts_.resize(layers);
+  std::size_t most = 0;
+  for (std::size_t l = 0; l < layers; ++l) {
+    cut_ring_pieces(l, cuts_[l]);
+    most = std::max(most, cuts_[l].size());
+  }
+  pieces_.resize(most);
+  {
+    BulkVector<std::size_t> ring_pieces(rings_.size(), 0), ring_touch(rings_.size(), 0),
+        room_pieces(rooms_.size(), 0);
+    for (std::size_t l = 0; l < layers; ++l) {
+      std::fill(ring_pieces.begin(), ring_pieces.end(), 0);
+      std::fill(ring_touch.begin(), ring_touch.end(), 0);
+      std::fill(room_pieces.begin(), room_pieces.end(), 0);
+      for (std::size_t n = 0; n < cuts_[l].size(); ++n) {
+        const CutPiece& cp = cuts_[l][n];
+        RingPiece& p = pieces_[n];
+        std::size_t near = 0, rooms = 0;
+        for (std::size_t j = 0; j < rings_.size(); ++j) {
+          if (!pin_on_layer(j, l)) continue;
+          const bool meets = intersects(ring_reach(rings_[j].cx, rings_[j].cy), cp.a);
+          near += meets ? 1U : 0U;
+          const bool in = meets || std::find(cp.cover.begin(), cp.cover.end(), j) != cp.cover.end();
+          ring_touch[j] += in ? 1U : 0U;
+        }
+        for (std::size_t j : cp.cover) ++ring_pieces[j];
+        for (std::size_t k = 0; k < rooms_.size(); ++k) {
+          if (intersects(rooms_[k].extent, cp.a) && reaches(rooms_[k], cp.a)) {
+            ++rooms;
+            ++room_pieces[k];
+          }
+        }
+        p.cover.reserve(std::max(p.cover.capacity(), cp.cover.size()));
+        p.current.reserve(std::max(p.current.capacity(), cp.cover.size()));
+        p.near.reserve(std::max(p.near.capacity(), near));
+        p.rooms_near.reserve(std::max(p.rooms_near.capacity(), rooms));
+        // Sized now to everything that ever could reach it: a vector's growth cannot fail softly
+        // (memory.h), so preparing a piece must never grow one (D-064).
+        p.rings.reserve(std::max(p.rings.capacity(), near));
+        p.rooms.reserve(std::max(p.rooms.capacity(), rooms));
+      }
+      for (std::size_t j = 0; j < rings_.size(); ++j) {
+        rings_[j].pieces.reserve(std::max(rings_[j].pieces.capacity(), ring_pieces[j]));
+        rings_[j].touch.reserve(std::max(rings_[j].touch.capacity(), ring_touch[j]));
+      }
+      for (std::size_t k = 0; k < rooms_.size(); ++k) {
+        rooms_[k].pieces.reserve(std::max(rooms_[k].pieces.capacity(), room_pieces[k]));
+      }
+    }
+  }
   for (RingPiece& p : pieces_) make_tile(p.t, ring_box_, origin_);
+  apply_cut(0);
 
   // Extra views (D-070) for the cells a ring's tile can overlap. Made now, so every object keeps
   // its place in the tree. (Ring pieces never overlap: they are the cut.)
@@ -384,10 +445,12 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   due_.reserve(2 * present_slots());
   due_out_.reserve(due_.capacity());
   capture_hidden_.reserve(pins_.size() + 16);
-  // Staging for captures, the largest unit's size (a cell only shrinks from its first area).
+  // Staging for captures, the largest unit's size, in any layer's cut (a cell only shrinks from
+  // its first area).
   std::size_t largest = 0;
-  for (const RingPiece& p : pieces_) {
-    largest = std::max(largest, static_cast<std::size_t>(p.t.w) * static_cast<std::size_t>(p.t.h));
+  for (const BulkVector<CutPiece>& cut : cuts_) {
+    for (const CutPiece& cp : cut)
+      largest = std::max(largest, static_cast<std::size_t>(lv_area_get_size(&cp.a)));
   }
   for (const Cell& c : cells_) {
     largest = std::max(largest, static_cast<std::size_t>(c.t.w) * static_cast<std::size_t>(c.t.h));
@@ -401,15 +464,18 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
 // rectangle is then inside or outside every tile; those inside the same tiles that together make
 // a rectangle are merged. Pins never move, so the cut never changes: a ring starting or stopping
 // changes which pieces need frames and what they show, never where they are.
-void PulseLayer::cut_ring_pieces() {
-  struct Cut {
-    lv_area_t a;
-    BulkVector<std::size_t> cover;
-  };
+bool PulseLayer::pin_on_layer(std::size_t pin, std::size_t layer) const {
+  if (pin_layers_.empty()) return layer == 0;
+  return pin < pin_layers_.size() && layer < 8 && ((pin_layers_[pin] >> layer) & 1U) != 0U;
+}
+
+void PulseLayer::cut_ring_pieces(std::size_t layer, BulkVector<CutPiece>& out) const {
+  using Cut = CutPiece;
   BulkVector<Cut> cut, next;
   BulkVector<lv_area_t> rest, rest_next;
   lv_area_t part[4];
   for (std::size_t i = 0; i < rings_.size(); ++i) {
+    if (!pin_on_layer(i, layer)) continue;  // never pulses here: cuts nothing
     const lv_area_t& tile = rings_[i].area;
     next.clear();
     rest.clear();
@@ -486,14 +552,47 @@ void PulseLayer::cut_ring_pieces() {
   std::sort(cut.begin(), cut.end(), [](const Cut& a, const Cut& b) {
     return a.a.y1 != b.a.y1 ? a.a.y1 < b.a.y1 : a.a.x1 < b.a.x1;
   });
-  pieces_.resize(cut.size());
-  for (std::size_t n = 0; n < cut.size(); ++n) {
+  out.swap(cut);
+}
+
+void PulseLayer::apply_cut(std::size_t layer) {
+  layer_ = layer < cuts_.size() ? layer : 0;
+  const BulkVector<CutPiece>& cut = cuts_[layer_];
+  // Every piece gives up its frames and views first: it is about to move (release() revokes it
+  // from the present table and drops a set being built for it).
+  for (RingPiece& p : pieces_) release(p.t);
+  for (std::size_t j = 0; j < rings_.size(); ++j) {
+    rings_[j].in_cut = pin_on_layer(j, layer_);
+    rings_[j].pieces.clear();
+    rings_[j].touch.clear();
+  }
+  for (Room& r : rooms_) r.pieces.clear();
+  piece_n_ = cut.size();
+  for (std::size_t n = 0; n < pieces_.size(); ++n) {
     RingPiece& p = pieces_[n];
-    p.t.area = cut[n].a;
-    p.cover = std::move(cut[n].cover);
+    p.cover.clear();
+    p.near.clear();
+    p.rooms_near.clear();
+    // A job still out on the worker holds the lists: they come back with it (collect_job()),
+    // naming the old cut's pulses, and are never read before the next build plans them again
+    // (the piece's set went with release(), so nothing compares with them).
+    if (!(job_.out && job_.tile == &p.t)) {
+      p.rings.clear();
+      p.rooms.clear();
+    }
+    // A slot past this cut: nothing, nowhere (no ring holds it, so it never needs frames).
+    p.t.area = n < cut.size() ? cut[n].a : lv_area_t{0, 0, -1, -1};
+    size_tile(p.t, origin_);
+    if (n >= cut.size()) {
+      p.current.clear();
+      continue;
+    }
+    p.cover.assign(cut[n].cover.begin(), cut[n].cover.end());
     p.current.assign(p.cover.size(), 0);
     for (std::size_t j = 0; j < rings_.size(); ++j) {
-      if (intersects(ring_reach(rings_[j].cx, rings_[j].cy), p.t.area)) p.near.push_back(j);
+      if (rings_[j].in_cut && intersects(ring_reach(rings_[j].cx, rings_[j].cy), p.t.area)) {
+        p.near.push_back(j);
+      }
     }
     for (std::size_t k = 0; k < rooms_.size(); ++k) {
       if (intersects(rooms_[k].extent, p.t.area) && reaches(rooms_[k], p.t.area)) {
@@ -501,10 +600,6 @@ void PulseLayer::cut_ring_pieces() {
         rooms_[k].pieces.push_back(n);
       }
     }
-    // Sized now to everything that ever could reach it: a vector's growth cannot fail softly
-    // (memory.h), so preparing a piece must never grow one (D-064).
-    p.rings.reserve(p.near.size());
-    p.rooms.reserve(p.rooms_near.size());
     for (std::size_t j : p.cover) rings_[j].pieces.push_back(n);
     for (std::size_t j = 0; j < rings_.size(); ++j) {
       const bool in = std::find(p.cover.begin(), p.cover.end(), j) != p.cover.end() ||
@@ -512,6 +607,30 @@ void PulseLayer::cut_ring_pieces() {
       if (in) rings_[j].touch.push_back(n);
     }
   }
+}
+
+void PulseLayer::set_layer(std::size_t layer) {
+  if (layer >= cuts_.size()) layer = 0;
+  if (layer == layer_) return;
+  apply_cut(layer);
+  // The new cut's pieces hold frames for the rings on in it (every piece is dirty after
+  // release()). Its pieces are not the old ones, so what fits may differ: rings left on are
+  // admitted again as set_ring() admits them (rooms give way first), and the outline cells are
+  // refitted to the tiles of the rings now in the cut.
+  for (Cell& c : cells_) fit_cell(c);
+  if (!fits_at_coarsest(true)) {
+    for (std::size_t k = rooms_.size(); k-- > 0 && !fits_at_coarsest(true);) {
+      if (rooms_[k].allocated) drop_room(k);
+    }
+    for (std::size_t i = rings_.size(); i-- > 0 && !fits_at_coarsest(true);) {
+      if (rings_[i].allocated) rings_[i].allocated = false;
+    }
+    for (Cell& c : cells_) fit_cell(c);
+  }
+  admit_waiting();
+  choose_divisor();
+  update_visibility();
+  ensure_timer();
 }
 
 bool PulseLayer::ensure_staging() {
@@ -1051,7 +1170,7 @@ void PulseLayer::update_visibility() {
   // A ring appears whole: once every piece of its tile plays a set that shows it.
   for (std::size_t i = 0; i < rings_.size(); ++i) {
     Ring& r = rings_[i];
-    r.vis = r.on && r.allocated && !veiled_ && ring_ready(i);
+    r.vis = r.on && r.allocated && r.in_cut && !veiled_ && ring_ready(i);
   }
   // A piece shows while a shown ring's tile holds it (that ring's readiness says its set is
   // complete).
@@ -1477,7 +1596,7 @@ bool PulseLayer::trim_by_rings(lv_area_t& a) const {
   // Twice over: trimming by one ring can make another's cover whole.
   for (int pass = 0; pass < 2; ++pass) {
     for (const Ring& r : rings_) {
-      if (!r.on || !r.allocated) continue;
+      if (!r.on || !r.allocated || !r.in_cut) continue;  // a ring outside the cut draws nothing
       const lv_area_t& b = r.area;
       if (!intersects(a, b)) continue;
       const bool spans_x = b.x1 <= a.x1 && b.x2 >= a.x2;
@@ -2158,7 +2277,7 @@ PulseStats PulseLayer::stats() const {
   s.paused = paused_;
   for (std::size_t i = 0; i < rings_.size(); ++i) {
     const Ring& r = rings_[i];
-    if (!r.on || !r.allocated) continue;
+    if (!r.on || !r.allocated || !r.in_cut) continue;
     // Built: every piece of its tile holds a complete set that shows it (hidden or not).
     bool built = true;
     for (std::size_t n : r.pieces) {
@@ -2170,6 +2289,11 @@ PulseStats PulseLayer::stats() const {
       built = built && p.t.shown.complete && p.t.shown.count > 0 && current;
     }
     s.rings_shown += built ? 1U : 0U;
+  }
+  for (const RingPiece& p : pieces_) {
+    if (p.cover.empty()) continue;  // not in the shown layer's cut
+    ++s.ring_pieces;
+    s.ring_slivers += (p.t.w <= theme::kTileAlign || p.t.h <= theme::kTileAlign) ? 1U : 0U;
   }
   for (const RingPiece& p : pieces_) {
     if (!piece_live(p)) continue;
@@ -2227,7 +2351,7 @@ bool PulseLayer::tile_reference(std::size_t ring, std::uint32_t t_ms,
   for (std::size_t n = 0; n < rings_.size(); ++n) {
     const std::size_t j = n == 0 ? ring : (n <= ring ? n - 1 : n);
     const Ring& o = rings_[j];
-    if (!o.on || !o.allocated) continue;
+    if (!o.on || !o.allocated || !o.in_cut) continue;
     const lv_area_t reach{
         static_cast<std::int32_t>(o.cx) - kRingReach, static_cast<std::int32_t>(o.cy) - kRingReach,
         static_cast<std::int32_t>(o.cx) + kRingReach, static_cast<std::int32_t>(o.cy) + kRingReach};
