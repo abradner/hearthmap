@@ -31,6 +31,8 @@
 
 #include "app.h"
 #include "headless.h"
+#include "hearthmap/ui/frame_player.h"
+#include "hearthmap/ui/present.h"
 #include "json_config.h"
 #include "scenarios.h"
 
@@ -73,6 +75,32 @@ Readings with_dry(const Config& c, Readings r, const std::vector<std::size_t>& d
   }
   return r;
 }
+
+// Writes every push into a panel-sized buffer, batching up to the panel's 128 x 128 block, and
+// counts pushes and pixels.
+struct CountingPresenter final : ui::Presenter {
+  std::vector<std::uint16_t> panel = std::vector<std::uint16_t>(1280U * 800U, 0);
+  std::uint64_t pushes = 0, px = 0;
+  void put(int x, int y, const ui::View565& v) {
+    for (int r = 0; r < v.h; ++r)
+      for (int c = 0; c < v.w; ++c)
+        panel[static_cast<std::size_t>(y + r) * 1280U + static_cast<std::size_t>(x + c)] =
+            v.px[r * v.stride + c];
+  }
+  bool present(int x, int y, const ui::View565& t) override {
+    put(x, y, t);
+    ++pushes;
+    px += static_cast<std::uint64_t>(t.w) * static_cast<std::uint64_t>(t.h);
+    return true;
+  }
+  bool present_parts(int, int, int w, int h, const ui::PresentPart* parts, std::size_t n) override {
+    for (std::size_t i = 0; i < n; ++i) put(parts[i].x, parts[i].y, parts[i].src);
+    ++pushes;
+    px += static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
+    return true;
+  }
+  std::size_t max_block_px() const override { return 128U * 128U; }
+};
 
 void settle(App& app) {
   while (app.screen().prepare_step()) {
@@ -276,6 +304,38 @@ int main(int argc, char** argv) {
   App app(display.screen(), base, with_dry(base, s.readings, all, s.now), s.now, 0, &photos, need2);
   app.set_layer(Layer::Soil);
   settle(app);
+  // The panel's present path at this step: two cycles to admit and plan, two measured.
+  {
+    HeadlessDisplay pdisplay(1280, 800);
+    SizedPhotos pphotos;
+    ui::NoBusLock lock;
+    ui::PresentTable table(lock);
+    App papp(pdisplay.screen(), base, with_dry(base, s.readings, all, s.now), s.now, 0, &pphotos,
+             need2, nullptr, &table);
+    papp.set_layer(Layer::Soil);
+    settle(papp);
+    papp.screen().set_frames_deferred(true);
+    CountingPresenter pres;
+    ui::FramePlayer player(table, pres);
+    ui::Screen::ShownFrames tally;
+    const std::uint32_t warm = 2U * 1584U, end = warm + 2U * 1584U;
+    std::uint64_t p0 = 0, px0 = 0;
+    for (std::uint32_t t = 0; t <= end; t += 16) {
+      pdisplay.set_time_ms(t);
+      pdisplay.run_timers();
+      papp.screen().show_due_frames(pres, &tally);
+      player.tick(t);
+      if (t < warm) {
+        p0 = pres.pushes;
+        px0 = pres.px;
+      }
+    }
+    const double secs = (end - warm) / 1000.0;
+    std::printf("player at rate3 %u: %.0f pushes/s, %.2f Mpx/s, %u admitted, %u batches\n",
+                papp.screen().pulse_counters().frame_rate3,
+                static_cast<double>(pres.pushes - p0) / secs,
+                static_cast<double>(pres.px - px0) / secs / 1e6, tally.admitted, tally.batches);
+  }
   const std::size_t dense = plants[worst.front()].pin;
   std::vector<std::size_t> rest;
   for (std::size_t p : all) {

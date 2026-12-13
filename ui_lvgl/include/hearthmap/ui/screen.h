@@ -145,8 +145,11 @@ struct ScreenWidgets {
   std::vector<lv_obj_t*> pin;         ///< Per pin, config order: the pin's container.
   std::vector<lv_obj_t*> pin_value;   ///< Per pin: value label (plain pins), else nullptr.
   std::vector<lv_obj_t*> pin_badge;   ///< Per pin: warn/danger badge.
-  std::vector<lv_obj_t*> pin_pulse;   ///< Per pin: danger pulse ring.
-  std::vector<lv_obj_t*> pin_ring;    ///< Per pin: moisture arc (plant/soil pins), else nullptr.
+  /// Per pin: an empty marker the size and place of its danger ring's tile, shown while the ring
+  /// is (it draws nothing; the ring's pixels are drawn by `ring_pulse`'s pieces, D-084).
+  std::vector<lv_obj_t*> pin_pulse;
+  lv_obj_t* ring_pulse = nullptr;   ///< Every danger ring's pieces (a fixed cut of their tiles).
+  std::vector<lv_obj_t*> pin_ring;  ///< Per pin: moisture arc (plant/soil pins), else nullptr.
   lv_obj_t* hud_count = nullptr;
   lv_obj_t* hud_empty = nullptr;
   std::vector<lv_obj_t*> hud_card;  ///< Pool of config.hud.max_items cards.
@@ -232,6 +235,9 @@ class Screen {
   /// background until prepared again. Never called from inside an LVGL event.
   bool prepare_step();
   PulseCounters pulse_counters() const;
+  /// The images of the pieces that draw pin `pin`'s danger ring (its tile's pieces, D-084), top
+  /// to bottom, left to right. For tests.
+  std::vector<lv_obj_t*> pulse_ring_pieces(std::size_t pin) const;
   /// Every pulse tile LVGL or a presenter may show points at a whole, composed frame of its own
   /// size, equal to that frame composed again. False, with the first problem in `why`. For
   /// tests: walks and recomposes every tile.

@@ -34,8 +34,8 @@ constexpr bool ladder_divides(std::uint32_t base) {
 }
 static_assert(ladder_divides(PulseLayer::kRingFrameMs) && ladder_divides(PulseLayer::kRoomStepMs),
               "every rate step's frame time divides the cycle and the phase step");
-// Phases are whole multiples of the coarsest frame time, so every tile at any divisor shows its
-// neighbours exactly as they show themselves.
+// Phases are whole multiples of the coarsest frame time, so every unit at any divisor shows the
+// pulses in it exactly as their other units show them.
 constexpr std::uint32_t kRingPhaseMs = PulseLayer::kRingFrameMs * kMaxDivisor;
 constexpr std::uint32_t kRoomPhaseMs = PulseLayer::kRoomStepMs * kMaxDivisor;
 
@@ -76,6 +76,23 @@ bool clip(lv_area_t& a, const lv_area_t& to) {
   a.x2 = std::min(a.x2, to.x2);
   a.y2 = std::min(a.y2, to.y2);
   return a.x1 <= a.x2 && a.y1 <= a.y2;
+}
+
+// `r` less `b`: up to four rectangles (a band above, one below, and the parts left and right of
+// `b` between them). Aligned inputs give aligned pieces.
+std::size_t subtract(const lv_area_t& r, const lv_area_t& b, lv_area_t* out) {
+  if (!intersects(r, b)) {
+    out[0] = r;
+    return 1;
+  }
+  const lv_area_t i{std::max(r.x1, b.x1), std::max(r.y1, b.y1), std::min(r.x2, b.x2),
+                    std::min(r.y2, b.y2)};
+  std::size_t n = 0;
+  if (r.y1 < i.y1) out[n++] = lv_area_t{r.x1, r.y1, r.x2, i.y1 - 1};
+  if (i.y2 < r.y2) out[n++] = lv_area_t{r.x1, i.y2 + 1, r.x2, r.y2};
+  if (r.x1 < i.x1) out[n++] = lv_area_t{r.x1, i.y1, i.x1 - 1, i.y2};
+  if (i.x2 < r.x2) out[n++] = lv_area_t{i.x2 + 1, i.y1, r.x2, i.y2};
+  return n;
 }
 
 // The extent of a pin container and everything it draws (value pill, badge), screen px.
@@ -139,11 +156,31 @@ bool stroke_box(const lv_area_t& cell, float ax, float ay, float bx, float by, s
   return clip(out, cell);
 }
 
-// `area` (screen px) as a box of the tile at `tile` (empty when they do not meet).
+// `area` (screen px) as a box of the unit at `tile` (empty when they do not meet).
 TileBox local_box(lv_area_t area, const lv_area_t& tile) {
   if (!clip(area, tile)) return TileBox{};
   return TileBox{area.x1 - tile.x1, area.y1 - tile.y1, area.x2 - tile.x1 + 1,
                  area.y2 - tile.y1 + 1};
+}
+
+// Where a ring centred at (cx, cy) can draw, as plan_area() asks (one pixel wider on the right
+// and bottom than the tile it was aligned from: a table it never draws into, as before D-084).
+lv_area_t ring_reach(float cx, float cy) {
+  return lv_area_t{
+      static_cast<std::int32_t>(cx) - kRingReach, static_cast<std::int32_t>(cy) - kRingReach,
+      static_cast<std::int32_t>(cx) + kRingReach, static_cast<std::int32_t>(cy) + kRingReach};
+}
+
+// The box of a room segment's stroke with its keyline.
+lv_area_t segment_box(float ax, float ay, float bx, float by) {
+  return lv_area_t{static_cast<std::int32_t>(std::min(ax, bx)) - kRoomHaloWidth,
+                   static_cast<std::int32_t>(std::min(ay, by)) - kRoomHaloWidth,
+                   static_cast<std::int32_t>(std::max(ax, bx)) + kRoomHaloWidth,
+                   static_cast<std::int32_t>(std::max(ay, by)) + kRoomHaloWidth};
+}
+
+bool same_area(const lv_area_t& a, const lv_area_t& b) {
+  return a.x1 == b.x1 && a.y1 == b.y1 && a.x2 == b.x2 && a.y2 == b.y2;
 }
 
 }  // namespace
@@ -155,8 +192,8 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
     : map_(map), budget_(budget), ops_(&ops), origin_(map_origin), pins_(std::move(pins)) {
   map_area_ = {map_origin.x, map_origin.y, map_origin.x + map_size.x - 1,
                map_origin.y + map_size.y - 1};
-  // Tiles live inside the aligned part of the map (a pulse within kTileAlign px of an unaligned
-  // map edge is cut there).
+  // Sprites live inside the aligned part of the map (a pulse within kTileAlign px of an
+  // unaligned map edge is cut there).
   tile_area_ = align_in(map_area_);
   worker_ = budget.worker != nullptr ? budget.worker : &inline_worker_;
   job_.layer = this;
@@ -287,73 +324,194 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
     make_tile(cl.t, outline_box_, lv_point_t{tile_area_.x1, tile_area_.y1});
   }
 
-  // Rings: one tile per pin, the ring's whole reach, clipped to the map.
+  // Rings: one tile per pin, the ring's whole reach, clipped to the map, and an empty marker for
+  // it (its state and place, for the embedder: it draws nothing).
   rings_.resize(pin_centres.size());
   for (std::size_t i = 0; i < pin_centres.size(); ++i) {
     Ring& ring = rings_[i];
     ring.cx = static_cast<float>(origin_.x + pin_centres[i].x);
     ring.cy = static_cast<float>(origin_.y + pin_centres[i].y);
-    ring.t.phase_ms =
+    ring.phase_ms =
         static_cast<std::uint32_t>(((i * 7U) % (kCycleMs / kRingPhaseMs)) * kRingPhaseMs);
     const std::int32_t cx = origin_.x + pin_centres[i].x;
     const std::int32_t cy = origin_.y + pin_centres[i].y;
-    ring.t.area = {cx - kRingReach, cy - kRingReach, cx + kRingReach - 1, cy + kRingReach - 1};
-    ring.t.area = align_out(ring.t.area);
-    if (!clip(ring.t.area, tile_area_)) ring.t.area = align_out(lv_area_t{cx, cy, cx, cy});
-    make_tile(ring.t, map_, origin_);
-    ring_img_.push_back(ring.t.pc[0].img);
+    ring.area = {cx - kRingReach, cy - kRingReach, cx + kRingReach - 1, cy + kRingReach - 1};
+    ring.area = align_out(ring.area);
+    if (!clip(ring.area, tile_area_)) ring.area = align_out(lv_area_t{cx, cy, cx, cy});
+    lv_obj_t* marker = lv_obj_create(map_);
+    lv_obj_remove_style_all(marker);
+    lv_obj_set_clickable(marker, false);
+    lv_obj_set_scrollable(marker, false);
+    lv_obj_set_pos(marker, ring.area.x1 - origin_.x, ring.area.y1 - origin_.y);
+    lv_obj_set_size(marker, lv_area_get_width(&ring.area), lv_area_get_height(&ring.area));
+    lv_obj_set_hidden(marker, true);
+    ring_marker_.push_back(marker);
   }
-  // Extra pieces (D-070) for the tiles a later tile can overlap: a ring under a later ring's
-  // tile, a cell under any ring's. Made now, so every object keeps its place in the tree.
-  for (std::size_t i = 0; i < rings_.size(); ++i) {
-    for (std::size_t j = i + 1; j < rings_.size(); ++j) {
-      if (intersects(rings_[i].t.area, rings_[j].t.area)) {
-        make_piece_slots(rings_[i].t, map_);
-        break;
-      }
-    }
-  }
+  // One container for every ring piece, the map's size (it holds every ring tile), drawn after
+  // everything else in the map but what the embedder adds later.
+  ring_box_ = lv_obj_create(map_);
+  lv_obj_remove_style_all(ring_box_);
+  lv_obj_set_clickable(ring_box_, false);
+  lv_obj_set_scrollable(ring_box_, false);
+  lv_obj_set_pos(ring_box_, 0, 0);
+  lv_obj_set_size(ring_box_, map_size.x, map_size.y);
+  lv_obj_add_event_cb(ring_box_, opaque_tiles_cover_cb, LV_EVENT_COVER_CHECK, nullptr);
+  cut_ring_pieces();
+  for (RingPiece& p : pieces_) make_tile(p.t, ring_box_, origin_);
+
+  // Extra views (D-070) for the cells a ring's tile can overlap. Made now, so every object keeps
+  // its place in the tree. (Ring pieces never overlap: they are the cut.)
   for (Cell& c : cells_) {
     for (const Ring& r : rings_) {
-      if (intersects(c.rect, r.t.area)) {
+      if (intersects(c.rect, r.area)) {
         make_piece_slots(c.t, outline_box_);
         break;
       }
     }
   }
-  // Each tile's lists of what reaches it, sized now to everything that ever could (pins, rooms
-  // and ring tiles never move; a cell's rooms are fixed above): a vector's growth cannot fail
-  // softly (memory.h), so preparing a tile must never grow one (D-064).
-  for (Ring& r : rings_) {
-    std::size_t n_rings = 0;
-    for (const Ring& o : rings_) {
-      const lv_area_t reach{static_cast<std::int32_t>(o.cx) - kRingReach,
-                            static_cast<std::int32_t>(o.cy) - kRingReach,
-                            static_cast<std::int32_t>(o.cx) + kRingReach,
-                            static_cast<std::int32_t>(o.cy) + kRingReach};
-      if (intersects(reach, r.t.area)) ++n_rings;
-    }
-    std::size_t n_rooms = 0;
-    for (const Room& room : rooms_) n_rooms += intersects(room.extent, r.t.area) ? 1U : 0U;
-    r.rings.reserve(n_rings);
-    r.rooms.reserve(n_rooms);
-  }
   for (Cell& c : cells_) c.refs.reserve(c.rooms.size());
-  // Sized once, so the frame clock and captures never grow them: a due frame per tile at most
+  // Present table slots: one per ring piece, then kMaxPieces per cell.
+  for (std::size_t i = 0; i < pieces_.size(); ++i) {
+    pieces_[i].t.slot = i;
+    pieces_[i].t.slots = 1;
+  }
+  for (std::size_t i = 0; i < cells_.size(); ++i) {
+    cells_[i].t.slot = pieces_.size() + i * kMaxPieces;
+    cells_[i].t.slots = kMaxPieces;
+  }
+  // Sized once, so the frame clock and captures never grow them: a due frame per view at most
   // (requeue() can add one more), and everything capture() may hide.
-  due_.reserve(2 * kMaxPieces * (rings_.size() + cells_.size()));
+  due_.reserve(2 * present_slots());
   due_out_.reserve(due_.capacity());
-  capture_hidden_.reserve(rings_.size() * kMaxPieces + pins_.size() + 8);
-  // Staging for captures, the largest tile's size (a cell only shrinks from its first area).
+  capture_hidden_.reserve(pins_.size() + 16);
+  // Staging for captures, the largest unit's size (a cell only shrinks from its first area).
   std::size_t largest = 0;
-  for (const Ring& r : rings_) {
-    largest = std::max(largest, static_cast<std::size_t>(r.t.w) * static_cast<std::size_t>(r.t.h));
+  for (const RingPiece& p : pieces_) {
+    largest = std::max(largest, static_cast<std::size_t>(p.t.w) * static_cast<std::size_t>(p.t.h));
   }
   for (const Cell& c : cells_) {
     largest = std::max(largest, static_cast<std::size_t>(c.t.w) * static_cast<std::size_t>(c.t.h));
   }
   staging_px_ = largest;
   if (!ensure_staging()) ++stats_.alloc_failures;  // asked again at the first capture
+}
+
+// The fixed cut (D-084): every ring tile, in config order, splits the rectangles already cut
+// into the part inside it and the parts outside, and adds what no rectangle covered yet. Each
+// rectangle is then inside or outside every tile; those inside the same tiles that together make
+// a rectangle are merged. Pins never move, so the cut never changes: a ring starting or stopping
+// changes which pieces need frames and what they show, never where they are.
+void PulseLayer::cut_ring_pieces() {
+  struct Cut {
+    lv_area_t a;
+    BulkVector<std::size_t> cover;
+  };
+  BulkVector<Cut> cut, next;
+  BulkVector<lv_area_t> rest, rest_next;
+  lv_area_t part[4];
+  for (std::size_t i = 0; i < rings_.size(); ++i) {
+    const lv_area_t& tile = rings_[i].area;
+    next.clear();
+    rest.clear();
+    rest.push_back(tile);
+    for (Cut& c : cut) {
+      if (!intersects(c.a, tile)) {
+        next.push_back(std::move(c));
+        continue;
+      }
+      Cut in{lv_area_t{std::max(c.a.x1, tile.x1), std::max(c.a.y1, tile.y1),
+                       std::min(c.a.x2, tile.x2), std::min(c.a.y2, tile.y2)},
+             c.cover};
+      in.cover.push_back(i);
+      const std::size_t n = subtract(c.a, tile, part);
+      for (std::size_t k = 0; k < n; ++k) next.push_back(Cut{part[k], c.cover});
+      next.push_back(std::move(in));
+      // What of the tile this rectangle covers is no longer to be added.
+      rest_next.clear();
+      for (const lv_area_t& r : rest) {
+        const std::size_t m = subtract(r, c.a, part);
+        for (std::size_t k = 0; k < m; ++k) rest_next.push_back(part[k]);
+      }
+      rest.swap(rest_next);
+    }
+    for (const lv_area_t& r : rest) {
+      Cut fresh{r, {}};
+      fresh.cover.push_back(i);
+      next.push_back(std::move(fresh));
+    }
+    cut.swap(next);
+  }
+  // Merge neighbours inside the same tiles: in columns (same x span, touching rows), then in
+  // rows, until nothing merges. Sorting keeps it near n log n for the schema's 256 pins.
+  auto merge_pass = [&cut](bool vertical) {
+    std::sort(cut.begin(), cut.end(), [vertical](const Cut& a, const Cut& b) {
+      if (a.cover != b.cover) return a.cover < b.cover;
+      if (vertical) {
+        if (a.a.x1 != b.a.x1) return a.a.x1 < b.a.x1;
+        if (a.a.x2 != b.a.x2) return a.a.x2 < b.a.x2;
+        return a.a.y1 < b.a.y1;
+      }
+      if (a.a.y1 != b.a.y1) return a.a.y1 < b.a.y1;
+      if (a.a.y2 != b.a.y2) return a.a.y2 < b.a.y2;
+      return a.a.x1 < b.a.x1;
+    });
+    bool merged = false;
+    std::size_t out = 0;
+    for (std::size_t k = 0; k < cut.size(); ++k) {
+      if (out > 0) {
+        Cut& last = cut[out - 1];
+        const Cut& c = cut[k];
+        const bool joins =
+            last.cover == c.cover &&
+            (vertical ? (last.a.x1 == c.a.x1 && last.a.x2 == c.a.x2 && last.a.y2 + 1 == c.a.y1)
+                      : (last.a.y1 == c.a.y1 && last.a.y2 == c.a.y2 && last.a.x2 + 1 == c.a.x1));
+        if (joins) {
+          (vertical ? last.a.y2 : last.a.x2) = vertical ? c.a.y2 : c.a.x2;
+          merged = true;
+          continue;
+        }
+      }
+      if (out != k) cut[out] = std::move(cut[k]);
+      ++out;
+    }
+    cut.resize(out);
+    return merged;
+  };
+  bool merged = true;
+  while (merged) {
+    merged = merge_pass(true);
+    merged = merge_pass(false) || merged;
+  }
+  // Top to bottom, left to right: the order pieces are prepared in within a ring, and their slots.
+  std::sort(cut.begin(), cut.end(), [](const Cut& a, const Cut& b) {
+    return a.a.y1 != b.a.y1 ? a.a.y1 < b.a.y1 : a.a.x1 < b.a.x1;
+  });
+  pieces_.resize(cut.size());
+  for (std::size_t n = 0; n < cut.size(); ++n) {
+    RingPiece& p = pieces_[n];
+    p.t.area = cut[n].a;
+    p.cover = std::move(cut[n].cover);
+    p.current.assign(p.cover.size(), 0);
+    for (std::size_t j = 0; j < rings_.size(); ++j) {
+      if (intersects(ring_reach(rings_[j].cx, rings_[j].cy), p.t.area)) p.near.push_back(j);
+    }
+    for (std::size_t k = 0; k < rooms_.size(); ++k) {
+      if (intersects(rooms_[k].extent, p.t.area) && reaches(rooms_[k], p.t.area)) {
+        p.rooms_near.push_back(k);
+        rooms_[k].pieces.push_back(n);
+      }
+    }
+    // Sized now to everything that ever could reach it: a vector's growth cannot fail softly
+    // (memory.h), so preparing a piece must never grow one (D-064).
+    p.rings.reserve(p.near.size());
+    p.rooms.reserve(p.rooms_near.size());
+    for (std::size_t j : p.cover) rings_[j].pieces.push_back(n);
+    for (std::size_t j = 0; j < rings_.size(); ++j) {
+      const bool in = std::find(p.cover.begin(), p.cover.end(), j) != p.cover.end() ||
+                      std::find(p.near.begin(), p.near.end(), j) != p.near.end();
+      if (in) rings_[j].touch.push_back(n);
+    }
+  }
 }
 
 bool PulseLayer::ensure_staging() {
@@ -382,21 +540,22 @@ void PulseLayer::forget_objects() {
   alive_ = false;
   if (timer_ != nullptr) lv_timer_delete(timer_);
   timer_ = nullptr;
-  for (Ring& r : rings_) {
-    for (Piece& p : r.t.pc) p.img = nullptr;
+  for (RingPiece& p : pieces_) {
+    for (Piece& v : p.t.pc) v.img = nullptr;
   }
   for (Cell& c : cells_) {
-    for (Piece& p : c.t.pc) p.img = nullptr;
+    for (Piece& v : c.t.pc) v.img = nullptr;
   }
   outline_box_ = nullptr;
-  ring_img_.clear();
+  ring_box_ = nullptr;
+  ring_marker_.clear();
   room_marker_.clear();
   due_.clear();
 }
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
-// lv_image_header_t is a set of bit-fields; a tile is at most the screen's size.
+// lv_image_header_t is a set of bit-fields; a unit is at most the screen's size.
 #pragma GCC diagnostic ignored "-Wconversion"
 #endif
 namespace {
@@ -430,13 +589,13 @@ void PulseLayer::size_tile(Tile& t, lv_point_t parent_origin) {
     p.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     p.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
   }
-  layout_pieces(t, &t.area, 1);  // one piece, the whole tile, until cut
+  layout_pieces(t, &t.area, 1);  // one view, the whole unit, until cut
 }
 
 void PulseLayer::layout_pieces(Tile& t, const lv_area_t* rects, std::size_t n) {
-  unpublish(t);  // the pieces move: admitted again once checked where they now are
+  unpublish(t);  // the views move: admitted again once checked where they now are
   if (n > t.piece_slots) {
-    n = 1;  // cannot cut that finely: the whole tile (it may then be covered)
+    n = 1;  // cannot cut that finely: the whole unit (it may then be covered)
     rects = &t.area;
   }
   t.pieces = n;
@@ -456,7 +615,7 @@ void PulseLayer::layout_pieces(Tile& t, const lv_area_t* rects, std::size_t n) {
     p.dsc.header.h = static_cast<std::uint32_t>(h);
     p.dsc.header.stride = stride;
     // LVGL wants data_size >= stride * h (lv_draw_buf_init): the last row's stride runs past the
-    // piece's right edge, a length LVGL only checks and never reads (a draw reads w pixels a row).
+    // view's right edge, a length LVGL only checks and never reads (a draw reads w pixels a row).
     p.dsc.data_size = stride * static_cast<std::uint32_t>(h);
     p.dsc.data =
         t.frame == nullptr
@@ -545,12 +704,6 @@ void PulseLayer::release(Tile& t) {
   (void)drop_due(t);
 }
 
-std::size_t PulseLayer::tile_frame_bytes(const Tile& t, bool ring) const {
-  const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
-  const std::uint32_t frames = (ring ? kRingFrames : kRoomSteps) * 3U / rate3_;
-  return px * 2U * frames;
-}
-
 std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
   // What the sprites hold now: captures, tables, frame sets, and the set being composed.
   auto held = [](const Tile& t) { return t.below.bytes() + t.full.bytes() + t.shown.px.bytes(); };
@@ -558,11 +711,10 @@ std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
                   staged_full_.bytes() + staged_below_.bytes();
   for (const RingRef& ref : job_.rings) n += ref.distance.bytes();
   for (const RoomRef& ref : job_.rooms) n += ref.coverage.bytes() + ref.halo.bytes();
-  for (const Ring& r : rings_) {
-    if (!r.allocated) continue;
-    n += held(r.t);
-    for (const RingRef& ref : r.rings) n += ref.distance.bytes();
-    for (const RoomRef& ref : r.rooms) n += ref.coverage.bytes() + ref.halo.bytes();
+  for (const RingPiece& p : pieces_) {
+    n += held(p.t);
+    for (const RingRef& ref : p.rings) n += ref.distance.bytes();
+    for (const RoomRef& ref : p.rooms) n += ref.coverage.bytes() + ref.halo.bytes();
   }
   for (const Cell& c : cells_) {
     if (!with_rooms || (!cell_live(c) && c.t.shown.px.empty())) continue;
@@ -574,22 +726,18 @@ std::size_t PulseLayer::bytes_in_use(bool with_rooms) const {
 
 bool PulseLayer::reaches(const Room& room, const lv_area_t& area) {
   for (const Segment& e : room.segments) {
-    const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
-    if (intersects(b, area)) return true;
+    if (intersects(segment_box(e.ax, e.ay, e.bx, e.by), area)) return true;
   }
   return false;
 }
 
-// What every allocated pulse needs once all its frames exist at `div`, at the peak: every tile's
-// captures and frames, and room for one tile in composition: its replacement set (a set is
+// What every allocated pulse needs once all its frames exist at `rate3`, at the peak: every live
+// unit's captures and frames, and room for one unit in composition: its replacement set (a set is
 // recomposed while the old one plays) and its tables (2 bytes a pixel each: a ring's distance
-// table, or a room's coverage and keyline). Tables exist only while their tile is composed, one
-// tile at a time (collect_job() frees them), so only the largest such pair counts; they are
-// counted as plan_ring() / plan_cell() allocate them. bytes_in_use() never passes this whenever
-// every set is at `div` or coarser.
+// table, or a room's coverage and keyline). Tables exist only while their unit is composed, one
+// unit at a time (collect_job() frees them), so only the largest such pair counts; they are
+// counted as plan_piece() / plan_cell() allocate them. bytes_in_use() never passes this whenever
+// every set is at `rate3` or coarser.
 std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
   // The two capture staging buffers, held whatever pulses (D-071).
   std::size_t n = staging_px_ * 2U * sizeof(std::uint16_t), largest = 0;
@@ -601,23 +749,16 @@ std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
     n += px * 4U + frames;
     largest = std::max(largest, frames + px * 2U * tables);
   };
-  for (const Ring& r : rings_) {
-    if (!r.allocated) continue;
+  for (const RingPiece& p : pieces_) {
+    if (!piece_live(p)) continue;
+    // The tables plan_piece() allocates: every pulsing ring whose reach meets the piece, and
+    // every pulsing room some stroke of which reaches it.
     std::size_t tables = 0;
-    for (const Ring& o : rings_) {
-      const lv_area_t reach{static_cast<std::int32_t>(o.cx) - kRingReach,
-                            static_cast<std::int32_t>(o.cy) - kRingReach,
-                            static_cast<std::int32_t>(o.cx) + kRingReach,
-                            static_cast<std::int32_t>(o.cy) + kRingReach};
-      if (o.on && o.allocated && intersects(reach, r.t.area)) ++tables;
+    for (std::size_t j : p.near) tables += (rings_[j].on && rings_[j].allocated) ? 1U : 0U;
+    for (std::size_t k : p.rooms_near) {
+      tables += (rooms_[k].on && rooms_[k].allocated) ? 1U : 0U;
     }
-    for (const Room& room : rooms_) {
-      if (room.on && room.allocated && intersects(room.extent, r.t.area) &&
-          reaches(room, r.t.area)) {
-        ++tables;
-      }
-    }
-    add(r.t, true, tables);
+    add(p.t, true, tables);
   }
   if (with_rooms) {
     for (const Cell& c : cells_) {
@@ -638,8 +779,8 @@ bool PulseLayer::fits_at_coarsest(bool with_rooms) const {
 }
 
 // The smallest divisor of frames per cycle at which every allocated pulse fits the budget at its
-// peak (need_at). Finer than before: the old sets (smaller) play while each tile is recomposed.
-// Coarser: the old sets are larger than the new, so they are given up first and the tiles step
+// peak (need_at). Finer than before: the old sets (smaller) play while each unit is recomposed.
+// Coarser: the old sets are larger than the new, so they are given up first and the units step
 // aside until recomposed; keeping them would pass the budget.
 void PulseLayer::choose_divisor() {
   std::uint32_t min = budget_.min_divisor;
@@ -656,8 +797,8 @@ void PulseLayer::choose_divisor() {
   if (coarser && paused_) return;
   rate3_ = div;
   if (coarser) {
-    for (Ring& r : rings_) {
-      if (r.allocated) release(r.t);
+    for (RingPiece& p : pieces_) {
+      if (!p.t.shown.px.empty() || piece_live(p)) release(p.t);
     }
     for (Cell& c : cells_) {
       if (cell_live(c)) release(c.t);
@@ -670,6 +811,7 @@ void PulseLayer::set_ring(std::size_t pin, bool on) {
   if (pin >= rings_.size() || rings_[pin].on == on) return;
   Ring& r = rings_[pin];
   r.on = on;
+  bool freed = false;
   if (on) {
     // Admitted if everything still fits at the coarsest rate with it. Rings come first (D-053):
     // outlines give their memory up, the last room first, and wait; only when giving them all
@@ -681,21 +823,19 @@ void PulseLayer::set_ring(std::size_t pin, bool on) {
       }
     }
     if (fits_at_coarsest(true)) {
-      r.t.dirty = true;
-      fit_cells_under(r.t.area);  // its tile draws the strokes under it now
+      fit_cells_under(r.area);  // its tile draws the strokes under it now
     } else {
       r.allocated = false;
     }
   } else if (r.allocated) {
-    release(r.t);
     r.allocated = false;
-    // Their tables go back; the lists keep the capacity they were given at construction.
-    r.rings.clear();
-    r.rooms.clear();
-    fit_cells_under(r.t.area);  // the cells it covered draw their strokes again
-    admit_waiting();
+    fit_cells_under(r.area);  // the cells it covered draw their strokes again
+    freed = true;
   }
-  mark_ring_neighbours(r);
+  // The pieces it holds or reaches: rebuilt where what they show changes, freed where no ring
+  // holds them any more (D-084).
+  mark_ring_neighbours(pin);
+  if (freed) admit_waiting();
   choose_divisor();
   update_visibility();
   ensure_timer();
@@ -724,33 +864,50 @@ void PulseLayer::set_room(std::size_t room, bool on, std::uint32_t colour) {
     drop_room(room);
     admit_waiting();
   }
-  // Every tile this outline passes through is recomposed (its own, its neighbours', rings').
-  mark_dirty(r.extent);
+  // Every cell this outline passes through is recomposed, and the ring pieces its strokes reach
+  // where what they show changes.
+  mark_dirty_cells(r.extent);
+  mark_room_pieces(room);
   choose_divisor();
   update_visibility();
   ensure_timer();
 }
 
-void PulseLayer::mark_ring_neighbours(const Ring& r) {
-  // Neighbours' tiles show this ring (or stop showing it): recompose those it reaches.
-  const lv_area_t reach{
-      static_cast<std::int32_t>(r.cx) - kRingReach, static_cast<std::int32_t>(r.cy) - kRingReach,
-      static_cast<std::int32_t>(r.cx) + kRingReach, static_cast<std::int32_t>(r.cy) + kRingReach};
-  for (Ring& x : rings_) {
-    if (&x != &r && x.allocated && intersects(x.t.area, reach)) x.t.dirty = true;
+void PulseLayer::recheck_piece(RingPiece& p) {
+  if (!piece_live(p)) {
+    // No pulsing ring's tile holds it any more: its frames go (another ring's tile that held it
+    // has stopped too, or never pulsed).
+    if (!p.t.shown.px.empty() || !p.t.below.empty() || job_.tile == &p.t) release(p.t);
+    return;
   }
+  if (job_.tile == &p.t || p.t.dirty || !p.t.shown.complete || p.t.shown.count == 0 ||
+      !plan_matches(p)) {
+    p.t.dirty = true;
+    return;
+  }
+  // The playing set is the set that would be built now: kept, and current for every ring.
+  mark_current(p);
+}
+
+void PulseLayer::mark_ring_neighbours(std::size_t ring) {
+  for (std::size_t i : rings_[ring].touch) recheck_piece(pieces_[i]);
+  cancel_stale_job();
+}
+
+void PulseLayer::mark_room_pieces(std::size_t room) {
+  for (std::size_t i : rooms_[room].pieces) recheck_piece(pieces_[i]);
   cancel_stale_job();
 }
 
 void PulseLayer::admit_waiting() {
   // Memory came free: pulses waiting for it get it, rings first, then rooms, in config order.
-  for (Ring& x : rings_) {
+  for (std::size_t i = 0; i < rings_.size(); ++i) {
+    Ring& x = rings_[i];
     if (!x.on || x.allocated) continue;
     x.allocated = true;
     if (fits_at_coarsest(true)) {
-      x.t.dirty = true;
-      fit_cells_under(x.t.area);
-      mark_ring_neighbours(x);  // as set_ring() does: their opaque frames must show it
+      fit_cells_under(x.area);
+      mark_ring_neighbours(i);  // as set_ring() does: its pieces must show it
     } else {
       x.allocated = false;
     }
@@ -758,14 +915,19 @@ void PulseLayer::admit_waiting() {
   for (std::size_t k = 0; k < rooms_.size(); ++k) {
     Room& x = rooms_[k];
     if (!x.on || x.allocated || !try_admit_room(k)) continue;
-    mark_dirty(x.extent);
+    mark_dirty_cells(x.extent);
+    mark_room_pieces(k);
   }
 }
 
 void PulseLayer::mark_dirty(const lv_area_t& area) {
-  for (Ring& r : rings_) {
-    if (intersects(r.t.area, area)) r.t.dirty = true;
+  for (RingPiece& p : pieces_) {
+    if (intersects(p.t.area, area)) p.t.dirty = true;
   }
+  mark_dirty_cells(area);
+}
+
+void PulseLayer::mark_dirty_cells(const lv_area_t& area) {
   for (Cell& c : cells_) {
     if (intersects(c.t.area, area)) c.t.dirty = true;
   }
@@ -809,9 +971,9 @@ void PulseLayer::drop_job(Tile* t) {
 }
 
 void PulseLayer::mark_all_dirty(bool hide) {
-  for (Ring& r : rings_) {
-    r.t.dirty = true;
-    r.t.hidden = r.t.hidden || hide;
+  for (RingPiece& p : pieces_) {
+    p.t.dirty = true;
+    p.t.hidden = p.t.hidden || hide;
   }
   for (Cell& c : cells_) {
     c.t.dirty = true;
@@ -827,50 +989,33 @@ void PulseLayer::set_veiled(bool veiled) {
   update_visibility();
 }
 
-namespace {
-
-// `r` less `b`: up to four rectangles (a band above, one below, and the parts left and right of
-// `b` between them). Aligned inputs give aligned pieces.
-std::size_t subtract(const lv_area_t& r, const lv_area_t& b, lv_area_t* out) {
-  if (!intersects(r, b)) {
-    out[0] = r;
-    return 1;
-  }
-  const lv_area_t i{std::max(r.x1, b.x1), std::max(r.y1, b.y1), std::min(r.x2, b.x2),
-                    std::min(r.y2, b.y2)};
-  std::size_t n = 0;
-  if (r.y1 < i.y1) out[n++] = lv_area_t{r.x1, r.y1, r.x2, i.y1 - 1};
-  if (i.y2 < r.y2) out[n++] = lv_area_t{r.x1, i.y2 + 1, r.x2, r.y2};
-  if (r.x1 < i.x1) out[n++] = lv_area_t{r.x1, i.y1, i.x1 - 1, i.y2};
-  if (i.x2 < r.x2) out[n++] = lv_area_t{i.x2 + 1, i.y1, r.x2, i.y2};
-  return n;
-}
-
-}  // namespace
-
 void PulseLayer::cut_tiles() {
+  // Ring pieces are disjoint by construction and drawn after every cell; a cell is cut against
+  // the tiles of the rings shown, which their pieces fill exactly (D-070, D-084).
   constexpr std::size_t kMaxRects = 16;
-  auto cut = [this](Tile& t, auto&& each_later) {
-    if (!t.vis) return;
+  for (Cell& c : cells_) {
+    Tile& t = c.t;
+    if (!t.vis) continue;
     lv_area_t cur[kMaxRects], next[kMaxRects], part[4];
     std::size_t n = 1;
     cur[0] = t.area;
     bool overflow = false;
-    each_later([&](const lv_area_t& b) {
-      if (overflow || !intersects(t.area, b)) return;
+    for (const Ring& r : rings_) {
+      if (overflow) break;
+      if (!r.vis || !intersects(t.area, r.area)) continue;
       std::size_t m = 0;
       for (std::size_t k = 0; k < n && !overflow; ++k) {
-        const std::size_t parts = subtract(cur[k], b, part);
+        const std::size_t parts = subtract(cur[k], r.area, part);
         if (m + parts > kMaxRects) {
           overflow = true;
           break;
         }
         for (std::size_t q = 0; q < parts; ++q) next[m++] = part[q];
       }
-      if (overflow) return;
+      if (overflow) break;
       std::copy(next, next + m, cur);
       n = m;
-    });
+    }
     if (overflow) n = kMaxPieces + 1;  // layout_pieces() keeps it whole
     // Unchanged: nothing to move.
     bool same = n == t.pieces;
@@ -880,32 +1025,40 @@ void PulseLayer::cut_tiles() {
              static_cast<std::int32_t>(p.dsc.header.w) == lv_area_get_width(&cur[k]) &&
              static_cast<std::int32_t>(p.dsc.header.h) == lv_area_get_height(&cur[k]);
     }
-    if (same) return;
+    if (same) continue;
     layout_pieces(t, cur, n);
     if (t.frame != nullptr) set_src(t);
-    // Listed frames pointed at the old pieces; moving the pieces repaints them anyway.
+    // Listed frames pointed at the old views; moving the views repaints them anyway.
     (void)drop_due(t);
-  };
-  for (std::size_t i = 0; i < rings_.size(); ++i) {
-    cut(rings_[i].t, [this, i](auto&& f) {
-      for (std::size_t j = i + 1; j < rings_.size(); ++j) {
-        if (rings_[j].t.vis) f(rings_[j].t.area);
-      }
-    });
   }
-  for (Cell& c : cells_) {
-    cut(c.t, [this](auto&& f) {
-      for (const Ring& r : rings_) {
-        if (r.t.vis) f(r.t.area);
-      }
-    });
+}
+
+bool PulseLayer::ring_ready(std::size_t ring) const {
+  for (std::size_t i : rings_[ring].pieces) {
+    const RingPiece& p = pieces_[i];
+    if (!p.t.shown.complete || p.t.shown.count == 0 || p.t.hidden) return false;
+    bool current = false;
+    for (std::size_t k = 0; k < p.cover.size(); ++k) {
+      if (p.cover[k] == ring) current = p.current[k] != 0;
+    }
+    if (!current) return false;
   }
+  return true;
 }
 
 void PulseLayer::update_visibility() {
   if (!alive_) return;
-  for (Ring& r : rings_) {
-    r.t.vis = r.on && r.allocated && r.t.shown.count > 0 && !r.t.hidden && !veiled_;
+  // A ring appears whole: once every piece of its tile plays a set that shows it.
+  for (std::size_t i = 0; i < rings_.size(); ++i) {
+    Ring& r = rings_[i];
+    r.vis = r.on && r.allocated && !veiled_ && ring_ready(i);
+  }
+  // A piece shows while a shown ring's tile holds it (that ring's readiness says its set is
+  // complete).
+  for (RingPiece& p : pieces_) {
+    bool any = false;
+    for (std::size_t j : p.cover) any = any || rings_[j].vis;
+    p.t.vis = any && p.t.shown.count > 0;
   }
   // An outline appears whole: a cell shows once some pulsing room through it has frames in
   // every one of its cells (a cell being recomposed keeps playing its old set meanwhile).
@@ -918,8 +1071,8 @@ void PulseLayer::update_visibility() {
     }
     c.t.vis = show && any_ready;
   }
-  // Each shown tile through the pieces of it no later shown tile overlaps (D-070), then every
-  // piece shown or hidden with its tile.
+  // Each shown cell through the views of it no shown ring's tile overlaps (D-070), then every
+  // view shown or hidden with its unit.
   cut_tiles();
   auto apply = [this](Tile& t) {
     if (!t.vis) unpublish(t);
@@ -928,107 +1081,170 @@ void PulseLayer::update_visibility() {
       if (img != nullptr && lv_obj_is_hidden(img) == t.vis) lv_obj_set_hidden(img, !t.vis);
     }
   };
-  for (Ring& r : rings_) apply(r.t);
+  for (RingPiece& p : pieces_) apply(p.t);
   for (Cell& c : cells_) apply(c.t);
+  for (std::size_t i = 0; i < rings_.size() && i < ring_marker_.size(); ++i) {
+    const bool vis = rings_[i].vis;
+    if (lv_obj_is_hidden(ring_marker_[i]) == vis) lv_obj_set_hidden(ring_marker_[i], !vis);
+  }
   for (std::size_t i = 0; i < rooms_.size(); ++i) {
     const bool on = rooms_[i].on;
     if (lv_obj_is_hidden(room_marker_[i]) == on) lv_obj_set_hidden(room_marker_[i], !on);
   }
 }
 
-// One of a tile's two captures (a software render of the tile each, so one per prepare step):
-// with the pins, then without the pins that reach into the tile. Whatever differs between the
-// two is drawn over the pulses.
-bool PulseLayer::capture(Tile& t, bool with_pins) {
-  const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
-  // Refused at construction (or since): asked again here, on the main loop; refused again, the
-  // tile waits for the next change under it (D-064).
-  if (!ensure_staging() || staging_px_ < px) {
-    starve(t);
-    return false;
-  }
-  BulkBuffer<std::uint16_t>& out = with_pins ? staged_full_ : staged_below_;
+// What lies under `area` (a software render each, so one per prepare step): with the pins, or
+// without the pins that reach into it. Whatever differs between the two is drawn over the pulses.
+bool PulseLayer::render_under(const lv_area_t& area, bool with_pins, std::uint16_t* out) {
   lv_display_t* disp = lv_obj_get_display(map_);
   lv_display_enable_invalidation(disp, false);  // a counter in LVGL 9.6: paired below
   // Pulses are never part of what lies under a pulse.
   BulkVector<lv_obj_t*>& hidden = capture_hidden_;
   hidden.clear();
-  for (Ring& r : rings_) {
-    if (!intersects(r.t.area, t.area)) continue;
-    for (Piece& p : r.t.pc) {
-      if (p.img != nullptr && !lv_obj_is_hidden(p.img)) hidden.push_back(p.img);
-    }
-  }
+  if (ring_box_ != nullptr && !lv_obj_is_hidden(ring_box_)) hidden.push_back(ring_box_);
   if (outline_box_ != nullptr && !lv_obj_is_hidden(outline_box_)) hidden.push_back(outline_box_);
   for (lv_obj_t* o : never_captured_) {
     if (!lv_obj_is_hidden(o)) hidden.push_back(o);
   }
   if (!with_pins) {
     for (lv_obj_t* p : pins_) {
-      if (!lv_obj_is_hidden(p) && intersects(pin_extent(p), t.area)) hidden.push_back(p);
+      if (!lv_obj_is_hidden(p) && intersects(pin_extent(p), area)) hidden.push_back(p);
     }
   }
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, true);
   // Where nothing in the map draws, the screen's background shows: capture that, not black.
-  const bool ok = render_area(map_, t.area, out.data(), rgb565(theme::kBackground));
-  stats_.captured_px += px;
+  const bool ok = render_area(map_, area, out, rgb565(theme::kBackground));
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, false);
   lv_display_enable_invalidation(disp, true);
+  return ok;
+}
+
+bool PulseLayer::capture(Tile& t, bool with_pins) {
+  const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
+  // Refused at construction (or since): asked again here, on the main loop; refused again, the
+  // unit waits for the next change under it (D-064).
+  if (!ensure_staging() || staging_px_ < px) {
+    starve(t);
+    return false;
+  }
+  BulkBuffer<std::uint16_t>& out = with_pins ? staged_full_ : staged_below_;
+  const bool ok = render_under(t.area, with_pins, out.data());
+  stats_.captured_px += px;
   if (!with_pins) ++stats_.captures;
   return ok;
 }
 
-bool PulseLayer::plan_ring(std::size_t i) {
-  const Ring& r = rings_[i];
-  const std::size_t px = static_cast<std::size_t>(r.t.w) * static_cast<std::size_t>(r.t.h);
-  job_.rings.clear();
-  // Its own ring first, so a cap on layers can only drop another ring's overlap.
-  for (std::size_t n = 0; n < rings_.size(); ++n) {
-    const std::size_t j = n == 0 ? i : (n <= i ? n - 1 : n);
-    const Ring& o = rings_[j];
-    if (!o.on || !o.allocated) continue;
-    const lv_area_t reach{
-        static_cast<std::int32_t>(o.cx) - kRingReach, static_cast<std::int32_t>(o.cy) - kRingReach,
-        static_cast<std::int32_t>(o.cx) + kRingReach, static_cast<std::int32_t>(o.cy) + kRingReach};
-    if (!intersects(reach, r.t.area)) continue;
-    RingRef ref;
-    ref.ring = j;
-    ref.box = local_box(reach, r.t.area);
-    if (!ref.distance.resize(px)) return false;
-    job_.rings.push_back(std::move(ref));
+std::size_t PulseLayer::top_ring(const RingPiece& p) const {
+  for (std::size_t k = p.cover.size(); k-- > 0;) {
+    const Ring& r = rings_[p.cover[k]];
+    if (r.on && r.allocated) return p.cover[k];
   }
-  job_.rooms.clear();
-  for (std::size_t k = 0; k < rooms_.size(); ++k) {
-    const Room& room = rooms_[k];
-    if (!room.on || !room.allocated || !intersects(room.extent, r.t.area)) continue;
-    RoomRef ref;
-    ref.room = k;
-    ref.colour = room.colour;
-    bool any = false;
-    for (const Segment& e : room.segments) {
-      lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
-                  static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
-                  static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
-                  static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
-      if (!intersects(b, r.t.area)) continue;
-      any = true;
-      if (clip(b, r.t.area)) {
-        const TileBox lb = local_box(b, r.t.area);
-        if (ref.box.x1 == ref.box.x0) {
-          ref.box = lb;
-        } else {
-          ref.box.x0 = std::min(ref.box.x0, lb.x0);
-          ref.box.y0 = std::min(ref.box.y0, lb.y0);
-          ref.box.x1 = std::max(ref.box.x1, lb.x1);
-          ref.box.y1 = std::max(ref.box.y1, lb.y1);
-        }
-      }
+  return rings_.size();
+}
+
+void PulseLayer::mark_current(RingPiece& p) {
+  for (std::size_t k = 0; k < p.cover.size(); ++k) {
+    const Ring& r = rings_[p.cover[k]];
+    p.current[k] = (r.on && r.allocated) ? 1U : 0U;
+  }
+}
+
+// Calls `ring(j, reach)` for every ring a unit at `area` owned by `top` composes, in order (its
+// own ring first, then the others in config order: what the per-tile layer drew where that
+// ring's tile was on top, D-084), and `room(k)` for every pulsing room reaching it, in config
+// order; each returns false to stop. `near` and `rooms_near` list the candidates.
+template <class RingFn, class RoomFn>
+bool PulseLayer::planned(const lv_area_t& area, std::size_t top,
+                         const BulkVector<std::size_t>& near,
+                         const BulkVector<std::size_t>& rooms_near, RingFn&& ring,
+                         RoomFn&& room) const {
+  auto pulsing = [this](std::size_t j) { return rings_[j].on && rings_[j].allocated; };
+  bool top_first = false;
+  if (top < rings_.size() && pulsing(top)) {
+    const lv_area_t reach = ring_reach(rings_[top].cx, rings_[top].cy);
+    if (intersects(reach, area)) {
+      top_first = true;
+      if (!ring(top, reach)) return false;
     }
-    if (!any) continue;
-    if (!ref.coverage.resize(px) || !ref.halo.resize(px)) return false;
-    job_.rooms.push_back(std::move(ref));
+  }
+  for (std::size_t j : near) {
+    if ((top_first && j == top) || !pulsing(j)) continue;
+    const lv_area_t reach = ring_reach(rings_[j].cx, rings_[j].cy);
+    if (!intersects(reach, area)) continue;
+    if (!ring(j, reach)) return false;
+  }
+  for (std::size_t k : rooms_near) {
+    const Room& r = rooms_[k];
+    if (!r.on || !r.allocated || !intersects(r.extent, area) || !reaches(r, area)) continue;
+    if (!room(k)) return false;
   }
   return true;
+}
+
+bool PulseLayer::plan_area(const lv_area_t& area, std::size_t top,
+                           const BulkVector<std::size_t>& near,
+                           const BulkVector<std::size_t>& rooms_near, BulkVector<RingRef>& rings,
+                           BulkVector<RoomRef>& rooms) const {
+  const std::size_t px = static_cast<std::size_t>(lv_area_get_width(&area)) *
+                         static_cast<std::size_t>(lv_area_get_height(&area));
+  rings.clear();
+  rooms.clear();
+  return planned(
+      area, top, near, rooms_near,
+      [&](std::size_t j, const lv_area_t& reach) {
+        RingRef ref;
+        ref.ring = j;
+        ref.box = local_box(reach, area);
+        if (!ref.distance.resize(px)) return false;
+        rings.push_back(std::move(ref));
+        return true;
+      },
+      [&](std::size_t k) {
+        const Room& room = rooms_[k];
+        RoomRef ref;
+        ref.room = k;
+        ref.colour = room.colour;
+        for (const Segment& e : room.segments) {
+          lv_area_t b = segment_box(e.ax, e.ay, e.bx, e.by);
+          if (!clip(b, area)) continue;
+          const TileBox lb = local_box(b, area);
+          if (ref.box.x1 == ref.box.x0) {
+            ref.box = lb;
+          } else {
+            ref.box.x0 = std::min(ref.box.x0, lb.x0);
+            ref.box.y0 = std::min(ref.box.y0, lb.y0);
+            ref.box.x1 = std::max(ref.box.x1, lb.x1);
+            ref.box.y1 = std::max(ref.box.y1, lb.y1);
+          }
+        }
+        if (!ref.coverage.resize(px) || !ref.halo.resize(px)) return false;
+        rooms.push_back(std::move(ref));
+        return true;
+      });
+}
+
+bool PulseLayer::plan_piece(const RingPiece& p) {
+  return plan_area(p.t.area, top_ring(p), p.near, p.rooms_near, job_.rings, job_.rooms);
+}
+
+bool PulseLayer::plan_matches(const RingPiece& p) const {
+  std::size_t ring_at = 0, room_at = 0;
+  const bool same = planned(
+      p.t.area, top_ring(p), p.near, p.rooms_near,
+      [&](std::size_t j, const lv_area_t&) {
+        if (ring_at >= p.rings.size() || p.rings[ring_at].ring != j) return false;
+        ++ring_at;
+        return true;
+      },
+      [&](std::size_t k) {
+        if (room_at >= p.rooms.size() || p.rooms[room_at].room != k ||
+            p.rooms[room_at].colour != rooms_[k].colour) {
+          return false;
+        }
+        ++room_at;
+        return true;
+      });
+  return same && ring_at == p.rings.size() && room_at == p.rooms.size();
 }
 
 bool PulseLayer::plan_cell(const Cell& c) {
@@ -1062,11 +1278,7 @@ void PulseLayer::fill_table(RoomRef& ref, std::int32_t x0, std::int32_t y0, std:
   std::fill_n(ref.halo.data(), px, std::uint8_t{0});
   const lv_area_t area{x0, y0, x0 + w - 1, y0 + h - 1};
   for (const Segment& e : rooms_[ref.room].segments) {
-    const lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
-                      static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
-    if (!intersects(b, area)) continue;
+    if (!intersects(segment_box(e.ax, e.ay, e.bx, e.by), area)) continue;
     accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomWidth),
                        ref.coverage.data());
     accumulate_segment(x0, y0, w, h, e.ax, e.ay, e.bx, e.by, static_cast<float>(kRoomHaloWidth),
@@ -1076,10 +1288,10 @@ void PulseLayer::fill_table(RoomRef& ref, std::int32_t x0, std::int32_t y0, std:
 
 void PulseLayer::free_tables(Tile& t) {
   // The lists stay (unchanged() reads which pulses they name, and in what colour); only the
-  // tables' pixels go. The next build allocates and fills them again (plan_ring(), plan_cell()).
-  if (Ring* ring = ring_of(&t)) {
-    for (RingRef& ref : ring->rings) ref.distance.release();
-    for (RoomRef& ref : ring->rooms) {
+  // tables' pixels go. The next build allocates and fills them again (plan_piece(), plan_cell()).
+  if (RingPiece* p = piece_of(&t)) {
+    for (RingRef& ref : p->rings) ref.distance.release();
+    for (RoomRef& ref : p->rooms) {
       ref.coverage.release();
       ref.halo.release();
     }
@@ -1101,18 +1313,18 @@ bool PulseLayer::refill_tables(Tile& t) {
     }
     return true;
   };
-  if (Ring* ring = ring_of(&t)) {
-    for (RingRef& ref : ring->rings) {
+  if (RingPiece* p = piece_of(&t)) {
+    for (RingRef& ref : p->rings) {
       if (!ref.distance.resize(px)) return false;
       fill_table(ref, x0, y0, t.w, t.h);
     }
-    return rooms(ring->rooms);
+    return rooms(p->rooms);
   }
   if (Cell* cell = cell_of(&t)) return rooms(cell->refs);
   return true;
 }
 
-// One unit of the tile's tables and frames. Runs on the worker (or inline): it touches only what
+// One unit of the unit's tables and frames. Runs on the worker (or inline): it touches only what
 // the job owns, plus tables fixed at construction (see Job in pulse_layer.h).
 bool PulseLayer::Job::step() {
   const std::size_t px = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
@@ -1139,24 +1351,24 @@ bool PulseLayer::Job::step() {
 
 bool PulseLayer::submit_job() {
   Tile& t = *job_.tile;
-  Ring* ring = ring_of(&t);
-  Cell* cell = ring == nullptr ? cell_of(&t) : nullptr;
+  RingPiece* piece = piece_of(&t);
+  Cell* cell = piece == nullptr ? cell_of(&t) : nullptr;
   // Lend the captures and the lists (their reserved capacity travels with them, D-064).
   job_.below.swap(t.below);
   job_.full.swap(t.full);
-  if (ring != nullptr) {
-    job_.rings.swap(ring->rings);
-    job_.rooms.swap(ring->rooms);
+  if (piece != nullptr) {
+    job_.rings.swap(piece->rings);
+    job_.rooms.swap(piece->rooms);
   } else if (cell != nullptr) {
     job_.rooms.swap(cell->refs);
   }
   bool ok = true;
-  if (ring != nullptr) {
-    ok = plan_ring(static_cast<std::size_t>(ring - rings_.data()));
+  if (piece != nullptr) {
+    ok = plan_piece(*piece);
   } else if (cell != nullptr) {
     ok = plan_cell(*cell);
   }
-  const std::uint32_t base = ring != nullptr ? kRingFrameMs : kRoomStepMs;
+  const std::uint32_t base = piece != nullptr ? kRingFrameMs : kRoomStepMs;
   job_.next.frame_ms = base * rate3_ / 3U;
   job_.next.count = kCycleMs / job_.next.frame_ms;
   job_.next.complete = false;
@@ -1165,7 +1377,7 @@ bool PulseLayer::submit_job() {
   job_.next.pad = static_cast<std::size_t>(t.w);  // see FrameSet::pad
   ok = ok && job_.next.px.resize(words + 2 * kGuardWords + job_.next.pad);
   if (!ok) {
-    collect_job(false);  // gives everything back; the caller starves the tile
+    collect_job(false);  // gives everything back; the caller starves the unit
     return false;
   }
   std::fill_n(job_.next.px.begin(), kGuardWords, kCanary);
@@ -1191,18 +1403,18 @@ void PulseLayer::collect_job(bool completed) {
   job_.out = false;
   stats_.composed_px += static_cast<std::uint64_t>(job_.frame) *
                         static_cast<std::uint64_t>(job_.w) * static_cast<std::uint64_t>(job_.h);
-  Ring* ring = ring_of(&t);
-  Cell* cell = ring == nullptr ? cell_of(&t) : nullptr;
+  RingPiece* piece = piece_of(&t);
+  Cell* cell = piece == nullptr ? cell_of(&t) : nullptr;
   t.below.swap(job_.below);
   t.full.swap(job_.full);
-  if (ring != nullptr) {
-    ring->rings.swap(job_.rings);
-    ring->rooms.swap(job_.rooms);
+  if (piece != nullptr) {
+    piece->rings.swap(job_.rings);
+    piece->rooms.swap(job_.rooms);
   } else if (cell != nullptr) {
     cell->refs.swap(job_.rooms);
   }
   // Composing is over, built or not: nothing reads the tables until the next build, which
-  // allocates and fills them again (need_at() counts them for one tile in composition).
+  // allocates and fills them again (need_at() counts them for one unit in composition).
   free_tables(t);
   if (completed && job_.gen == t.gen) {
     ++stats_.sets_built;
@@ -1212,14 +1424,13 @@ void PulseLayer::collect_job(bool completed) {
   if (job_.stage == Job::Stage::Work) ++stats_.sets_discarded;
   t.captures_match = false;  // the captures it took back are newer than the playing set
   // Not wanted any more (released while out): its captures and lists go back too.
-  const bool needed =
-      ring != nullptr ? (ring->on && ring->allocated) : (cell != nullptr && cell_live(*cell));
+  const bool needed = piece != nullptr ? piece_live(*piece) : (cell != nullptr && cell_live(*cell));
   if (!needed) {
     t.below.release();
     t.full.release();
-    if (ring != nullptr) {
-      ring->rings.clear();
-      ring->rooms.clear();
+    if (piece != nullptr) {
+      piece->rings.clear();
+      piece->rooms.clear();
     } else if (cell != nullptr) {
       cell->refs.clear();
     }
@@ -1267,7 +1478,7 @@ bool PulseLayer::trim_by_rings(lv_area_t& a) const {
   for (int pass = 0; pass < 2; ++pass) {
     for (const Ring& r : rings_) {
       if (!r.on || !r.allocated) continue;
-      const lv_area_t& b = r.t.area;
+      const lv_area_t& b = r.area;
       if (!intersects(a, b)) continue;
       const bool spans_x = b.x1 <= a.x1 && b.x2 >= a.x2;
       const bool spans_y = b.y1 <= a.y1 && b.y2 >= a.y2;
@@ -1292,8 +1503,7 @@ void PulseLayer::fit_cell(Cell& c) {
   if (!cell_active(c)) return;
   lv_area_t want = cell_area(c, rooms_.size());
   const bool gone = !trim_by_rings(want);
-  const bool same = want.x1 == c.t.area.x1 && want.y1 == c.t.area.y1 && want.x2 == c.t.area.x2 &&
-                    want.y2 == c.t.area.y2;
+  const bool same = same_area(want, c.t.area);
   if (gone == c.gone && (gone || same)) return;
   release(c.t);    // frames of the old size are no use
   c.refs.clear();  // tables back, capacity kept
@@ -1324,11 +1534,12 @@ void PulseLayer::drop_room(std::size_t room) {
     c.refs.clear();  // tables back, capacity kept
   }
   fit_cells(r);  // the cells it shared shrink to the rooms left
-  mark_dirty(r.extent);
+  mark_dirty_cells(r.extent);
+  mark_room_pieces(room);
 }
 
 int PulseLayer::ring_frame_at(std::size_t ring, std::uint32_t t_ms) const {
-  return static_cast<int>(((t_ms + rings_[ring].t.phase_ms) % kCycleMs) / kRingFrameMs);
+  return static_cast<int>(((t_ms + rings_[ring].phase_ms) % kCycleMs) / kRingFrameMs);
 }
 
 std::uint8_t PulseLayer::room_opa_at(std::size_t room, std::uint32_t t_ms) const {
@@ -1336,18 +1547,18 @@ std::uint8_t PulseLayer::room_opa_at(std::size_t room, std::uint32_t t_ms) const
   return room_opa_[((t_ms + r.phase_ms) % kCycleMs) / kRoomStepMs];
 }
 
-bool PulseLayer::is_ring_tile(const Tile* t) const {
-  for (const Ring& r : rings_) {
-    if (&r.t == t) return true;
-  }
-  return false;
+PulseLayer::RingPiece* PulseLayer::piece_of(const Tile* t) {
+  return const_cast<RingPiece*>(static_cast<const PulseLayer*>(this)->piece_of(t));
 }
 
-PulseLayer::Ring* PulseLayer::ring_of(const Tile* t) {
-  for (Ring& r : rings_) {
-    if (&r.t == t) return &r;
-  }
-  return nullptr;
+const PulseLayer::RingPiece* PulseLayer::piece_of(const Tile* t) const {
+  // From the unit's address, in O(1): a ring piece's Tile is its first member.
+  if (pieces_.empty()) return nullptr;
+  const auto at = reinterpret_cast<std::uintptr_t>(t);
+  const auto first = reinterpret_cast<std::uintptr_t>(&pieces_.front().t);
+  const auto last = reinterpret_cast<std::uintptr_t>(&pieces_.back().t);
+  if (at < first || at > last || (at - first) % sizeof(RingPiece) != 0) return nullptr;
+  return &pieces_[(at - first) / sizeof(RingPiece)];
 }
 
 PulseLayer::Cell* PulseLayer::cell_of(const Tile* t) {
@@ -1357,8 +1568,8 @@ PulseLayer::Cell* PulseLayer::cell_of(const Tile* t) {
   return nullptr;
 }
 
-// Frame k of the tile's next set: the moment it stands for is k frames after the tile's phase,
-// and every pulse in the tile is drawn as it is at that moment.
+// Frame k of the unit's next set: the moment it stands for is k frames after the unit's phase,
+// and every pulse in the unit is drawn as it is at that moment.
 void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32_t frame_ms,
                                std::uint16_t* out) const {
   const std::uint32_t t_ms = (k * frame_ms + kCycleMs - in.phase_ms % kCycleMs) % kCycleMs;
@@ -1397,8 +1608,8 @@ void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32
 }
 
 PulseLayer::ComposeIn PulseLayer::tile_inputs(Tile& t) {
-  if (Ring* r = ring_of(&t)) {
-    return ComposeIn{t.below.data(), t.full.data(), t.w, t.h, t.phase_ms, &r->rings, &r->rooms};
+  if (RingPiece* p = piece_of(&t)) {
+    return ComposeIn{t.below.data(), t.full.data(), t.w, t.h, t.phase_ms, &p->rings, &p->rooms};
   }
   Cell* c = cell_of(&t);
   static const BulkVector<RoomRef>* none = nullptr;
@@ -1422,7 +1633,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
   }
   if (defer_ && tile_shown(t)) {
     // The embedder shows it (presents it, or invalidates): until then the old frame stays.
-    // One entry per piece, each at its own place in the frame.
+    // One entry per view, each at its own place in the frame.
     for (std::size_t k = 0; k < t.pieces; ++k) {
       Piece& pc = t.pc[k];
       const std::uint16_t* at = frame +
@@ -1437,7 +1648,7 @@ void PulseLayer::show_frame(Tile& t, int index) {
       }
       if (!listed) due_.push_back(Due{pc.img, &pc.dsc, at, slot_of(t, k)});
     }
-    t.frame = frame;  // what a re-cut points the pieces at
+    t.frame = frame;  // what a re-cut points the views at
     return;
   }
   point(t, frame);
@@ -1453,6 +1664,9 @@ void PulseLayer::finish_job() {
   t.captures_match = true;
   reset_job();
   t.hidden = false;
+  // Planned from the rings' state now: nothing that changed it since let the set be adopted
+  // (a ring it holds or reaches starting or stopping drops the job, mark_ring_neighbours()).
+  if (RingPiece* p = piece_of(&t)) mark_current(*p);
   int index = frame_index(t, frozen_ ? 0U : lv_tick_get());
   if (index < 0) {
     ++stats_.not_ready;
@@ -1471,7 +1685,7 @@ void PulseLayer::finish_job() {
 }
 
 void PulseLayer::starve(Tile& t) {
-  // The port refused a buffer for this tile: it gives back what it holds and stops showing (its
+  // The port refused a buffer for this unit: it gives back what it holds and stops showing (its
   // captures may already be newer than its frames), and waits for the next change under it
   // rather than asking again at once.
   ++stats_.alloc_failures;
@@ -1498,7 +1712,7 @@ void PulseLayer::set_paused(bool paused) {
   if (paused == paused_) return;
   paused_ = paused;
   if (paused && job_.tile != nullptr) {
-    // The set being composed is given back; its tile is built again once resumed.
+    // The set being composed is given back; its unit is built again once resumed.
     job_.tile->dirty = true;
     drop_job(job_.tile);
   }
@@ -1527,12 +1741,17 @@ bool PulseLayer::prepare_step() {
   }
   if (paused_) return false;
   if (job_.tile == nullptr) {
-    // The next tile that needs new frames: rings first (the plants), then outlines.
-    for (Ring& r : rings_) {
-      if (r.allocated && r.t.dirty) {
-        job_.tile = &r.t;
-        break;
+    // The next unit that needs new frames: rings first (the plants), each ring's pieces in turn,
+    // then outlines.
+    for (const Ring& r : rings_) {
+      if (!r.on || !r.allocated) continue;
+      for (std::size_t i : r.pieces) {
+        if (pieces_[i].t.dirty) {
+          job_.tile = &pieces_[i].t;
+          break;
+        }
       }
+      if (job_.tile != nullptr) break;
     }
     for (std::size_t k = 0; k < rooms_.size() && job_.tile == nullptr; ++k) {
       if (!rooms_[k].on || !rooms_[k].allocated) continue;
@@ -1550,7 +1769,7 @@ bool PulseLayer::prepare_step() {
   Tile& t = *job_.tile;
   if (job_.stage == Job::Stage::CaptureFull) {
     if (!capture(t, true)) {
-      reset_job();  // waits for the next change under the tile
+      reset_job();  // waits for the next change under the unit
       return pending();
     }
     job_.stage = Job::Stage::CaptureBelow;
@@ -1561,9 +1780,10 @@ bool PulseLayer::prepare_step() {
     return pending();
   }
   if (unchanged(t)) {
-    // Nothing under the tile moved (a heat image that is the same here, a pin elsewhere): the
+    // Nothing under the unit moved (a heat image that is the same here, a pin elsewhere): the
     // playing set is exactly what would be built, so it stays and nothing is composed (D-071).
     ++stats_.sets_kept;
+    if (RingPiece* p = piece_of(&t)) mark_current(*p);
     reset_job();
     t.hidden = false;
     update_visibility();
@@ -1584,13 +1804,12 @@ bool PulseLayer::prepare_step() {
 
 bool PulseLayer::unchanged(Tile& t) const {
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
-  const Ring* ring = nullptr;
+  const RingPiece* piece = piece_of(&t);
   const Cell* cell = nullptr;
-  for (const Ring& r : rings_) ring = &r.t == &t ? &r : ring;
-  if (ring == nullptr) {
+  if (piece == nullptr) {
     for (const Cell& c : cells_) cell = &c.t == &t ? &c : cell;
   }
-  const std::uint32_t frame_ms = (ring != nullptr ? kRingFrameMs : kRoomStepMs) * rate3_ / 3U;
+  const std::uint32_t frame_ms = (piece != nullptr ? kRingFrameMs : kRoomStepMs) * rate3_ / 3U;
   if (!t.captures_match || !t.shown.complete || t.shown.count == 0 ||
       t.shown.frame_ms != frame_ms || t.full.size() != px || t.below.size() != px) {
     return false;
@@ -1599,44 +1818,20 @@ bool PulseLayer::unchanged(Tile& t) const {
       !std::equal(t.below.begin(), t.below.end(), staged_below_.data())) {
     return false;
   }
-  // The same pulses, in the same order and colours, as plan_ring() / plan_cell() would list.
+  // The same pulses, in the same order and colours, as plan_piece() / plan_cell() would list.
+  if (piece != nullptr) return plan_matches(*piece);
+  if (cell == nullptr) return false;
   std::size_t at = 0;
-  if (ring != nullptr) {
-    const std::size_t i = static_cast<std::size_t>(ring - rings_.data());
-    for (std::size_t n = 0; n < rings_.size(); ++n) {
-      const std::size_t j = n == 0 ? i : (n <= i ? n - 1 : n);
-      const Ring& o = rings_[j];
-      if (!o.on || !o.allocated) continue;
-      const lv_area_t reach{static_cast<std::int32_t>(o.cx) - kRingReach,
-                            static_cast<std::int32_t>(o.cy) - kRingReach,
-                            static_cast<std::int32_t>(o.cx) + kRingReach,
-                            static_cast<std::int32_t>(o.cy) + kRingReach};
-      if (!intersects(reach, t.area)) continue;
-      if (at >= ring->rings.size() || ring->rings[at].ring != j) return false;
-      ++at;
-    }
-    if (at != ring->rings.size()) return false;
-  }
-  const BulkVector<RoomRef>& refs = ring != nullptr ? ring->rooms : cell->refs;
-  at = 0;
-  auto check_room = [&](std::size_t k) {
+  for (std::size_t k : cell->rooms) {
     const Room& room = rooms_[k];
-    if (!room.on || !room.allocated || !reaches(room, t.area)) return true;
-    if (at >= refs.size() || refs[at].room != k || refs[at].colour != room.colour) return false;
+    if (!room.on || !room.allocated || !reaches(room, t.area)) continue;
+    if (at >= cell->refs.size() || cell->refs[at].room != k ||
+        cell->refs[at].colour != room.colour) {
+      return false;
+    }
     ++at;
-    return true;
-  };
-  if (ring != nullptr) {
-    for (std::size_t k = 0; k < rooms_.size(); ++k) {
-      if (!intersects(rooms_[k].extent, t.area)) continue;
-      if (!check_room(k)) return false;
-    }
-  } else {
-    for (std::size_t k : cell->rooms) {
-      if (!check_room(k)) return false;
-    }
   }
-  return at == refs.size();
+  return at == cell->refs.size();
 }
 
 void PulseLayer::tick(std::uint32_t now_ms) {
@@ -1644,8 +1839,9 @@ void PulseLayer::tick(std::uint32_t now_ms) {
   if (frozen_) now_ms = 0;
   if (restart_dropped_accounting_) {
     restart_dropped_accounting_ = false;
-    for (Ring& r : rings_) r.t.shown_ms = now_ms;
+    for (RingPiece& p : pieces_) p.t.shown_ms = now_ms;
     for (Cell& c : cells_) c.t.shown_ms = now_ms;
+    for (Ring& r : rings_) r.shown_ms = now_ms;
   }
   struct Timed {
     PulseLayer& self;
@@ -1655,12 +1851,12 @@ void PulseLayer::tick(std::uint32_t now_ms) {
     }
   } timed{*this, budget_.micros != nullptr ? budget_.micros() : 0U};
   // LVGL keeps 32 invalidated areas per refresh and repaints the whole screen past that: at most
-  // kMaxInvalidationsPerTick tiles are invalidated per tick, the rest show their frame one tick
+  // kMaxInvalidationsPerTick views are invalidated per tick, the rest show their frame one tick
   // (16 ms) later. Deferred (presented) frames have no such limit.
   std::uint32_t invalidations = 0;
-  auto step = [this, now_ms, &invalidations](Tile& t) {
+  auto step = [this, now_ms, &invalidations](Tile& t, bool count_dropped) {
     if (t.shown.count == 0 || t.hidden || !tile_shown(t)) return;
-    // An area per shown piece (D-070): a tile whose pieces do not all fit this tick waits, with
+    // An area per shown view (D-070): a unit whose views do not all fit this tick waits, with
     // its frame unchanged, for the next.
     if (!defer_ && invalidations + t.pieces > kMaxInvalidationsPerTick) return;
     const std::uint32_t fm = t.shown.frame_ms;
@@ -1670,7 +1866,7 @@ void PulseLayer::tick(std::uint32_t now_ms) {
       return;
     }
     if (index == t.shown_index && now_ms - t.shown_ms < fm) return;
-    if (t.shown_index >= 0) {
+    if (count_dropped && t.shown_index >= 0) {
       // Frame boundaries passed since the last frame shown (wrap-safe), less the one shown now.
       const std::uint32_t passed = (now_ms - t.shown_ms + fm / 2U) / fm;
       if (passed > 1U) stats_.dropped += passed - 1U;
@@ -1680,15 +1876,27 @@ void PulseLayer::tick(std::uint32_t now_ms) {
     show_frame(t, index);
     invalidations += defer_ ? 1U : static_cast<std::uint32_t>(t.pieces);
   };
-  // Frames are counted per pulse (a ring, or a room's outline), not per tile.
-  for (Ring& r : rings_) {
-    if (!r.on || !r.allocated) continue;
-    const int before = r.t.shown_index;
-    step(r.t);
-    if (r.t.shown_index != before) ++stats_.frames;
-  }
+  for (RingPiece& p : pieces_) step(p.t, false);
   for (Cell& c : cells_) {
-    if (cell_live(c)) step(c.t);
+    if (cell_live(c)) step(c.t, true);
+  }
+  // Frames are counted per pulse (a ring, or a room's outline), not per unit: a ring's frame by
+  // the clock while it shows, and frame boundaries it skipped as dropped.
+  const std::uint32_t ring_fm = kRingFrameMs * rate3_ / 3U;
+  for (Ring& r : rings_) {
+    if (!r.vis) {
+      r.shown_step = -1;
+      continue;
+    }
+    const auto s = static_cast<int>(((now_ms + r.phase_ms) % kCycleMs) / ring_fm);
+    if (s == r.shown_step && now_ms - r.shown_ms < ring_fm) continue;
+    if (r.shown_step >= 0) {
+      const std::uint32_t passed = (now_ms - r.shown_ms + ring_fm / 2U) / ring_fm;
+      if (passed > 1U) stats_.dropped += passed - 1U;
+    }
+    r.shown_ms = now_ms;
+    if (s != r.shown_step) ++stats_.frames;
+    r.shown_step = s;
   }
   for (Room& room : rooms_) {
     if (!room.on || !room.allocated || room.cells.empty()) continue;
@@ -1721,8 +1929,8 @@ bool PulseLayer::verify_tile(Tile& t, const char** why) {
     const std::uint16_t* f = q - offset;
     return f < b + t.shown.frame_words() && static_cast<std::size_t>(f - b) % px == 0;
   };
-  // Every distinct frame a shown piece points at: pieces of one tile may point at different
-  // frames for a moment (a deferred piece waiting on LVGL's area limit while another was shown).
+  // Every distinct frame a shown view points at: views of one unit may point at different
+  // frames for a moment (a deferred view waiting on LVGL's area limit while another was shown).
   std::array<const std::uint16_t*, kMaxPieces> shown_frames{};
   std::size_t distinct = 0;
   for (std::size_t k = 0; k < kMaxPieces; ++k) {
@@ -1742,7 +1950,7 @@ bool PulseLayer::verify_tile(Tile& t, const char** why) {
     if (hidden && pc.dsc.data == nullptr) continue;
     const auto w = static_cast<std::int32_t>(pc.dsc.header.w);
     const auto h = static_cast<std::int32_t>(pc.dsc.header.h);
-    lv_obj_update_layout(pc.img);  // a re-cut piece's new size is applied by the layout
+    lv_obj_update_layout(pc.img);  // a re-cut view's new size is applied by the layout
     if (w <= 0 || h <= 0 || pc.ox < 0 || pc.oy < 0 || pc.ox + w > t.w || pc.oy + h > t.h ||
         pc.dsc.header.stride != static_cast<std::uint32_t>(t.w) * 2U ||
         lv_obj_get_width(pc.img) != w || lv_obj_get_height(pc.img) != h ||
@@ -1762,7 +1970,7 @@ bool PulseLayer::verify_tile(Tile& t, const char** why) {
     const auto* q = reinterpret_cast<const std::uint16_t*>(pc.dsc.data);
     if (!whole(q, offset)) return fail("a tile points outside its set, or between frames");
     // What the descriptor claims (data_size bytes from its start) lies inside the set's
-    // allocation for the set's last frame too, the worst case for a piece low in the tile.
+    // allocation for the set's last frame too, the worst case for a view low in the unit.
     const std::uint16_t* last_start =
         b + static_cast<std::size_t>(t.shown.count - 1U) * px + offset;
     if (last_start + pc.dsc.data_size / 2U > t.shown.px.data() + t.shown.px.size()) {
@@ -1780,8 +1988,8 @@ bool PulseLayer::verify_tile(Tile& t, const char** why) {
       }
     }
   }
-  // The frame shown equals that frame composed afresh from the tile's captures, unless the tile is
-  // being recaptured (its old set plays meanwhile, from captures that are being replaced).
+  // The frame shown equals that frame composed afresh from the unit's captures, unless the unit
+  // is being recaptured (its old set plays meanwhile, from captures that are being replaced).
   if (distinct > 0 && !t.dirty && t.captures_match && job_.tile != &t && !t.below.empty() &&
       !t.full.empty()) {
     if (!reference_.resize(px)) return fail("no memory to compose a reference frame");
@@ -1816,15 +2024,31 @@ std::uint32_t PulseLayer::check_canaries() const {
       }
     }
   };
-  for (const Ring& r : rings_) check(r.t.shown);
+  for (const RingPiece& p : pieces_) check(p.t.shown);
   for (const Cell& c : cells_) check(c.t.shown);
   check(job_.next);
   return bad;
 }
 
 bool PulseLayer::verify_shown(const char** why) {
-  for (Ring& r : rings_) {
-    if (!verify_tile(r.t, why)) return false;
+  auto fail = [why](const char* w) {
+    if (why != nullptr) *why = w;
+    return false;
+  };
+  for (RingPiece& p : pieces_) {
+    if (!verify_tile(p.t, why)) return false;
+    // A ring piece shown belongs to a shown ring's tile (D-084: a ring appears whole).
+    if (alive_ && p.t.vis) {
+      bool any = false;
+      for (std::size_t j : p.cover) any = any || rings_[j].vis;
+      if (!any) return fail("a ring piece is shown with no shown ring's tile holding it");
+    }
+  }
+  for (std::size_t i = 0; i < rings_.size(); ++i) {
+    if (!alive_ || !rings_[i].vis) continue;
+    for (std::size_t n : rings_[i].pieces) {
+      if (!pieces_[n].t.vis) return fail("a shown ring's tile has a piece not shown");
+    }
   }
   for (Cell& c : cells_) {
     if (!verify_tile(c.t, why)) return false;
@@ -1832,40 +2056,20 @@ bool PulseLayer::verify_shown(const char** why) {
   return true;
 }
 
-std::size_t PulseLayer::slot_of(const Tile& t, std::size_t piece) const {
-  // From the tile's address, in O(1): every unpublish() of every hidden tile in a visibility
-  // update asks, so a scan here was quadratic in tiles (review).
-  const auto at = reinterpret_cast<std::uintptr_t>(&t);
-  if (!rings_.empty()) {
-    const auto first = reinterpret_cast<std::uintptr_t>(&rings_.front().t);
-    const auto last = reinterpret_cast<std::uintptr_t>(&rings_.back().t);
-    if (at >= first && at <= last && (at - first) % sizeof(Ring) == 0) {
-      return (at - first) / sizeof(Ring) * kMaxPieces + piece;
-    }
-  }
-  if (!cells_.empty()) {
-    const auto first = reinterpret_cast<std::uintptr_t>(&cells_.front().t);
-    const auto last = reinterpret_cast<std::uintptr_t>(&cells_.back().t);
-    if (at >= first && at <= last && (at - first) % sizeof(Cell) == 0) {
-      return (rings_.size() + (at - first) / sizeof(Cell)) * kMaxPieces + piece;
-    }
-  }
-  return present_slots();  // not a tile of this layer: no slot
-}
-
 void PulseLayer::unpublish(const Tile& t) {
   if (table_ == nullptr) return;
-  const std::size_t first = slot_of(t, 0);
-  for (std::size_t k = 0; k < kMaxPieces; ++k) table_->revoke(first + k);
+  for (std::size_t k = 0; k < t.slots; ++k) table_->revoke(t.slot + k);
 }
 
 bool PulseLayer::anim_piece(std::size_t slot, AnimPiece& out) const {
-  const std::size_t tile = slot / kMaxPieces, k = slot % kMaxPieces;
   const Tile* t = nullptr;
-  if (tile < rings_.size()) {
-    t = &rings_[tile].t;
-  } else if (tile - rings_.size() < cells_.size()) {
-    t = &cells_[tile - rings_.size()].t;
+  std::size_t k = 0;
+  if (slot < pieces_.size()) {
+    t = &pieces_[slot].t;
+  } else if (slot - pieces_.size() < cells_.size() * kMaxPieces) {
+    const std::size_t i = slot - pieces_.size();
+    t = &cells_[i / kMaxPieces].t;
+    k = i % kMaxPieces;
   }
   if (t == nullptr || !alive_ || veiled_ || !tile_shown(*t) || k >= t->pieces ||
       !t->shown.complete || t->shown.count == 0 || t->shown.frame_ms == 0) {
@@ -1929,7 +2133,10 @@ void PulseLayer::ensure_timer() {
 bool PulseLayer::pending() const {
   if (job_.tile != nullptr) return true;
   for (const Ring& r : rings_) {
-    if (r.allocated && r.t.dirty) return true;
+    if (!r.on || !r.allocated) continue;
+    for (std::size_t i : r.pieces) {
+      if (pieces_[i].t.dirty) return true;
+    }
   }
   for (const Cell& c : cells_) {
     if (cell_live(c) && c.t.dirty) return true;
@@ -1947,20 +2154,87 @@ PulseStats PulseLayer::stats() const {
   for (std::size_t k = 0; k < kRateLadder3.size(); ++k)
     s.need_bytes[k] = need_at(kRateLadder3[k], true);
   s.budget_bytes = budget_.memory_bytes;
-  s.pending = job_.tile != nullptr;
+  s.pending = pending();
   s.paused = paused_;
-  for (const Ring& r : rings_) {
-    if (!r.allocated) continue;
-    ++s.ring_units;
-    s.ring_unit_px += static_cast<std::size_t>(r.t.w) * static_cast<std::size_t>(r.t.h);
-    s.rings_shown += (r.on && r.t.shown.count > 0) ? 1U : 0U;
-    s.pending = s.pending || r.t.dirty;
+  for (std::size_t i = 0; i < rings_.size(); ++i) {
+    const Ring& r = rings_[i];
+    if (!r.on || !r.allocated) continue;
+    // Built: every piece of its tile holds a complete set that shows it (hidden or not).
+    bool built = true;
+    for (std::size_t n : r.pieces) {
+      const RingPiece& p = pieces_[n];
+      bool current = false;
+      for (std::size_t k = 0; k < p.cover.size(); ++k) {
+        if (p.cover[k] == i) current = p.current[k] != 0;
+      }
+      built = built && p.t.shown.complete && p.t.shown.count > 0 && current;
+    }
+    s.rings_shown += built ? 1U : 0U;
   }
-  for (const Cell& c : cells_) s.pending = s.pending || (cell_live(c) && c.t.dirty);
+  for (const RingPiece& p : pieces_) {
+    if (!piece_live(p)) continue;
+    ++s.ring_units;
+    s.ring_unit_px += static_cast<std::size_t>(p.t.w) * static_cast<std::size_t>(p.t.h);
+  }
   for (const Room& room : rooms_) {
     s.rooms_animated += (room.on && room.allocated && room_ready(room)) ? 1U : 0U;
   }
   return s;
+}
+
+PulsePieceView PulseLayer::piece_view(std::size_t piece) const {
+  PulsePieceView v;
+  if (piece >= pieces_.size()) return v;
+  const RingPiece& p = pieces_[piece];
+  v.area = p.t.area;
+  v.live = piece_live(p);
+  v.shown = p.t.vis && p.t.pc[0].img != nullptr && !lv_obj_is_hidden(p.t.pc[0].img);
+  v.cover.assign(p.cover.begin(), p.cover.end());
+  v.near.assign(p.near.begin(), p.near.end());
+  v.top = top_ring(p);
+  v.image = p.t.pc[0].img;
+  if (p.t.shown.complete) {
+    v.frames = p.t.shown.frames();
+    v.count = p.t.shown.count;
+    v.frame_ms = p.t.shown.frame_ms;
+  }
+  return v;
+}
+
+std::vector<std::size_t> PulseLayer::pieces_of_ring(std::size_t ring) const {
+  if (ring >= rings_.size()) return {};
+  return std::vector<std::size_t>(rings_[ring].pieces.begin(), rings_[ring].pieces.end());
+}
+
+bool PulseLayer::tile_reference(std::size_t ring, std::uint32_t t_ms,
+                                BulkBuffer<std::uint16_t>& out) {
+  if (ring >= rings_.size()) return false;
+  const lv_area_t area = rings_[ring].area;
+  const std::int32_t w = lv_area_get_width(&area), h = lv_area_get_height(&area);
+  const std::size_t px = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+  BulkBuffer<std::uint16_t> full, below;
+  if (!out.resize(px) || !full.resize(px) || !below.resize(px)) return false;
+  if (!render_under(area, true, full.data()) || !render_under(area, false, below.data())) {
+    return false;
+  }
+  // Every ring and room as a candidate: the per-tile layer asked each whether it reached the
+  // tile, as plan_area() does.
+  BulkVector<std::size_t> all_rings, all_rooms;
+  all_rings.reserve(rings_.size());
+  all_rooms.reserve(rooms_.size());
+  for (std::size_t j = 0; j < rings_.size(); ++j) all_rings.push_back(j);
+  for (std::size_t k = 0; k < rooms_.size(); ++k) all_rooms.push_back(k);
+  BulkVector<RingRef> refs;
+  BulkVector<RoomRef> room_refs;
+  refs.reserve(rings_.size());
+  room_refs.reserve(rooms_.size());
+  if (!plan_area(area, ring, all_rings, all_rooms, refs, room_refs)) return false;
+  for (RingRef& r : refs) fill_table(r, area.x1, area.y1, w, h);
+  for (RoomRef& r : room_refs) fill_table(r, area.x1, area.y1, w, h);
+  const ComposeIn in{below.data(), full.data(), w, h, 0, &refs, &room_refs};
+  // Phase 0: frame k stands for the moment k frames of 1 ms (any phase shows the same moment).
+  compose_frame(in, t_ms % kCycleMs, 1, out.data());
+  return true;
 }
 
 }  // namespace hearthmap::ui::detail

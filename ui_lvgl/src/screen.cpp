@@ -1047,6 +1047,7 @@ struct Screen::Impl {
     w.room_pulse = pulses->room_objects();
     w.pin_pulse = pulses->ring_objects();
     w.outline_pulse = pulses->outline_object();
+    w.ring_pulse = pulses->ring_pieces_object();
     start_table();
 
     // The walls and room labels, baked into the heat image when memory allows (D-055).
@@ -1058,7 +1059,7 @@ struct Screen::Impl {
     std::vector<lv_obj_t*> hide{w.heat_image};
     for (lv_obj_t* p : w.pin) hide.push_back(p);
     hide.push_back(w.outline_pulse);
-    for (lv_obj_t* o : w.pin_pulse) hide.push_back(o);
+    hide.push_back(w.ring_pulse);
     const lv_area_t area{a.x, a.y, a.x + a.width - 1, a.y + a.height - 1};
     bake = make_bulk<detail::MapBake>(w.map, area, std::move(draw), std::move(hide));
     const std::size_t bake_budget =
@@ -2626,6 +2627,15 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     impl_->replan(*table, presenter);
   }
   if (tally != nullptr) tally->batches = impl_->last_batches;
+}
+
+std::vector<lv_obj_t*> Screen::pulse_ring_pieces(std::size_t pin) const {
+  std::vector<lv_obj_t*> out;
+  if (!impl_->pulses) return out;
+  for (std::size_t i : impl_->pulses->pieces_of_ring(pin)) {
+    out.push_back(impl_->pulses->piece_view(i).image);
+  }
+  return out;
 }
 
 PulseCounters Screen::pulse_counters() const {

@@ -1,0 +1,461 @@
+// The pulse layer's ring pieces (docs/decisions.md D-084): rings are drawn by the pieces of a
+// fixed cut of every pin's ring tile, each holding its own frames. These tests drive the layer
+// directly over a plain LVGL map (coloured blocks, pin discs, room outlines), so every piece can
+// be compared with what the per-tile layer composed for the same pixels.
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "headless.h"
+#include "hearthmap/ui/memory.h"
+#include "hearthmap/ui/theme.h"
+#include "pulse_layer.h"
+
+using namespace hearthmap;
+using namespace hearthmap::ui;
+using hearthmap::host::HeadlessDisplay;
+using hearthmap::ui::detail::PulseBudget;
+using hearthmap::ui::detail::PulseLayer;
+using hearthmap::ui::detail::PulsePieceView;
+using hearthmap::ui::detail::PulseStats;
+
+namespace {
+
+constexpr std::size_t kMuch = 256U * 1024U * 1024U;
+constexpr lv_point_t kMapAt{32, 24};
+constexpr lv_point_t kMapSize{640, 480};
+
+/// Pins (map px), the rooms' outlines (map px, closed), and which pins and rooms pulse.
+struct Scene {
+  std::vector<lv_point_t> pins;
+  std::vector<std::vector<lv_point_precise_t>> rooms;
+  std::vector<std::size_t> rings_on;
+  std::vector<std::size_t> rooms_on;
+};
+
+std::vector<lv_point_precise_t> rect_outline(lv_value_precise_t x0, lv_value_precise_t y0,
+                                             lv_value_precise_t x1, lv_value_precise_t y1) {
+  return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}};
+}
+
+/// Two rings whose tiles overlap, with a third pin (not pulsing) cutting both.
+Scene two_rings() {
+  Scene s;
+  s.pins = {{200, 200}, {244, 214}, {222, 150}};
+  s.rings_on = {0, 1};
+  return s;
+}
+
+/// Three rings in a triangle: pixels three tiles hold.
+Scene three_rings() {
+  Scene s;
+  s.pins = {{300, 240}, {340, 240}, {320, 276}};
+  s.rings_on = {0, 1, 2};
+  return s;
+}
+
+/// A dense row of six rings 32 px apart, two watered pins between them and below.
+Scene dense_row() {
+  Scene s;
+  for (int i = 0; i < 6; ++i) s.pins.push_back(lv_point_t{140 + 32 * i, 120});
+  s.pins.push_back(lv_point_t{190, 170});
+  s.pins.push_back(lv_point_t{290, 180});
+  s.rings_on = {0, 1, 2, 3, 4, 5};
+  return s;
+}
+
+/// Two overlapping rings over the walls of two pulsing rooms that share one.
+Scene rings_over_rooms() {
+  Scene s;
+  s.pins = {{400, 300}, {430, 330}, {150, 400}};
+  s.rooms = {rect_outline(300, 220, 420, 380), rect_outline(420, 220, 560, 380)};
+  s.rings_on = {0, 1};
+  s.rooms_on = {0, 1};
+  return s;
+}
+
+/// A map with something to capture (blocks of colour, a pin disc per pin) and a pulse layer.
+struct Fixture {
+  HeadlessDisplay display{800, 600};
+  lv_obj_t* map = nullptr;
+  std::vector<lv_obj_t*> blocks;  ///< the background: recolour() changes every capture
+  std::vector<lv_obj_t*> pins;
+  std::unique_ptr<PulseLayer> layer;
+
+  Fixture(const Scene& s, std::size_t memory, std::uint32_t min_divisor = 1) {
+    map = lv_obj_create(display.screen());
+    lv_obj_remove_style_all(map);
+    lv_obj_set_pos(map, kMapAt.x, kMapAt.y);
+    lv_obj_set_size(map, kMapSize.x, kMapSize.y);
+    blocks.push_back(block(0, 0, kMapSize.x, kMapSize.y, 0x203040));
+    for (int i = 0; i < 6; ++i) {
+      blocks.push_back(block(40 + 100 * i, 60 + 37 * i, 90, 260,
+                             0x305020 + 0x101010 * static_cast<std::uint32_t>(i)));
+    }
+    for (const lv_point_t& p : s.pins) {
+      lv_obj_t* pin = block(p.x - 9, p.y - 9, 18, 18, 0xE0D0B0);
+      lv_obj_set_style_radius(pin, LV_RADIUS_CIRCLE, 0);
+      pins.push_back(pin);
+    }
+    PulseBudget b;
+    b.memory_bytes = memory;
+    b.min_divisor = min_divisor;
+    layer = std::make_unique<PulseLayer>(map, kMapAt, kMapSize, s.rooms, s.pins, pins, b,
+                                         cpu_sprite_composer());
+    lv_obj_update_layout(display.screen());
+  }
+
+  lv_obj_t* block(std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h,
+                  std::uint32_t colour) {
+    lv_obj_t* o = lv_obj_create(map);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, lv_color_hex(colour), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    return o;
+  }
+
+  void recolour() {
+    for (lv_obj_t* b : blocks) {
+      const lv_color_t c = lv_obj_get_style_bg_color(b, LV_PART_MAIN);
+      lv_obj_set_style_bg_color(b, lv_color_hex(lv_color_to_u32(c) ^ 0x102030U), 0);
+    }
+  }
+
+  void start(const Scene& s) {
+    for (std::size_t r : s.rooms_on) layer->set_room(r, true, 0xE04030);
+    for (std::size_t p : s.rings_on) layer->set_ring(p, true);
+    settle();
+  }
+  void settle() {
+    while (layer->prepare_step()) {
+    }
+  }
+  PulseStats stats() const { return layer->stats(); }
+};
+
+/// What every rate step needs for `s` once everything in it pulses.
+std::array<std::size_t, 5> needs(const Scene& s) {
+  Fixture f(s, kMuch);
+  f.start(s);
+  return f.stats().need_bytes;
+}
+
+/// Every frame of every live piece against the per-tile composition of the same moment, cropped
+/// to the piece (the tile of the last pulsing ring holding the piece: the tile the per-tile layer
+/// showed there). Returns the frames compared; `bad` counts those that differ.
+std::size_t compare_with_tiles(Fixture& f, std::size_t& bad) {
+  std::map<std::pair<std::size_t, std::uint32_t>, BulkBuffer<std::uint16_t>> refs;
+  std::size_t compared = 0;
+  for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+    const PulsePieceView v = f.layer->piece_view(i);
+    if (!v.live) continue;
+    REQUIRE(v.frames != nullptr);
+    const lv_area_t tile = f.layer->ring_tile(v.top);
+    REQUIRE(v.area.x1 >= tile.x1);  // a piece lies inside its top ring's tile
+    REQUIRE(v.area.x2 <= tile.x2);
+    REQUIRE(v.area.y1 >= tile.y1);
+    REQUIRE(v.area.y2 <= tile.y2);
+    const auto pw = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const auto ph = static_cast<std::size_t>(lv_area_get_height(&v.area));
+    const auto tw = static_cast<std::size_t>(lv_area_get_width(&tile));
+    for (std::uint32_t k = 0; k < v.count; ++k) {
+      const std::uint32_t moment = k * v.frame_ms;
+      auto& ref = refs[{v.top, moment}];
+      if (ref.empty()) REQUIRE(f.layer->tile_reference(v.top, moment, ref));
+      const std::uint16_t* frame = v.frames + static_cast<std::size_t>(k) * pw * ph;
+      bool same = true;
+      for (std::size_t y = 0; y < ph && same; ++y) {
+        const std::uint16_t* row = ref.data() +
+                                   (static_cast<std::size_t>(v.area.y1 - tile.y1) + y) * tw +
+                                   static_cast<std::size_t>(v.area.x1 - tile.x1);
+        same = std::equal(row, row + pw, frame + y * pw);
+      }
+      bad += same ? 0U : 1U;
+      ++compared;
+    }
+  }
+  return compared;
+}
+
+std::size_t union_px(const Fixture& f, const std::vector<std::size_t>& rings) {
+  std::vector<std::uint8_t> mask(800U * 600U, 0);
+  std::size_t n = 0;
+  for (std::size_t r : rings) {
+    const lv_area_t a = f.layer->ring_tile(r);
+    for (std::int32_t y = a.y1; y <= a.y2; ++y) {
+      for (std::int32_t x = a.x1; x <= a.x2; ++x) {
+        std::uint8_t& m = mask[static_cast<std::size_t>(y) * 800U + static_cast<std::size_t>(x)];
+        n += m == 0 ? 1U : 0U;
+        m = 1;
+      }
+    }
+  }
+  return n;
+}
+
+bool contains(const std::vector<std::size_t>& v, std::size_t x) {
+  return std::find(v.begin(), v.end(), x) != v.end();
+}
+
+/// Counts the port's bytes held, so a peak can be read against need_at().
+struct CountingMemory final : BulkMemory {
+  std::size_t held = 0;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    void* p = system_bulk_memory().allocate(bytes, align);
+    if (p != nullptr) held += bytes;
+    return p;
+  }
+  void deallocate(void* p, std::size_t bytes) override {
+    if (p != nullptr) held -= bytes;
+    system_bulk_memory().deallocate(p, bytes);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("ring pieces: disjoint, inside or outside every tile, and the union of the tiles") {
+  const Scene s = dense_row();
+  Fixture f(s, kMuch);
+  std::vector<lv_area_t> areas;
+  for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+    const PulsePieceView v = f.layer->piece_view(i);
+    areas.push_back(v.area);
+    // Inside every tile its cover names, and meeting no other.
+    for (std::size_t r = 0; r < s.pins.size(); ++r) {
+      const lv_area_t t = f.layer->ring_tile(r);
+      const bool meets =
+          v.area.x1 <= t.x2 && t.x1 <= v.area.x2 && v.area.y1 <= t.y2 && t.y1 <= v.area.y2;
+      const bool inside =
+          v.area.x1 >= t.x1 && v.area.x2 <= t.x2 && v.area.y1 >= t.y1 && v.area.y2 <= t.y2;
+      CHECK(contains(v.cover, r) == inside);
+      CHECK((meets == inside));
+    }
+    CHECK(lv_area_get_width(&v.area) <= 128);  // a presenter's block
+    CHECK(lv_area_get_height(&v.area) <= 128);
+    CHECK(v.area.x1 % theme::kTileAlign == 0);  // aligned (D-053)
+    CHECK((v.area.x2 + 1) % theme::kTileAlign == 0);
+  }
+  std::size_t px = 0, overlaps = 0;
+  for (std::size_t i = 0; i < areas.size(); ++i) {
+    px += static_cast<std::size_t>(lv_area_get_size(&areas[i]));
+    for (std::size_t j = i + 1; j < areas.size(); ++j) {
+      const lv_area_t& a = areas[i];
+      const lv_area_t& b = areas[j];
+      overlaps += (a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2) ? 1U : 0U;
+    }
+  }
+  std::vector<std::size_t> all;
+  for (std::size_t r = 0; r < s.pins.size(); ++r) all.push_back(r);
+  CHECK(overlaps == 0U);
+  CHECK(px == union_px(f, all));
+}
+
+TEST_CASE("ring pieces: every frame equals the per-tile composition, at every rate step") {
+  const std::vector<std::pair<const char*, Scene>> scenes = {
+      {"two rings", two_rings()},
+      {"three rings", three_rings()},
+      {"a dense row", dense_row()},
+      {"rings over pulsing rooms", rings_over_rooms()}};
+  for (const auto& named : scenes) {
+    const char* name = named.first;
+    const Scene& s = named.second;
+    const std::array<std::size_t, 5> need = needs(s);
+    for (std::size_t step = 0; step < 5; ++step) {
+      CAPTURE(name);
+      CAPTURE(step);
+      Fixture f(s, need[step]);  // exactly this step's need: the ladder takes this step
+      f.start(s);
+      const PulseStats st = f.stats();
+      REQUIRE(st.frame_rate3 == PulseLayer::kRateLadder3[step]);
+      REQUIRE(st.rings_shown == s.rings_on.size());
+      std::size_t bad = 0;
+      const std::size_t compared = compare_with_tiles(f, bad);
+      CHECK(compared >= 48U * 3U / PulseLayer::kRateLadder3[step]);
+      CHECK(bad == 0U);
+      const char* why = "";
+      const bool ok = f.layer->verify_shown(&why);
+      INFO(why);
+      CHECK(ok);
+    }
+  }
+}
+
+TEST_CASE("ring pieces: the need is the measured peak of a rebuild, for 1 to 6 rings, every step") {
+  // A dense row: every piece rebuilt while the old sets play (the whole background is
+  // recoloured, so no recapture equals the last). The peak of what the layer says it holds, and
+  // of what the memory port really holds, is exactly need_at() for the step it runs at.
+  CountingMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    const Scene row = dense_row();
+    for (std::size_t n = 1; n <= 6; ++n) {
+      Scene s = row;
+      s.rings_on.assign(row.rings_on.begin(),
+                        row.rings_on.begin() + static_cast<std::ptrdiff_t>(n));
+      s.rooms = {rect_outline(120, 100, 330, 260)};
+      s.rooms_on = {0};
+      const std::array<std::size_t, 5> need = needs(s);
+      for (std::size_t step = 0; step < 5; ++step) {
+        CAPTURE(n);
+        CAPTURE(step);
+        Fixture f(s, need[step]);
+        const std::size_t idle = f.stats().tile_bytes;
+        const std::size_t held0 = mem.held;
+        f.start(s);
+        PulseStats st = f.stats();
+        REQUIRE(st.frame_rate3 == PulseLayer::kRateLadder3[step]);
+        REQUIRE(st.rings_shown == n);
+        CHECK(mem.held - held0 == st.tile_bytes - idle);  // the accounting is the port's
+        const std::uint32_t kept = st.sets_kept;
+        f.recolour();
+        f.layer->mark_all_dirty(false);
+        std::size_t peak = 0, peak_held = 0;
+        bool more = true;
+        while (more) {
+          more = f.layer->prepare_step();
+          peak = std::max(peak, f.stats().tile_bytes);
+          peak_held = std::max(peak_held, mem.held - held0);
+        }
+        st = f.stats();
+        CHECK(st.sets_kept == kept);  // every unit was rebuilt
+        CHECK(peak == st.need_bytes[step]);
+        CHECK(peak_held == peak - idle);
+        CHECK(st.tile_bytes <= need[step]);
+      }
+    }
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("ring pieces: the dense row holds each pixel's frames once, at /2") {
+  // Pinned bytes: the staging, then per live piece its two captures and 24 frames with their
+  // guard words and padding row; the pieces' pixels are the union of the tiles. A frame set per
+  // tile held the overlap once per tile (the tiles here sum to well over their union).
+  const Scene s = dense_row();
+  Fixture f(s, kMuch, 2);
+  f.start(s);
+  const PulseStats st = f.stats();
+  REQUIRE(st.frame_rate3 == 6);
+  std::size_t tiles = 0;
+  for (std::size_t r : s.rings_on) {
+    const lv_area_t a = f.layer->ring_tile(r);
+    tiles += static_cast<std::size_t>(lv_area_get_size(&a));
+  }
+  const std::size_t u = union_px(f, s.rings_on);
+  REQUIRE(tiles > 2U * u);  // the case under test: heavy overlap
+  std::size_t staging = 0, bytes = 0, px = 0;
+  for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+    const PulsePieceView v = f.layer->piece_view(i);
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t n = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    staging = std::max(staging, n);
+    if (!v.live) continue;
+    px += n;
+    bytes += n * 4U + (n * 24U + 32U + w) * 2U;
+  }
+  CHECK(px == u);
+  CHECK(st.ring_unit_px == u);
+  CHECK(st.tile_bytes == staging * 4U + bytes);
+  MESSAGE("dense row at /2: " << st.tile_bytes << " bytes, " << u << " px of " << tiles
+                              << " in the tiles");
+  CHECK(st.tile_bytes == 1886496U);
+}
+
+TEST_CASE("ring pieces: a ring starting or stopping rebuilds only the pieces whose pixels change") {
+  // The middle of the row (every piece of its tile is also a neighbour's) and its end (whose
+  // tile has pieces no other ring holds).
+  for (const std::size_t k : {std::size_t{2}, std::size_t{5}}) {
+    CAPTURE(k);
+    const Scene s = dense_row();
+    Fixture f(s, kMuch);
+    f.start(s);
+    std::vector<bool> was_live;
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      was_live.push_back(f.layer->piece_view(i).live);
+    }
+
+    // Off: the pieces only its tile held are freed; the live pieces its ring reached are rebuilt
+    // (they drew it); every other piece keeps its set, uncaptured (nothing else changed there).
+    std::size_t freed = 0, rebuilt = 0;
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      bool live_after = false;
+      for (std::size_t r : v.cover) live_after = live_after || (contains(s.rings_on, r) && r != k);
+      if (was_live[i] && !live_after) ++freed;
+      if (live_after && contains(v.near, k)) ++rebuilt;
+    }
+    REQUIRE((freed > 0U) == (k == 5));
+    REQUIRE(rebuilt > 0U);
+    PulseStats before = f.stats();
+    f.layer->set_ring(k, false);
+    f.settle();
+    PulseStats after = f.stats();
+    std::size_t freed_seen = 0;
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      if (was_live[i] && !v.live) freed_seen += v.frames == nullptr ? 1U : 0U;
+    }
+    CHECK(freed_seen == freed);
+    CHECK(after.sets_built - before.sets_built == rebuilt);
+    CHECK(after.captures - before.captures == rebuilt);
+    CHECK(after.sets_kept == before.sets_kept);
+    CHECK(after.rings_shown == s.rings_on.size() - 1U);
+
+    // On again: the pieces it reaches are rebuilt, and those of its tile no other pulsing ring
+    // held are built; the rest of its tile (held by a neighbour, out of its reach) keeps its set.
+    std::size_t built = 0;
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      const bool in_tile = contains(v.cover, k);
+      if ((in_tile && !v.live) || (v.live && contains(v.near, k))) ++built;
+    }
+    before = after;
+    f.layer->set_ring(k, true);
+    // While its pieces are rebuilt the ring stays hidden: it appears whole, with every piece of
+    // its tile showing it (D-084).
+    bool shown_early = false, more = true;
+    while (more) {
+      more = f.layer->prepare_step();
+      if (!more) break;
+      shown_early = shown_early || !lv_obj_is_hidden(f.layer->ring_objects()[k]);
+    }
+    CHECK_FALSE(shown_early);
+    after = f.stats();
+    CHECK(after.sets_built - before.sets_built == built);
+    CHECK(after.captures - before.captures == built);
+    CHECK(after.sets_kept == before.sets_kept);
+    CHECK(after.rings_shown == s.rings_on.size());
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[k]));
+    std::size_t bad = 0;
+    CHECK(compare_with_tiles(f, bad) > 0U);
+    CHECK(bad == 0U);
+  }
+}
+
+TEST_CASE("ring pieces: a ring shows only once every piece of its tile shows it") {
+  // Stepped one unit at a time after a ring starts: whenever its marker shows, every piece of its
+  // tile shows a frame equal to the per-tile composition (with the new ring in it).
+  const Scene s = three_rings();
+  Fixture f(s, kMuch);
+  Scene first = s;
+  first.rings_on = {0, 1};
+  f.start(first);
+  f.layer->set_ring(2, true);
+  bool checked = false, more = true;
+  while (more) {
+    more = f.layer->prepare_step();
+    if (lv_obj_is_hidden(f.layer->ring_objects()[2])) continue;
+    checked = true;
+    std::size_t bad = 0;
+    CHECK(compare_with_tiles(f, bad) > 0U);
+    CHECK(bad == 0U);
+  }
+  CHECK(checked);
+}

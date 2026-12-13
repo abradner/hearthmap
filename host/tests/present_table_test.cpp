@@ -1126,18 +1126,21 @@ TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") 
   REQUIRE(r.switched_to == "pin_11");
   // The ring's own box is a plant's radius plus 6 (56 px square, 3.1 kpx), drawn at the press
   // and cleared at the release; every piece it touches is revoked by that invalidation and
-  // checked and admitted again. Measured (soil, /1, 18 rings in 90 pieces): 79.1 kpx of the map
-  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen, the
-  // same in five runs (the run is deterministic). The bounds are those numbers plus a fixed
-  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring.
+  // checked and admitted again. Measured (soil, /1, 18 rings, 111 pieces admitted): 77.1 kpx of
+  // the map invalidated, 3 refreshes, 12 checks, 9 admissions, 6 fallbacks, 0 restarts, 0 frozen,
+  // the same in three runs (the run is deterministic). The bounds are those numbers plus a fixed
+  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring. (With
+  // one frame set per ring tile, D-070's cut, it was 79.1 kpx, 10 checks, 8 admissions and 4
+  // fallbacks in 90 pieces: D-084's fixed cut is finer where the 12 watered plants' tiles cross
+  // the dry ones', so a few more pieces sit under the ring.)
   // The injected run is the control: the same switch with no press draws nothing on the map.
   CHECK(injected.switching.map_invalidated == 0);
   CHECK(r.switching.map_invalidated > 0);  // positive control: the ring is on the map
-  CHECK(r.switching.map_invalidated <= 80200U);
+  CHECK(r.switching.map_invalidated <= 78200U);
   CHECK(r.switching.renders <= 4);
-  CHECK(r.switching.checks <= 11);
-  CHECK(r.switching.admitted <= 9);
-  CHECK(r.switching.fallbacks <= 5);
+  CHECK(r.switching.checks <= 13);
+  CHECK(r.switching.admitted <= 10);
+  CHECK(r.switching.fallbacks <= 7);
   CHECK(r.switching.restarts == 0);
   CHECK(r.switching.frozen == 0);
   CHECK(r.steady.map_invalidated == 0);
@@ -1415,22 +1418,63 @@ TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {
 }
 
 TEST_CASE(
-    "rate ladder at the panel's scale: tables held only while composed bring /2 into 18 MiB") {
-  // plant_rows(), 18 rings. Each tile's tables (2 bytes a pixel per pulse reaching it) are freed
-  // once its set is built, so the need counts them for one tile in composition, not for every
-  // tile. Measured: /2 needs 17,579 KiB (19,651 KiB while every tile kept its tables, when this
-  // budget gave /4). An 18 MiB budget must now run /2 with every ring animated, and what the
-  // sprites hold once built must be inside it.
+    "rate ladder at the panel's scale: tables held only while composed, frames stored once, "
+    "bring 4/3 into 18 MiB") {
+  // plant_rows(), 18 rings. Each unit's tables (2 bytes a pixel per pulse reaching it) are freed
+  // once its set is built, so the need counts them for one unit in composition (D-053's
+  // amendment: /2 then needed 17,579 KiB, and this budget ran /2), and every ring pixel's frames
+  // are stored once, in the piece of the fixed cut that holds it (D-084: /1, 4/3, /2 need 22,959
+  // / 17,502 / 12,045 KiB). An 18 MiB budget must now run 4/3 with every ring animated, and what
+  // the sprites hold once built must be inside it.
   const Scenario s = plant_rows();
   HeadlessDisplay display(1280, 800);
   SizedPhotos photos;
   App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 18U * 1024U * 1024U);
   app.set_layer(Layer::Soil);
   const ui::PulseCounters c = app.screen().pulse_counters();
-  std::printf("  18 MiB: rate3 %u, %zu rings animated, holding %zu KiB; need /2 %zu KiB\n",
-              c.frame_rate3, c.rings_shown, c.tile_bytes / 1024, c.need_bytes[2] / 1024);
-  CHECK(c.frame_rate3 == 6);
+  std::printf("  18 MiB: rate3 %u, %zu rings animated, holding %zu KiB; need 4/3 %zu KiB\n",
+              c.frame_rate3, c.rings_shown, c.tile_bytes / 1024, c.need_bytes[1] / 1024);
+  CHECK(c.frame_rate3 == 4);
   CHECK(c.rings_shown == 18);
-  CHECK(c.need_bytes[2] <= c.budget_bytes);
-  CHECK(c.tile_bytes <= c.need_bytes[2]);
+  CHECK(c.need_bytes[1] <= c.budget_bytes);
+  CHECK(c.tile_bytes <= c.need_bytes[1]);
+}
+
+TEST_CASE("plant rows: every ring pixel's frames are stored once, at the size of the union") {
+  // D-084: the 18 pulsing rings' tiles overlap in two rows of 8; with a frame set per tile the
+  // overlap was stored once per tile holding it (17,579 KiB at /2, ring units the sum of the
+  // tiles). Now the units holding ring frames are the pieces of a fixed cut, and their pixels are
+  // exactly the union of the pulsing rings' tiles: counted here from the tiles' own markers.
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 64U * 1024U * 1024U);
+  app.set_layer(Layer::Soil);
+  const ui::PulseCounters c = app.screen().pulse_counters();
+  REQUIRE(c.rings_shown == 18);
+  lv_obj_update_layout(display.screen());
+  std::vector<std::uint8_t> mask(1280U * 800U, 0);
+  std::size_t tiles_px = 0, union_px = 0;
+  for (lv_obj_t* ring : app.screen().widgets().pin_pulse) {
+    if (lv_obj_is_hidden(ring)) continue;
+    lv_area_t a;
+    lv_obj_get_coords(ring, &a);
+    tiles_px += static_cast<std::size_t>(lv_area_get_width(&a)) *
+                static_cast<std::size_t>(lv_area_get_height(&a));
+    for (std::int32_t y = a.y1; y <= a.y2; ++y) {
+      for (std::int32_t x = a.x1; x <= a.x2; ++x) {
+        std::uint8_t& m = mask[static_cast<std::size_t>(y) * 1280U + static_cast<std::size_t>(x)];
+        union_px += m == 0 ? 1U : 0U;
+        m = 1;
+      }
+    }
+  }
+  std::printf(
+      "plant rows, 18 rings: tiles %zu px, union %zu px, ring units %zu (%zu px); need /2 "
+      "%zu bytes\n",
+      tiles_px, union_px, c.ring_units, c.ring_unit_px, c.need_bytes[2]);
+  CHECK(tiles_px > union_px + 50000U);  // the case under test: the tiles overlap a lot
+  CHECK(c.ring_unit_px == union_px);
+  // Pinned: what /2 needs for this house (the per-tile layer needed 18,000,896 bytes).
+  CHECK(c.need_bytes[2] == 12334224U);
 }

@@ -1203,6 +1203,34 @@ void count_invalidation(lv_event_t* e) {
 
 }  // namespace
 
+namespace {
+
+// The piece of pin `pin`'s ring (D-084: a ring is drawn by the pieces of its tile) that holds
+// screen point (x, y), its descriptor, and the point's index in each of its frames.
+struct PieceAt {
+  lv_obj_t* img = nullptr;
+  const lv_image_dsc_t* dsc = nullptr;
+  std::size_t index = 0;
+};
+PieceAt ring_piece_at(const Rig& rig, std::size_t pin, std::int32_t x, std::int32_t y) {
+  for (lv_obj_t* img : rig.screen->pulse_ring_pieces(pin)) {
+    lv_area_t a;
+    lv_obj_get_coords(img, &a);
+    if (x < a.x1 || x > a.x2 || y < a.y1 || y > a.y2) continue;
+    PieceAt p;
+    p.img = img;
+    p.dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+    if (p.dsc != nullptr) {
+      p.index = static_cast<std::size_t>(y - a.y1) * (p.dsc->header.stride / 2U) +
+                static_cast<std::size_t>(x - a.x1);
+    }
+    return p;
+  }
+  return PieceAt{};
+}
+
+}  // namespace
+
 TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);
@@ -1213,21 +1241,31 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   const auto& w = rig.w();
   REQUIRE_FALSE(hidden(w.pin_pulse[0]));
   REQUIRE_FALSE(hidden(w.room_pulse[0]));
-  // The ring is an opaque RGB565 image, the size of the ring's reach.
-  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(w.pin_pulse[0]));
-  REQUIRE(dsc != nullptr);
-  CHECK(dsc->header.cf == LV_COLOR_FORMAT_RGB565);
-  CHECK(lv_obj_get_width(w.pin_pulse[0]) == static_cast<std::int32_t>(dsc->header.w));
+  // The ring is drawn by opaque RGB565 images, the pieces of its tile (the ring's reach): each
+  // the size of its descriptor, together filling the tile exactly (D-084).
+  lv_area_t tile;
+  lv_obj_get_coords(w.pin_pulse[0], &tile);
+  std::size_t tile_px = 0;
+  for (lv_obj_t* img : rig.screen->pulse_ring_pieces(0)) {
+    const auto* d = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+    REQUIRE(d != nullptr);
+    CHECK(d->header.cf == LV_COLOR_FORMAT_RGB565);
+    CHECK(lv_obj_get_width(img) == static_cast<std::int32_t>(d->header.w));
+    CHECK(lv_obj_get_height(img) == static_cast<std::int32_t>(d->header.h));
+    tile_px += static_cast<std::size_t>(d->header.w) * d->header.h;
+  }
+  CHECK(tile_px == static_cast<std::size_t>(lv_area_get_width(&tile)) *
+                       static_cast<std::size_t>(lv_area_get_height(&tile)));
 
   // A pixel 40 px below the pin's centre (clear of its value pill and badge): the ring passes it
   // once a cycle.
-  lv_area_t tile;
-  lv_obj_get_coords(w.pin_pulse[0], &tile);
   const CanvasRect& a = rig.config.canvas.map_area;
   const auto cx = static_cast<std::int32_t>(a.x + 0.25 * a.width);  // temperature pin 0
   const auto cy = static_cast<std::int32_t>(a.y + 0.25 * a.height);
-  const std::size_t probe = static_cast<std::size_t>(cy + 40 - tile.y1) * dsc->header.w +
-                            static_cast<std::size_t>(cx - tile.x1);
+  const PieceAt at = ring_piece_at(rig, 0, cx, cy + 40);
+  REQUIRE(at.dsc != nullptr);
+  const auto* dsc = at.dsc;
+  const std::size_t probe = at.index;
   std::vector<std::uint16_t> seen;
   std::set<const std::uint16_t*> pointers;
   const PulseCounters before = rig.screen->pulse_counters();
@@ -1305,7 +1343,9 @@ TEST_CASE("bisect modes: still pulses keep one frame; off pulses capture and com
     rig.screen->set_pulse_mode(PulseMode::Still);
     pulsing(rig.config);
     rig.show(vm);
-    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[0]));
+    const std::vector<lv_obj_t*> pieces = rig.screen->pulse_ring_pieces(0);
+    REQUIRE_FALSE(pieces.empty());
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(pieces.front()));
     REQUIRE(dsc != nullptr);
     std::set<const std::uint8_t*> pointers;
     for (std::uint32_t t = 0; t <= 2 * 1584; t += 16) {
@@ -1524,14 +1564,16 @@ TEST_CASE("a diagonal wall's pulse is cut into small pieces, so it never invalid
 
 namespace {
 
-// Pixels of the framebuffer inside `a` whose distance from (cx, cy) is below `inner` or above
-// `outer`, with the ring tile shown and with it hidden: they must be equal.
+// Pixels of the framebuffer inside `tile`'s area whose distance from (cx, cy) is below `inner` or
+// above `outer`, with the ring pieces shown and with them hidden: they must be equal.
 struct TileDiff {
   std::size_t compared = 0, differ = 0, ring_differ = 0;
 };
 TileDiff diff_without_tile(Rig& rig, lv_obj_t* tile, float cx, float cy, float inner, float outer) {
   lv_area_t a;
   lv_obj_get_coords(tile, &a);
+  // The ring is drawn by its tile's pieces (D-084): hide them all, in their container.
+  tile = rig.w().ring_pulse;
   rig.display.render();
   const std::vector<std::uint16_t> with = rig.display.framebuffer();
   lv_obj_set_hidden(tile, true);
@@ -1648,9 +1690,6 @@ TEST_CASE("walls and labels baked into the heat image look as LVGL drew them") {
 // room for one replacement set (PulseLayer::need_at).
 // Both budgets include the 64 KiB of capture staging every layer holds (D-071).
 constexpr std::size_t kOneRoomBudget = 564U * 1024U;
-// Two ring tiles at an eighth of the frames, not three (two far apart hold about 560 KiB; each
-// tile also holds a distance table per ring reaching it).
-constexpr std::size_t kTwoRingBudget = 914U * 1024U;
 
 TEST_CASE("a pulse waiting for memory gets it when another pulse stops") {
   // Room for one room outline's sprites, not two (west and east rooms are 432 x 360 px each).
@@ -1869,7 +1908,10 @@ TEST_CASE("the rate ladder takes 4/3 between /1 and /2, and every 4/3 frame is w
     rig.display.run_timers();
     rig.screen->show_due_frames(presenter);
     ok = ok && rig.screen->verify_pulse_frames(&why);
-    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[0]));
+    const std::vector<lv_obj_t*> pieces = rig.screen->pulse_ring_pieces(0);
+    const auto* dsc = pieces.empty()
+                          ? nullptr
+                          : static_cast<const lv_image_dsc_t*>(lv_image_get_src(pieces.front()));
     if (dsc != nullptr && dsc->data != nullptr) frames.insert(dsc->data);
   }
   INFO(why);
@@ -2999,16 +3041,28 @@ TEST_CASE("a room admitted while builds are paused does not take a playing ring'
 
 TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of rings it overlaps") {
   // Room for two rings, not three, at a fixed rate (min divisor 8: the rate never changes, so
-  // nothing else recomposes every tile). The fern's ring overlaps the west pin's.
+  // nothing else recomposes every tile). The fern's ring overlaps the west pin's, so those two
+  // need less than two rings far apart (D-084: the overlap is stored once): the budget is
+  // exactly what two far apart need.
   Config c = test::small_config();
   c.pins[1].position = MapPoint{0.25, 0.33};
-  Rig rig(c, kTwoRingBudget, 8);
-  ViewModel vm = test::temperature_vm(rig.config);
-  auto danger = [&](std::size_t i, bool on) {
-    vm.pins[i].on_active_layer = true;
-    vm.pins[i].active_value = 33.0;
-    vm.pins[i].active_severity = on ? Severity::Danger : Severity::Ok;
+  auto danger_in = [](ViewModel& m, std::size_t i, bool on) {
+    m.pins[i].on_active_layer = true;
+    m.pins[i].active_value = 33.0;
+    m.pins[i].active_severity = on ? Severity::Danger : Severity::Ok;
   };
+  std::size_t budget = 0;
+  {
+    Rig probe(c, 64U * 1024U * 1024U, 8);
+    ViewModel two = test::temperature_vm(probe.config);
+    danger_in(two, 0, true);
+    danger_in(two, 3, true);
+    probe.show(two);
+    budget = probe.screen->pulse_counters().need_bytes[4];
+  }
+  Rig rig(c, budget, 8);
+  ViewModel vm = test::temperature_vm(rig.config);
+  auto danger = [&](std::size_t i, bool on) { danger_in(vm, i, on); };
   danger(0, true);  // B, overlapped by the waiting ring
   danger(3, true);  // D, far from both
   rig.show(vm);
@@ -3017,14 +3071,16 @@ TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of ring
   rig.show(vm);
   REQUIRE(rig.screen->pulse_counters().rings_shown == 2);
 
-  // D stops; W gets its memory. B's tile must be recomposed too, or its opaque frames keep
-  // painting over the part of W's ring that crosses it.
+  // D stops; W gets its memory. The pieces B's tile shares with W's must be recomposed too, or
+  // W never shows (a ring shows only once every piece of its tile shows it, D-084); W's own
+  // pieces are built; nothing outside W's tile is captured.
   const std::uint32_t before = rig.screen->pulse_counters().captures;
   danger(3, false);
   rig.show(vm);
   const PulseCounters pc = rig.screen->pulse_counters();
   CHECK(pc.rings_shown == 2);
-  CHECK(pc.captures - before == 2);  // W's tile and B's
+  CHECK(pc.captures - before >= 2);
+  CHECK(pc.captures - before <= rig.screen->pulse_ring_pieces(1).size());
   const char* why = "";
   const bool ok = rig.screen->verify_pulse_frames(&why);
   INFO(std::string(why));
@@ -3049,6 +3105,7 @@ std::vector<std::pair<lv_obj_t*, lv_area_t>> shown_pulse_images(const ScreenWidg
   };
   lv_obj_update_layout(w.root);
   take(w.map);
+  take(w.ring_pulse);
   take(w.outline_pulse);
   return out;
 }
@@ -3278,15 +3335,26 @@ struct CountingMemory final : BulkMemory {
   }
 };
 
-/// The frame pin `pin`'s ring tile shows now (whole: nothing over it), copied out.
+/// The frame pin `pin`'s ring tile shows now, copied out of its pieces (D-084) into one frame
+/// of the tile's size; empty if a piece shows nothing.
 std::vector<std::uint16_t> ring_frame(const Rig& rig, std::size_t pin) {
-  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(rig.w().pin_pulse[pin]));
-  std::vector<std::uint16_t> out;
-  if (dsc == nullptr || dsc->data == nullptr) return out;
-  const auto* px = reinterpret_cast<const std::uint16_t*>(dsc->data);
-  for (std::uint32_t y = 0; y < dsc->header.h; ++y) {
-    const std::uint16_t* row = px + static_cast<std::size_t>(y) * dsc->header.stride / 2U;
-    out.insert(out.end(), row, row + dsc->header.w);
+  lv_area_t tile;
+  lv_obj_get_coords(rig.w().pin_pulse[pin], &tile);
+  const auto tw = static_cast<std::size_t>(lv_area_get_width(&tile));
+  std::vector<std::uint16_t> out(tw * static_cast<std::size_t>(lv_area_get_height(&tile)));
+  for (lv_obj_t* img : rig.screen->pulse_ring_pieces(pin)) {
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+    if (dsc == nullptr || dsc->data == nullptr) return {};
+    lv_area_t a;
+    lv_obj_get_coords(img, &a);
+    const auto* px = reinterpret_cast<const std::uint16_t*>(dsc->data);
+    for (std::uint32_t y = 0; y < dsc->header.h; ++y) {
+      const std::uint16_t* row = px + static_cast<std::size_t>(y) * dsc->header.stride / 2U;
+      std::copy(row, row + dsc->header.w,
+                out.begin() + static_cast<std::ptrdiff_t>(
+                                  (static_cast<std::size_t>(a.y1 - tile.y1) + y) * tw +
+                                  static_cast<std::size_t>(a.x1 - tile.x1)));
+    }
   }
   return out;
 }
