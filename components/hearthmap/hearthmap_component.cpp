@@ -20,6 +20,7 @@
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
 #include "hearthmap_gen/photos.h"
+#include "present_plan.h"
 #include "psram_memory.h"
 #include "readings_ingest.h"
 #include "sdkconfig.h"
@@ -444,11 +445,9 @@ bool HearthmapComponent::start_screen_() {
            static_cast<unsigned>(this->sprite_memory_share_),
            static_cast<unsigned>(free_psram / 1024U));
   this->screen_ = this->make_screen_(this->pulse_budget_);
-  this->start_player_();
   // With a presenter, pulse frames are shown from loop(), straight to the panel where they can be
-  // (D-058); otherwise LVGL's timer invalidates them as before. (start_player_() may have turned
-  // presenting off.)
-  this->screen_->set_frames_deferred(this->presenting_);
+  // (D-058); otherwise LVGL's timer invalidates them as before.
+  this->attach_present_();
   // Rows of each new heat image get the walls and labels once the bake is ready (D-055).
   // With a worker the hook runs on it: it is used for a rebuild only when the bake was already
   // ready at hand-over, asked here on the main loop, and the bake never changes once ready.
@@ -528,9 +527,7 @@ void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
              hm::ui::theme::theme_for(want).name, hm::ui::theme::current().name);
   }
   this->style_status_();
-  if (this->present_table_ && this->present_table_->slots() == 0) {
-    ESP_LOGW(TAG, "theme: no memory for the present table; frames are checked one by one");
-  }
+  this->attach_present_();  // the new Screen set the table up again, or could not
   // As at boot: the kept images come back with the walls once the new bake is ready, the next
   // image is revealed by the Screen rather than in bands, and the view is shown this pass.
   this->rebake_requested_ = false;
@@ -555,26 +552,51 @@ void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
            static_cast<unsigned>(millis() - t0));
 }
 
-void HearthmapComponent::start_player_() {
-  if (!this->present_table_) return;
-  if (this->present_table_->slots() == 0) {
-    // The Screen could not set the table up and released it: no player, no task. The main loop
-    // stays the presenter's owner, so frames are checked and presented one by one, as before
-    // D-082 (a task owning the presenter would refuse each of them).
-    ESP_LOGW(TAG, "present: no memory for the present table; frames are checked one by one");
-    this->present_by_ = "main (no present table)";
-    return;
+// After every Screen is made (boot, theme switch): how its pulse frames reach the panel, from
+// whether it could set the present table up (present_plan.h). Each Screen sets the table up
+// afresh, so a switch can gain one the boot's Screen could not have, or lose it.
+void HearthmapComponent::attach_present_() {
+  const PresentPlan plan =
+      plan_present(this->presenting_, this->present_table_ ? this->present_table_->slots() : 0U,
+                   this->player_ != nullptr, this->presenter_task_ != nullptr);
+  if (plan.start_player) this->start_player_();  // may turn presenting_ off
+  const bool deferred = plan.deferred() && this->presenting_;
+  switch (plan.route) {
+    case PresentRoute::Off: break;
+    case PresentRoute::Table: this->present_by_ = this->player_by_; break;
+    case PresentRoute::OneByOne:
+      // No player owns the presenter: the main loop checks and presents frames one by one, as
+      // before D-082.
+      ESP_LOGW(TAG, "present: no memory for the present table; frames are checked one by one");
+      this->present_by_ = "main (no present table)";
+      break;
+    case PresentRoute::Lvgl:
+      // The presenter belongs to the task, which would refuse the main loop's presents: LVGL draws
+      // the frames, and the task ticks an empty table (it pushes nothing) until a Screen sets the
+      // table up again.
+      ESP_LOGW(TAG,
+               "present: no memory for the present table; pulse frames are drawn by LVGL, the "
+               "presenter task idles");
+      this->present_by_ = "LVGL (no present table; presenter task idle)";
+      break;
   }
+  this->screen_->set_frames_deferred(deferred);
+}
+
+// Only with a present table that has slots (attach_present_()): the Screen sized it, and the
+// player copies its size.
+void HearthmapComponent::start_player_() {
   // The Screen sized the table; the player copies it (both from the memory port).
   this->player_ = std::make_unique<hm::ui::FramePlayer>(*this->present_table_, *this->presenter_);
   if (!this->player_->ok()) {
     ESP_LOGW(TAG, "present: no memory for the frame player; frames are invalidated (D-082)");
     this->player_.reset();
-    this->presenting_ = false;  // set_frames_deferred(false) below: nothing stays admitted
+    this->presenting_ = false;  // frames not deferred (attach_present_()): nothing stays admitted
+    this->player_by_ = "off (no memory for the frame player)";
     return;
   }
   if (this->bus_mutex_ == nullptr) {
-    this->present_by_ = "main";
+    this->player_by_ = "main";
     return;
   }
   // The task's stack is internal RAM, taken only if the floor plus its margin stays free (a
@@ -585,7 +607,7 @@ void HearthmapComponent::start_player_() {
   if (this->ram_guard_.affords(internal, PresenterTask::kStackBytes) && task->start(other)) {
     this->display_presenter_->set_owner_task(task->handle());
     this->presenter_task_ = std::move(task);
-    this->present_by_ = other == 0 ? "presenter core 0" : "presenter core 1";
+    this->player_by_ = other == 0 ? "presenter core 0" : "presenter core 1";
     this->presenter_task_->go();
   } else {
     // Inline after all: the player runs from loop(), and LVGL's flushes need no lock.
@@ -593,7 +615,7 @@ void HearthmapComponent::start_player_() {
              "present: presenter task not started (internal RAM or FreeRTOS); frames are "
              "pushed from loop() (D-082)");
     this->bus_mutex_ = nullptr;
-    this->present_by_ = "main (presenter task not started)";
+    this->player_by_ = "main (presenter task not started)";
   }
 }
 

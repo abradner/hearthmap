@@ -2292,7 +2292,11 @@ first Screen is built in it: a daytime boot no longer builds a dark Screen only 
 An answer after the first Screen runs the switch. Rebuilds are at most one per 10 s
 (`kThemeRebuildIntervalMs`, theme_switch.h): a change inside that waits, and whatever theme is
 wanted when it has passed is applied, so a flapping `theme_entity` cannot keep the panel
-rebuilding (a change and its reversal inside it rebuild nothing). The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+rebuilding (a change and its reversal inside it rebuild nothing). Each Screen sets the present
+table up afresh (a table of the same size keeps its buffers; the Screen's own planner buffers are
+new), so a switch can lose it or gain it (`present_plan.h`, after every Screen): lost while the
+player's task owns the presenter, the frames are drawn by LVGL and the task idles over the empty
+table; gained when the boot's Screen had none, the player and its task start then. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
 the sun from the time and a configured location was not built (one more thing to configure, for
 the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
 construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running

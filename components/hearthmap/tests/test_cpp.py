@@ -3033,3 +3033,147 @@ def test_theme_switch_policy(tmp_path):
                                     str(REPO / "ui_lvgl/src/memory.cpp")],
                          [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
     assert "0 failures" in out, out
+
+
+PRESENT_PLAN_TEST = r"""
+#include <cstdio>
+#include <cstdlib>
+#include "hearthmap/ui/frame_player.h"
+#include "hearthmap/ui/memory.h"
+#include "present_plan.h"
+using namespace esphome::hearthmap_panel;
+namespace ui = hearthmap::ui;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+/// The memory port, refusing while `refuse` is set (PSRAM run dry).
+struct Refusing final : ui::BulkMemory {
+  bool refuse = false;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    if (refuse) return nullptr;
+    return ui::system_bulk_memory().allocate(bytes, align);
+  }
+  void deallocate(void* p, std::size_t bytes) override { ui::system_bulk_memory().deallocate(p, bytes); }
+};
+
+struct Pushes final : ui::Presenter {
+  int n = 0;
+  bool present(int, int, const ui::View565&) override { ++n; return true; }
+};
+
+/// The component's bookkeeping across Screens, as attach_present_() and start_player_() keep it.
+struct Component {
+  ui::NoBusLock lock;
+  ui::PresentTable table{lock};
+  Pushes presenter;
+  ui::FramePlayer* player = nullptr;
+  bool task = false;      ///< the player runs on its task (which then owns the presenter)
+  bool threaded = true;   ///< a task is made with the player
+  bool deferred = false;  ///< what the Screen was told
+  PresentRoute route = PresentRoute::Off;
+  ui::BulkBuffer<std::uint32_t> planner;  ///< the Screen's own planner buffers, freed with it
+  /// A new Screen: it sets the table up as Screen::start_table() does (the table, then its own
+  /// planner buffers, all or nothing: release() on any refusal), then the component plans. A
+  /// table of the same size keeps its buffers, so a later Screen is refused by its planner's.
+  void new_screen(bool port_refuses, Refusing& port) {
+    planner.release();  // the old Screen's, gone with it
+    port.refuse = port_refuses;
+    if (!(table.reserve(8, 8) && planner.resize(8))) {
+      table.release();
+      planner.release();
+    }
+    port.refuse = false;
+    const PresentPlan plan = plan_present(true, table.slots(), player != nullptr, task);
+    if (plan.start_player) {
+      player = new ui::FramePlayer(table, presenter);
+      task = threaded;
+    }
+    route = plan.route;
+    deferred = plan.deferred();
+  }
+};
+
+int main() {
+  // The pure plan.
+  CHECK(plan_present(false, 8, false, false).route == PresentRoute::Off);
+  CHECK(!plan_present(false, 8, false, false).start_player);
+  CHECK(!plan_present(false, 8, false, false).deferred());
+  CHECK(plan_present(true, 8, false, false).start_player);
+  CHECK(plan_present(true, 8, false, false).route == PresentRoute::Table);
+  CHECK(plan_present(true, 8, false, false).deferred());
+  CHECK(!plan_present(true, 8, true, true).start_player);  // already up: not made twice
+  CHECK(plan_present(true, 8, true, true).route == PresentRoute::Table);
+  CHECK(plan_present(true, 0, false, false).route == PresentRoute::OneByOne);
+  CHECK(plan_present(true, 0, false, false).deferred());
+  CHECK(!plan_present(true, 0, false, false).start_player);
+  CHECK(plan_present(true, 0, true, false).route == PresentRoute::OneByOne);  // inline player
+  CHECK(plan_present(true, 0, true, true).route == PresentRoute::Lvgl);
+  CHECK(!plan_present(true, 0, true, true).deferred());
+  CHECK(!plan_present(true, 0, true, true).start_player);
+
+  Refusing port;
+  CHECK(ui::set_bulk_memory(&port));
+  // Boot's Screen refused its table: no player, frames one by one. Then a switch's Screen gets
+  // one: the player is started then (before, nothing would ever have pushed its pieces).
+  {
+    Component c;
+    c.new_screen(true, port);
+    CHECK(c.table.slots() == 0);
+    CHECK(c.player == nullptr);
+    CHECK(c.route == PresentRoute::OneByOne);
+    CHECK(c.deferred);
+    c.new_screen(false, port);
+    CHECK(c.table.slots() == 8);
+    CHECK(c.player != nullptr);
+    CHECK(c.player != nullptr && c.player->ok());
+    CHECK(c.task);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    // It pushes the new Screen's pieces.
+    static std::uint16_t px[2 * 16] = {};
+    ui::AnimPiece p;
+    p.w = p.h = 4; p.px = px; p.stride = 4; p.frame_px = 16; p.count = 2; p.frame_ms = 10; p.cycle_ms = 20;
+    c.table.publish(0, p);
+    if (c.player != nullptr) { c.player->tick(0); c.player->tick(10); }
+    CHECK(c.presenter.n == 2);
+    delete c.player;
+  }
+  // Boot's Screen had a table and the player runs on its task; a switch's Screen is refused:
+  // frames are not deferred (LVGL draws them; the task owns the presenter), and the player,
+  // ticking the empty table, pushes nothing. The next Screen with a table defers again, with
+  // the same player.
+  {
+    Component c;
+    c.new_screen(false, port);
+    ui::FramePlayer* first = c.player;
+    CHECK(first != nullptr && c.task);
+    c.new_screen(true, port);
+    CHECK(c.table.slots() == 0);
+    CHECK(c.route == PresentRoute::Lvgl);
+    CHECK(!c.deferred);
+    const int before = c.presenter.n;
+    if (c.player != nullptr) { c.player->tick(0); c.player->tick(10); c.player->tick(20); }
+    CHECK(c.presenter.n == before);
+    c.new_screen(false, port);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    CHECK(c.player == first);
+    delete c.player;
+  }
+  CHECK(ui::set_bulk_memory(nullptr));
+  std::printf("present plan: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_present_plan_follows_each_screens_table(tmp_path):
+    """D-082, D-084: after every Screen (boot or theme switch), the present path follows whether
+    that Screen could set the table up through the (here refusing) memory port: a table gained
+    later starts the player; a table lost while the player's task owns the presenter undefers the
+    frames (LVGL draws them) instead of leaving loop() to present into refusals."""
+    (tmp_path / "plan_test.cpp").write_text(PRESENT_PLAN_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "plan_test.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"),
+                                    str(REPO / "ui_lvgl/src/memory.cpp")],
+                         [COMPONENT, REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out

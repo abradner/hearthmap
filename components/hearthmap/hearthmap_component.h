@@ -129,6 +129,9 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// Tears the Screen down and builds it again in `want` (D-084).
   void apply_theme_(hm::ui::theme::ThemeId want);
   void style_status_();
+  /// How the new Screen's pulse frames are shown (present_plan.h): starts the player if the
+  /// Screen has a table and none runs yet, and sets the Screen's frames deferred or not.
+  void attach_present_();
   /// The frame player over the Screen's present table, on its task when it can run (D-082).
   void start_player_();
   void subscribe_();
@@ -181,6 +184,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   const char* theme_entity_ = "sun.sun";
   PresentGate present_gate_;  ///< closed while LVGL is paused (D-082)
   const char* present_by_ = "main";
+  const char* player_by_ = "main";  ///< who pushes for the player, once start_player_() ran
   hm::ui::FramePlayer::Stats last_player_{};
   uint32_t watchdog_ms_ = 5000;
   bool stall_monitor_ = false;
