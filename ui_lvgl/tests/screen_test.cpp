@@ -638,6 +638,32 @@ TEST_CASE("a takeover covers the whole canvas; only its close control answers") 
   CHECK(rig.sink.events[1].type == UiEvent::Type::TapMap);
 }
 
+TEST_CASE("a takeover runs no map bake step while it is open; the bake resumes on close") {
+  // Screen::prepare_step()'s gate (D-083): the bake renders the hidden map, so a step under an
+  // open takeover would spend the main loop's time and memory for nothing.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  ViewModel vm = test::temperature_vm(rig.config);
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 900));
+  vm.overlay = ov;
+  // Positive control: with the detail closed the bake has work, and a step does it.
+  ViewModel closed = test::temperature_vm(rig.config);
+  rig.screen->update(closed, rig.header, 1000);
+  REQUIRE_FALSE(rig.screen->bake_ready());
+  rig.screen->update(vm, rig.header, 1000);  // open: the bake still has work
+  REQUIRE_FALSE(rig.screen->bake_ready());
+  for (int i = 0; i < 50; ++i) CHECK_FALSE(rig.screen->prepare_step());
+  CHECK_FALSE(rig.screen->bake_ready());  // not one step ran
+  rig.screen->update(closed, rig.header, 1000);
+  CHECK(rig.screen->prepare_step());  // closed: the same call now works
+  for (int i = 0; i < 1000 && !rig.screen->bake_ready(); ++i) (void)rig.screen->prepare_step();
+  CHECK(rig.screen->bake_ready());
+}
+
 TEST_CASE("the takeover's close cross and the sidebar's chevron are drawn, the same on any font") {
   // No font has "‹" and "×" on both the host (Montserrat) and the panel (ESPHome's own): the
   // icons are lines. Their pixels are there whatever the fonts hold.
