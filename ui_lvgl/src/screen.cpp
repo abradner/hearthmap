@@ -168,9 +168,18 @@ void badge_draw_cb(lv_event_t* e) {
   lv_draw_triangle(layer, &d);
 }
 
-// The detail's two icons, drawn rather than taken from a font: the panel's fonts are made by
-// ESPHome from the glyphs a build asks for and the host's are LVGL's Montserrat, so a "‹" or "×"
-// glyph would exist on one and not the other. Drawn, both draw the same lines (D-083).
+// The detail's two icons, drawn rather than taken from a font: the built-in Montserrat's glyph
+// set is ASCII plus the degree sign, so it has neither "‹" nor "×". Drawn, the panel and the host
+// draw the same lines (D-083).
+// A point from integers: lv_point_precise_t's fields are int32_t, or float with LV_USE_FLOAT=1,
+// where a braced {int, int} is a narrowing error.
+lv_point_precise_t precise_point(std::int32_t x, std::int32_t y) {
+  lv_point_precise_t p;
+  p.x = static_cast<lv_value_precise_t>(x);
+  p.y = static_cast<lv_value_precise_t>(y);
+  return p;
+}
+
 // The back chevron: an open "<" in the object's area, its stroke kTextPrimary.
 void chevron_draw_cb(lv_event_t* e) {
   lv_obj_t* obj = lv_event_get_current_target_obj(e);
@@ -185,10 +194,10 @@ void chevron_draw_cb(lv_event_t* e) {
   d.round_end = 1;
   const std::int32_t mid = (a.y1 + a.y2) / 2;
   const std::int32_t half = (a.y2 - a.y1) / 2;
-  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x1 + 2, mid};
+  d.p1 = precise_point(a.x1 + 2 + half, a.y1 + 2);
+  d.p2 = precise_point(a.x1 + 2, mid);
   lv_draw_line(lv_event_get_layer(e), &d);
-  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y2 - 2};
+  d.p1 = precise_point(a.x1 + 2 + half, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
 }
 
@@ -204,11 +213,11 @@ void cross_draw_cb(lv_event_t* e) {
   d.width = 4;
   d.round_start = 1;
   d.round_end = 1;
-  d.p1 = lv_point_precise_t{a.x1 + 2, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x2 - 2, a.y2 - 2};
+  d.p1 = precise_point(a.x1 + 2, a.y1 + 2);
+  d.p2 = precise_point(a.x2 - 2, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
-  d.p1 = lv_point_precise_t{a.x2 - 2, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x1 + 2, a.y2 - 2};
+  d.p1 = precise_point(a.x2 - 2, a.y1 + 2);
+  d.p2 = precise_point(a.x1 + 2, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
 }
 
