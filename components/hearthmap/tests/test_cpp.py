@@ -502,7 +502,7 @@ def test_both_device_paths_hand_over_the_turned_config(gen, schema, minimal, tmp
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "driver.cpp").write_text(ROTATION_DRIVER)
     sources = [str(tmp_path / "driver.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     stdout = _build_and_run(tmp_path, sources,
                             [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
@@ -688,7 +688,7 @@ def _pipeline(gen, schema, doc, tmp_path) -> dict:
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "driver.cpp").write_text(PIPELINE_DRIVER)
     sources = [str(tmp_path / "driver.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     exe = tmp_path / "pipeline"
     cmd = [_cxx(), *FLAGS, "-O2", f"-I{tmp_path}", f"-I{COMPONENT}", f"-I{REPO / 'core/include'}",
@@ -956,7 +956,7 @@ def test_heat_rebuild_policy_and_immediate_taps(gen, schema, example, tmp_path):
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1097,7 +1097,7 @@ def test_layer_images_are_kept_and_shown_at_once(gen, schema, example, tmp_path)
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1243,7 +1243,7 @@ def test_heat_rebuilds_on_a_worker_thread_match_inline_and_cancel_cleanly(gen, s
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "t.cpp").write_text(WORKER_PIPELINE_TEST)
     sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     exe = tmp_path / "t"
     # HEARTHMAP_TSAN=1 builds it under ThreadSanitizer (where the compiler has it).
@@ -1317,7 +1317,7 @@ def test_a_bake_request_during_the_first_image_is_not_lost(gen, schema, example,
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
          str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1369,7 +1369,7 @@ def test_entity_that_stays_unknown_without_a_unit_renders_as_unknown(gen, schema
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "readings_ingest.cpp"), str(REPO / "ui_lvgl/src/format.cpp"), *core],
+         str(COMPONENT / "readings_ingest.cpp"), str(REPO / "ui_lvgl/src/format.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
     # Freshness::Unknown == 3, Severity::Stale == 3; no value, no raw, empty unit, time as given.
@@ -2298,3 +2298,923 @@ def test_seed_response_template_keeps_only_the_newest_rows(tmp_path):
     assert tokens[2].startswith(f"{first + 3600 * (5000 - keep)}:")  # the newest ones
     assert len(out.encode()) < 8 * 1024
     assert _parse_on_device(tmp_path, out) == f"1 {keep} sensor.example_basil_moisture"
+
+
+THEME_PIPELINE_TEST = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <vector>
+#include "hearthmap/ui/theme.h"
+#include "hearthmap/ui/worker_thread.h"
+#include "hearthmap_gen/generated_config.h"
+#include "panel_pipeline.h"
+using namespace hearthmap;
+using Pipeline = hearthmap_device::PanelPipeline;
+using ui::theme::ThemeId;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+struct Rig {
+  hearthmap_gen::GeneratedConfigSource source;
+  std::unique_ptr<Pipeline> p;
+  std::vector<std::vector<Rgb565>> bufs;
+  std::atomic<std::uint32_t> hooked{0};
+  std::atomic<bool> hold{false}, held{false};
+  std::atomic<bool> returned{false};  ///< a held hook call has left the hold and returned
+  std::thread::id main_id = std::this_thread::get_id();
+  /// Boots until `stop_in_prepare` colour tables are built (-1: to Ready).
+  Rig(ui::Worker* worker, const Palette& palette, int stop_in_prepare = -1) {
+    Pipeline::Builder builder;
+    builder.steps = source.build_steps();
+    builder.step = [this](Config& c, std::size_t k) { source.build_step(c, k); };
+    p = std::make_unique<Pipeline>(builder, palette);
+    while (p->stage() != Pipeline::Stage::Ready && p->stage() != Pipeline::Stage::Refused) {
+      if (p->stage() == Pipeline::Stage::Prepare && p->stage_done() == stop_in_prepare) return;
+      p->boot_step(4);
+    }
+    finish(worker);
+  }
+  void boot_rest(ui::Worker* worker) {
+    while (p->stage() != Pipeline::Stage::Ready && p->stage() != Pipeline::Stage::Refused) p->boot_step(4);
+    finish(worker);
+  }
+  void finish(ui::Worker* worker) {
+    const std::size_t n = p->rasterizer().pixel_count();
+    bufs.assign(5, std::vector<Rgb565>(n, 0));
+    std::vector<Rgb565*> ptrs;
+    for (auto& b : bufs) ptrs.push_back(b.data());
+    p->set_heat_buffers(ptrs);
+    p->set_heat_refresh_interval_ms(15000);
+    p->set_worker(worker);
+    p->set_row_hook([this](Rgb565*, std::int32_t, std::int32_t, std::int32_t) {
+      hooked.fetch_add(1);
+      if (hold.load() && std::this_thread::get_id() != main_id) {
+        held.store(true);
+        while (hold.load()) std::this_thread::yield();
+        returned.store(true);
+      }
+      return true;
+    }, [] { return true; });
+  }
+  int drain(std::uint32_t mono) {
+    int published = 0, calls = 0;
+    for (;;) {
+      const bool idle = p->heat_step(1, mono);
+      ++calls;
+      published += p->take_published() ? 1 : 0;
+      if (idle && !p->heat_in_flight()) break;
+      if (calls > 50000000) { std::printf("NEVER SETTLED\n"); break; }
+      std::this_thread::yield();
+    }
+    return published;
+  }
+  std::vector<Rgb565> front() const {
+    const Rgb565* f = p->front();
+    return std::vector<Rgb565>(f, f + p->rasterizer().pixel_count());
+  }
+};
+
+int main() {
+  Readings rs;
+  for (std::size_t i = 0; i < hearthmap_gen::kSubscribedEntityCount; ++i) {
+    Reading r; r.state = ReadingState::Value; r.value = 20.0 + double(i % 5) * 1.7; r.last_updated = 1000;
+    rs.by_entity.emplace(hearthmap_gen::kSubscribedEntities[i].entity_id, r);
+  }
+  CHECK(ui::theme::current().id == ThemeId::Dark);
+  // References: each theme's humidity image from a fresh, inline pipeline.
+  std::vector<Rgb565> dark_ref, light_ref;
+  UiState hum;
+  {
+    Rig ref(nullptr, ui::theme::kDark.heat_palette);
+    hum = initial_ui_state(ref.p->config());
+    hum.active_layer = Layer::Humidity;
+    ref.p->update(rs, 1000, hum, 0);
+    ref.drain(0);
+    dark_ref = ref.front();
+  }
+  CHECK(ui::theme::select(ThemeId::Light));
+  {
+    Rig ref(nullptr, ui::theme::kLight.heat_palette);
+    ref.p->update(rs, 1000, hum, 0);
+    ref.drain(0);
+    light_ref = ref.front();
+  }
+  CHECK(ui::theme::select(ThemeId::Dark));
+  CHECK(dark_ref != light_ref);  // the two palettes really draw differently
+
+  ui::ThreadWorker worker;
+  Rig rig(&worker, ui::theme::kDark.heat_palette);
+  UiState temp = hum;
+  temp.active_layer = Layer::Temperature;
+  rig.p->update(rs, 1000, temp, 0);
+  CHECK(rig.drain(0) == 1);
+  CHECK(!rig.p->heat_behind());
+
+  // 1. quiesce() with a rebuild held mid-way on the worker: it is cancelled and waited for, and
+  //    afterwards nothing of it runs (the hook is never called again) until the next heat_step().
+  rig.hold.store(true);
+  rig.p->update(rs, 1000, hum, 2000);
+  (void)rig.p->heat_step(1, 2000);  // handed over
+  while (!rig.held.load()) std::this_thread::yield();
+  CHECK(rig.p->heat_in_flight());
+  const std::uint32_t cancelled = worker.stats().cancelled;
+  // The hook is released from another thread while quiesce() waits, and what is checked is the
+  // state at the moment quiesce() returns, before that thread is joined: the hook must already
+  // have returned (this is what lets apply_theme_() destroy the Screen whose bake it reads). A
+  // quiesce() that did not wait returns while the hook is still held: `returned` is false.
+  std::atomic<bool> released{false};
+  std::thread release([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    released.store(true);
+    rig.hold.store(false);
+  });
+  rig.p->quiesce();
+  const bool hook_returned = rig.returned.load();
+  const bool was_released = released.load();
+  release.join();
+  CHECK(was_released);   // quiesce() really waited for the release
+  CHECK(hook_returned);  // and returned only once the hook had
+  CHECK(!rig.p->heat_in_flight());
+  CHECK(worker.poll(ui::WorkLane::Heat) == ui::Worker::Poll::Idle);
+  CHECK(worker.stats().cancelled == cancelled + 1);
+  const std::uint32_t hooked = rig.hooked.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK(rig.hooked.load() == hooked);
+
+  // 2. set_palette(): every kept image forgotten (the map is behind until it is drawn again), the
+  //    shown layer's rebuilt at the next update() without waiting for the refresh interval, in
+  //    the new colours: exactly a fresh light pipeline's.
+  CHECK(ui::theme::select(ThemeId::Light));
+  rig.p->set_palette(ui::theme::kLight.heat_palette);
+  CHECK(rig.p->heat_behind());
+  CHECK(rig.p->cached_layers() == 0);
+  CHECK(!rig.p->take_published());
+  rig.p->update(rs, 1000, hum, 2001);
+  CHECK(rig.p->heat_in_flight());
+  CHECK(rig.drain(2001) == 1);
+  CHECK(!rig.p->heat_behind());
+  CHECK(rig.front() == light_ref);
+  // And the temperature layer, kept before, is drawn again too (not shown from the dark copy).
+  rig.p->update(rs, 1000, temp, 2002);
+  CHECK(rig.p->heat_behind());
+
+  // 3. Mid-boot: two colour tables built in dark, then the palette changes; the rest are built
+  //    from the new one and the image is exactly a fresh light pipeline's.
+  {
+    Rig mid(nullptr, ui::theme::kDark.heat_palette, 2);
+    CHECK(mid.p->stage() == Pipeline::Stage::Prepare);
+    CHECK(mid.p->stage_done() == 2);
+    mid.p->set_palette(ui::theme::kLight.heat_palette);
+    mid.boot_rest(nullptr);
+    mid.p->update(rs, 1000, hum, 0);
+    mid.drain(0);
+    CHECK(mid.front() == light_ref);
+  }
+  CHECK(ui::theme::select(ThemeId::Dark));
+  std::printf("theme pipeline: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_a_theme_switch_quiesces_the_heat_job_and_redraws_in_the_new_palette(gen, schema, example, tmp_path):
+    """D-084: quiesce() takes a rebuild back from the worker thread and nothing of it runs after;
+    set_palette() forgets every kept image and redraws in the new colours, pixel for pixel a fresh
+    pipeline's, also when it lands mid-boot."""
+    core = _core_sources()
+    out = gen.emit_config_source(example, schema, "example.json")
+    (tmp_path / "hearthmap_gen").mkdir()
+    (tmp_path / "hearthmap_gen/generated_config.h").write_text(out.header)
+    (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
+    (tmp_path / "t.cpp").write_text(THEME_PIPELINE_TEST)
+    sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(REPO / "ui_lvgl/src/memory.cpp"), *core]
+    exe = tmp_path / "t"
+    extra = ["-fsanitize=thread", "-g"] if os.environ.get("HEARTHMAP_TSAN") == "1" else []
+    cmd = [_cxx(), *FLAGS, "-O1", "-pthread", *extra, f"-I{tmp_path}", f"-I{COMPONENT}",
+           f"-I{REPO / 'core/include'}", f"-I{REPO / 'ui_lvgl/include'}", *sources, "-o", str(exe)]
+    build = subprocess.run(cmd, capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr[-4000:]
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1"})
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
+    assert "0 failures" in run.stdout, run.stdout
+
+
+THEME_FOLLOW_TEST = r"""
+#include <cstdio>
+#include "theme_follow.h"
+using esphome::hearthmap_panel::ThemeFollower;
+using esphome::hearthmap_panel::ThemeMode;
+using hearthmap::ui::theme::ThemeId;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+int main() {
+  // auto: dark until a state is understood (never received: dark).
+  ThemeFollower f(ThemeMode::Auto);
+  CHECK(f.mode() == ThemeMode::Auto);
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(!f.heard());
+  // Not understood before any sun state: still dark, still nothing heard.
+  CHECK(!f.on_state("unavailable"));
+  CHECK(!f.on_state("unknown"));
+  CHECK(f.wanted() == ThemeId::Dark && !f.heard());
+  CHECK(f.on_state("above_horizon"));
+  CHECK(f.wanted() == ThemeId::Light && f.heard());
+  // unavailable / unknown / anything else keep the last theme.
+  for (const char* s : {"unavailable", "unknown", "", "Above_Horizon", "above_horizon ", "on", "day"}) {
+    CHECK(!f.on_state(s));
+    CHECK(f.wanted() == ThemeId::Light);
+  }
+  CHECK(f.on_state("below_horizon"));
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(!f.on_state("unavailable"));
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(f.on_state("above_horizon"));
+  CHECK(f.wanted() == ThemeId::Light);
+  // Fixed modes ignore the entity.
+  ThemeFollower dark(ThemeMode::Dark), light(ThemeMode::Light), def;
+  CHECK(def.mode() == ThemeMode::Dark && def.wanted() == ThemeId::Dark);
+  dark.on_state("above_horizon");
+  light.on_state("below_horizon");
+  CHECK(dark.wanted() == ThemeId::Dark);
+  CHECK(light.wanted() == ThemeId::Light);
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_theme_follows_the_sun_entity(tmp_path):
+    """D-084: above_horizon is light, below_horizon dark; unavailable, unknown and anything else
+    keep the last theme; dark before any state; fixed modes ignore the entity."""
+    (tmp_path / "follow_test.cpp").write_text(THEME_FOLLOW_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "follow_test.cpp")],
+                         [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out
+
+
+THEME_SWITCH_TEST = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "hearthmap/ui/frame_player.h"
+#include "hearthmap/ui/theme.h"
+#include "hearthmap/ui/worker_thread.h"
+#include "hearthmap_gen/generated_config.h"
+#include "panel_pipeline.h"
+#include "theme_switch.h"
+using namespace hearthmap;
+using Pipeline = hearthmap_device::PanelPipeline;
+using ui::theme::ThemeId;
+namespace panel = esphome::hearthmap_panel;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+constexpr std::uint16_t kLive = 0x1234, kFreed = 0xDEAD;
+constexpr std::size_t kPieces = 4, kFrames = 2, kSide = 8, kFramePx = kSide * kSide;
+constexpr std::size_t kBootBudget = 5U * 1024U * 1024U + 123U;  // the figure set at boot
+
+std::uint32_t now_ms() {
+  static const auto t0 = std::chrono::steady_clock::now();
+  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - t0).count());
+}
+
+template <class F> bool wait_for(F done, int ms = 5000) {
+  const std::uint32_t end = now_ms() + static_cast<std::uint32_t>(ms);
+  while (!done()) {
+    if (now_ms() > end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+/// The panel's bus lock is a recursive mutex (presenter_task.h).
+struct MutexLock final : ui::BusLock {
+  std::recursive_mutex m;
+  void lock() override { m.lock(); }
+  void unlock() override { m.unlock(); }
+};
+
+/// Counts pushes; those made in the gap (from step 2's start until the new Screen is being made)
+/// and those of a freed Screen's pixels are what a switch must never cause.
+struct Recorder final : ui::Presenter {
+  std::atomic<std::uint32_t> pushes{0}, in_gap{0}, freed{0};
+  std::atomic<bool> gap{false};
+  bool present(int, int, const ui::View565& t) override {
+    pushes.fetch_add(1);
+    if (gap.load()) in_gap.fetch_add(1);
+    if (t.px != nullptr && t.px[0] == kFreed) freed.fetch_add(1);
+    return true;
+  }
+};
+
+struct World {
+  MutexLock lock;
+  ui::PresentTable table{lock};
+  Recorder rec;
+  /// One pixel arena per Screen made, never freed: a destroyed Screen poisons its own.
+  std::vector<std::vector<std::uint16_t>> arenas =
+      std::vector<std::vector<std::uint16_t>>(8, std::vector<std::uint16_t>(kPieces * kFrames * kFramePx, 0));
+  int made = 0;
+  std::vector<std::string> events;  // the main thread's
+  std::size_t budget_seen = 0;
+  ThemeId theme_at_make = ThemeId::Dark;
+  int live_at_make = -1;
+  int destroyed_with_hook_in = 0, destroyed_with_heat_out = 0;
+  std::atomic<int> in_hook{0};
+  std::atomic<bool> hold{false}, held{false};
+  Pipeline* pipeline = nullptr;
+};
+
+std::size_t admitted(const ui::PresentTable& t) {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < t.slots(); ++i) n += t.published(i) ? 1U : 0U;
+  return n;
+}
+
+/// The Screen's stand-in: counts itself as a Screen (so select() is refused while it lives),
+/// admits pieces that play frames from its arena, and on destruction poisons the arena WITHOUT
+/// revoking anything: the switch's own step 1 is all that stands between the player and the
+/// freed pixels here (the real Screen also revokes as it goes: a second guard).
+struct FakeScreen {
+  World& w;
+  int id;
+  FakeScreen(World& world, std::size_t budget) : w(world), id(world.made++) {
+    w.events.push_back("make");
+    w.rec.gap.store(false);
+    w.budget_seen = budget;
+    w.theme_at_make = ui::theme::current().id;
+    w.live_at_make = ui::theme::live_screens();
+    ui::theme::detail::screen_born();
+    std::vector<std::uint16_t>& a = w.arenas[static_cast<std::size_t>(id)];
+    for (auto& px : a) px = kLive;
+    if (!w.table.reserve(kPieces, kPieces)) return;
+    for (std::size_t k = 0; k < kPieces; ++k) {
+      ui::AnimPiece p;
+      p.x = static_cast<std::int32_t>(k * 20); p.y = 0;
+      p.w = p.h = static_cast<std::int32_t>(kSide);
+      p.px = a.data() + k * kFrames * kFramePx;
+      p.stride = static_cast<std::int32_t>(kSide);
+      p.frame_px = kFramePx;
+      p.count = kFrames;
+      p.frame_ms = 10;
+      p.cycle_ms = 20;
+      w.table.publish(k, p);
+    }
+  }
+  ~FakeScreen() {
+    w.events.push_back("destroy");
+    if (w.in_hook.load() != 0) ++w.destroyed_with_hook_in;
+    if (w.pipeline->heat_in_flight()) ++w.destroyed_with_heat_out;
+    for (auto& px : w.arenas[static_cast<std::size_t>(id)]) px = kFreed;
+    ui::theme::detail::screen_died();
+  }
+};
+
+/// The real pipeline, its two calls logged.
+struct Logged {
+  World& w;
+  Pipeline& p;
+  bool table_empty_at_quiesce = false;
+  void quiesce() {
+    w.events.push_back("quiesce");
+    w.rec.gap.store(true);
+    table_empty_at_quiesce = admitted(w.table) == 0;
+    p.quiesce();
+  }
+  void set_palette(const Palette& palette) {
+    w.events.push_back("palette");
+    p.set_palette(palette);
+  }
+};
+
+int main() {
+  CHECK(ui::theme::current().id == ThemeId::Dark);
+  Readings rs;
+  for (std::size_t i = 0; i < hearthmap_gen::kSubscribedEntityCount; ++i) {
+    Reading r; r.state = ReadingState::Value; r.value = 20.0 + double(i % 5) * 1.7; r.last_updated = 1000;
+    rs.by_entity.emplace(hearthmap_gen::kSubscribedEntities[i].entity_id, r);
+  }
+  World w;
+  ui::ThreadWorker worker;
+  hearthmap_gen::GeneratedConfigSource source;
+  Pipeline::Builder builder;
+  builder.steps = source.build_steps();
+  builder.step = [&source](Config& c, std::size_t k) { source.build_step(c, k); };
+  Pipeline p(builder, ui::theme::current().heat_palette);
+  w.pipeline = &p;
+  while (p.stage() != Pipeline::Stage::Ready && p.stage() != Pipeline::Stage::Refused) p.boot_step(4);
+  CHECK(p.stage() == Pipeline::Stage::Ready);
+  std::vector<std::vector<Rgb565>> bufs(5, std::vector<Rgb565>(p.rasterizer().pixel_count(), 0));
+  std::vector<Rgb565*> ptrs;
+  for (auto& b : bufs) ptrs.push_back(b.data());
+  p.set_heat_buffers(ptrs);
+  p.set_heat_refresh_interval_ms(15000);
+  p.set_worker(&worker);
+  const std::thread::id main_id = std::this_thread::get_id();
+  p.set_row_hook([&w, main_id](Rgb565*, std::int32_t, std::int32_t, std::int32_t) {
+    w.in_hook.fetch_add(1);
+    if (w.hold.load() && std::this_thread::get_id() != main_id) {
+      w.held.store(true);
+      while (w.hold.load()) std::this_thread::yield();
+    }
+    w.in_hook.fetch_sub(1);
+    return true;
+  }, [] { return true; });
+  auto drain = [&p](std::uint32_t mono) {
+    int published = 0;
+    for (int calls = 0; calls < 50000000; ++calls) {
+      const bool idle = p.heat_step(1, mono);
+      published += p.take_published() ? 1 : 0;
+      if (idle && !p.heat_in_flight()) break;
+      std::this_thread::yield();
+    }
+    return published;
+  };
+
+  // Boot: the first Screen (dark), then the player over its table on its own thread, as the
+  // presenter task runs it.
+  std::unique_ptr<FakeScreen> screen = std::make_unique<FakeScreen>(w, kBootBudget);
+  ui::FramePlayer player(w.table, w.rec);
+  CHECK(player.ok());
+  std::atomic<bool> stop{false};
+  std::thread presenter([&] {
+    while (!stop.load()) {
+      player.tick(now_ms());
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  UiState temp = initial_ui_state(p.config());
+  temp.active_layer = Layer::Temperature;
+  UiState hum = temp;
+  hum.active_layer = Layer::Humidity;
+  p.update(rs, 1000, temp, 0);
+  CHECK(drain(0) == 1);
+  // Positive control: the player is pushing the first Screen's pieces.
+  CHECK(wait_for([&] { return w.rec.pushes.load() > 8; }));
+
+  // A heat rebuild held mid-way on the worker, released from another thread while the switch
+  // waits for it.
+  w.hold.store(true);
+  p.update(rs, 1000, hum, 2000);
+  (void)p.heat_step(1, 2000);
+  CHECK(wait_for([&] { return w.held.load(); }));
+  CHECK(p.heat_in_flight());
+  std::thread release([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    w.hold.store(false);
+  });
+  w.events.clear();
+  Logged logged{w, p};
+  const bool selected = panel::rebuild_in_theme(
+      ThemeId::Light, &w.table, logged, screen, kBootBudget,
+      [&w](std::size_t budget) { return std::make_unique<FakeScreen>(w, budget); },
+      [&w](ThemeId id) { w.events.push_back("select"); return ui::theme::select(id); });
+  release.join();
+
+  // The order, and each step's effect.
+  const std::vector<std::string> order{"quiesce", "destroy", "select", "palette", "make"};
+  CHECK(w.events == order);
+  if (w.events != order) {
+    for (const auto& e : w.events) std::printf("  event %s\n", e.c_str());
+  }
+  CHECK(logged.table_empty_at_quiesce);  // 1 before 2: nothing admitted once step 1 returned
+  CHECK(w.rec.in_gap.load() == 0);       // and nothing pushed from then until the new Screen
+  CHECK(w.destroyed_with_hook_in == 0);  // 2 before 3: the hook had returned
+  CHECK(w.destroyed_with_heat_out == 0); // and the job was collected
+  CHECK(selected);                       // 3 before 4: select() was not refused
+  CHECK(ui::theme::current().id == ThemeId::Light);
+  CHECK(w.live_at_make == 0);            // the old Screen was gone before the new one was made
+  CHECK(w.theme_at_make == ThemeId::Light);
+  CHECK(w.budget_seen == kBootBudget);   // against the boot's sprite budget
+  CHECK(w.made == 2);
+  CHECK(p.heat_behind());                // set_palette(): every kept image forgotten
+  CHECK(p.cached_layers() == 0);
+  // The new Screen's pieces are pushed again; never a freed one's.
+  const std::uint32_t after = w.rec.pushes.load();
+  CHECK(wait_for([&] { return w.rec.pushes.load() > after + 8; }));
+  CHECK(w.rec.freed.load() == 0);
+
+  stop.store(true);
+  presenter.join();
+  screen.reset();
+  CHECK(ui::theme::select(ThemeId::Dark));
+  std::printf("theme switch: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_theme_switch_steps_with_a_presenter_and_worker_thread(gen, schema, example, tmp_path):
+    """D-084: rebuild_in_theme(), the sequence apply_theme_() runs, with the real pipeline on a
+    thread worker (a rebuild held mid-way), a real PresentTable and a FramePlayer pushing on its
+    own thread: nothing admitted or pushed once step 1 returns, the heat job back before the Screen
+    is destroyed, the old Screen gone before select(), select() taken, the new Screen built in the
+    new theme with the boot's budget. HEARTHMAP_TSAN=1 builds it under ThreadSanitizer (CI's tsan
+    job selects it by `worker_thread`)."""
+    core = _core_sources()
+    out = gen.emit_config_source(example, schema, "example.json")
+    (tmp_path / "hearthmap_gen").mkdir()
+    (tmp_path / "hearthmap_gen/generated_config.h").write_text(out.header)
+    (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
+    (tmp_path / "t.cpp").write_text(THEME_SWITCH_TEST)
+    sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(REPO / "ui_lvgl/src/memory.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"), *core]
+    exe = tmp_path / "t"
+    extra = ["-fsanitize=thread", "-g"] if os.environ.get("HEARTHMAP_TSAN") == "1" else []
+    cmd = [_cxx(), *FLAGS, "-O1", "-pthread", *extra, f"-I{tmp_path}", f"-I{COMPONENT}",
+           f"-I{REPO / 'core/include'}", f"-I{REPO / 'ui_lvgl/include'}", *sources, "-o", str(exe)]
+    build = subprocess.run(cmd, capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr[-4000:]
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1"})
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
+    assert "0 failures" in run.stdout, run.stdout
+
+
+THEME_POLICY_TEST = r"""
+#include <cstdio>
+#include <memory>
+#include "hearthmap/ui/theme.h"
+#include "theme_switch.h"
+using hearthmap::ui::theme::ThemeId;
+namespace theme = hearthmap::ui::theme;
+using Policy = esphome::hearthmap_panel::ThemeSwitchPolicy;
+using Action = Policy::Action;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+/// What loop() drives: a Screen (counted as one), a pipeline that records its palette.
+struct Panel {
+  struct Screen {
+    explicit Screen(Panel& p) : panel(p) {
+      ++panel.built;
+      panel.built_in = theme::current().id;
+      theme::detail::screen_born();
+    }
+    ~Screen() { theme::detail::screen_died(); }
+    Panel& panel;
+  };
+  struct Pipeline {
+    const hearthmap::Palette* palette = &theme::kDark.heat_palette;
+    void quiesce() {}
+    void set_palette(const hearthmap::Palette& p) { palette = &p; }
+  };
+  Policy policy;
+  Pipeline pipeline;
+  std::unique_ptr<Screen> screen;
+  int built = 0, rebuilds = 0, selects = 0, refusals_logged = 0;
+  ThemeId built_in = ThemeId::Dark;
+  bool refuse = false;  ///< the injected select() refuses
+  std::uint32_t now = 0;  ///< the injected millisecond clock
+  bool select_ok(ThemeId id) { return refuse ? false : theme::select(id); }
+  /// One loop() pass, as HearthmapComponent::follow_theme_() runs it.
+  void pass(ThemeId wanted) {
+    const Action a = policy.decide(wanted, theme::current().id, screen != nullptr, now);
+    if (a == Action::None) return;
+    if (a == Action::Select) {
+      ++selects;
+      const bool selected = esphome::hearthmap_panel::select_before_screen(
+          wanted, pipeline, [this](ThemeId id) { return select_ok(id); });
+      if (policy.attempted(Action::Select, wanted, selected, now)) ++refusals_logged;
+      return;
+    }
+    ++rebuilds;
+    const bool selected = esphome::hearthmap_panel::rebuild_in_theme(
+        wanted, nullptr, pipeline, screen, 1024,
+        [this](std::size_t) { return std::make_unique<Screen>(*this); },
+        [this](ThemeId id) { return select_ok(id); });
+    if (policy.attempted(Action::Rebuild, wanted, selected, now)) ++refusals_logged;
+  }
+  /// The end of boot: the first Screen.
+  void boot_done() { screen = std::make_unique<Screen>(*this); }
+};
+
+int main() {
+  // M3: a refused select() is tried once, logged once, and not again until the wanted theme
+  // changes; then it is tried again.
+  {
+    Panel p;
+    p.screen = std::make_unique<Panel::Screen>(p);
+    p.refuse = true;
+    for (int i = 0; i < 100; ++i) p.pass(ThemeId::Light);
+    CHECK(p.rebuilds == 1);
+    CHECK(p.refusals_logged == 1);
+    CHECK(theme::current().id == ThemeId::Dark);
+    CHECK(p.built_in == ThemeId::Dark);  // rebuilt in the old colours
+    // The wanted theme goes back to the current one (nothing to do), then to light again: one more
+    // attempt, now taken.
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 1);
+    p.refuse = false;
+    p.now += esphome::hearthmap_panel::kThemeRebuildIntervalMs;  // past the rate limit (L2)
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.rebuilds == 2);
+    CHECK(p.refusals_logged == 1);
+    CHECK(theme::current().id == ThemeId::Light);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  // M4, the entity's state before the first Screen (booting): selected, the pipeline's palette
+  // set, and the first Screen built light; never a dark one built and torn down.
+  {
+    Panel p;
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);  // booting: no Screen
+    CHECK(p.selects == 1);
+    CHECK(p.rebuilds == 0);
+    CHECK(p.built == 0);
+    CHECK(theme::current().id == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.boot_done();
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.built == 1);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.rebuilds == 0);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  // M4, the state after the first Screen: built dark (dark until Home Assistant answers), then
+  // the switch rebuilds it light.
+  {
+    Panel p;
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);  // nothing heard yet: auto is dark
+    CHECK(p.selects == 0);
+    p.boot_done();
+    CHECK(p.built_in == ThemeId::Dark);
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.selects == 0);
+    CHECK(p.rebuilds == 1);
+    CHECK(p.built == 2);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  // L2: at most one rebuild per kThemeRebuildIntervalMs; a change inside it waits, and the theme
+  // wanted when it has passed is applied; a change and its reversal inside it rebuild nothing.
+  {
+    constexpr std::uint32_t kI = esphome::hearthmap_panel::kThemeRebuildIntervalMs;
+    static_assert(kI == 10000, "the interval D-084 names");
+    constexpr std::uint32_t kT0 = 0xFFFFF000U;  // the clock wraps inside the first interval
+    Panel p;
+    p.now = kT0;
+    p.boot_done();
+    p.pass(ThemeId::Light);  // the first rebuild is not held back
+    CHECK(p.rebuilds == 1);
+    CHECK(theme::current().id == ThemeId::Light);
+    // Flapping every pass for the rest of the interval: nothing rebuilt.
+    for (std::uint32_t t = 1; t < kI; t += 7) {
+      p.now = kT0 + t;
+      p.pass(t % 2 == 0 ? ThemeId::Light : ThemeId::Dark);
+    }
+    CHECK(p.rebuilds == 1);
+    // Just before the interval, wanting dark: still held; at it, applied once.
+    p.now = kT0 + kI - 1;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 1);
+    p.now = kT0 + kI;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    CHECK(theme::current().id == ThemeId::Dark);
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    // A change and its reversal inside the next interval: nothing, then or after.
+    p.now += 100;
+    p.pass(ThemeId::Light);
+    p.now += 100;
+    p.pass(ThemeId::Dark);
+    p.now += kI;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    p.screen.reset();
+    // The interval is the policy's constructor argument.
+    Panel q;
+    q.policy = Policy(500);
+    q.boot_done();
+    q.pass(ThemeId::Light);
+    q.now = 499;
+    q.pass(ThemeId::Dark);
+    CHECK(q.rebuilds == 1);
+    q.now = 500;
+    q.pass(ThemeId::Dark);
+    CHECK(q.rebuilds == 2);
+    q.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  std::printf("theme policy: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_theme_switch_policy(tmp_path):
+    """D-084: when loop() switches. A refused select() is tried once and logged once, then left
+    until the wanted theme changes. While booting (no Screen) the theme is selected without a
+    rebuild, so the first Screen is built in it; once a Screen exists, a change rebuilds, at most
+    once per kThemeRebuildIntervalMs (injected clock, across its wrap)."""
+    (tmp_path / "policy_test.cpp").write_text(THEME_POLICY_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "policy_test.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
+                                    str(REPO / "ui_lvgl/src/frame_player.cpp"),
+                                    str(REPO / "ui_lvgl/src/memory.cpp")],
+                         [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out
+
+
+PRESENT_PLAN_TEST = r"""
+#include <cstdio>
+#include <cstdlib>
+#include "hearthmap/ui/frame_player.h"
+#include "hearthmap/ui/memory.h"
+#include "present_plan.h"
+using namespace esphome::hearthmap_panel;
+namespace ui = hearthmap::ui;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+/// The memory port, refusing while `refuse` is set (PSRAM run dry).
+struct Refusing final : ui::BulkMemory {
+  bool refuse = false;
+  void* allocate(std::size_t bytes, std::size_t align) override {
+    if (refuse) return nullptr;
+    return ui::system_bulk_memory().allocate(bytes, align);
+  }
+  void deallocate(void* p, std::size_t bytes) override { ui::system_bulk_memory().deallocate(p, bytes); }
+};
+
+struct Pushes final : ui::Presenter {
+  int n = 0;
+  bool present(int, int, const ui::View565&) override { ++n; return true; }
+};
+
+/// The component's bookkeeping across Screens, as attach_present_() and start_player_() keep it.
+struct Component {
+  ui::NoBusLock lock;
+  ui::PresentTable table{lock};
+  Pushes presenter;
+  ui::FramePlayer* player = nullptr;
+  bool task = false;      ///< the player runs on its task (which then owns the presenter)
+  bool threaded = true;   ///< a task is made with the player
+  bool deferred = false;  ///< what the Screen was told
+  PresentRoute route = PresentRoute::Off;
+  ui::BulkBuffer<std::uint32_t> planner;  ///< the Screen's own planner buffers, freed with it
+  /// A new Screen: it sets the table up as Screen::start_table() does (the table, then its own
+  /// planner buffers, all or nothing: release() on any refusal), then the component plans. A
+  /// table of the same size keeps its buffers, so a later Screen is refused by its planner's.
+  void new_screen(bool port_refuses, Refusing& port, std::size_t slots = 8) {
+    table.revoke_all();  // rebuild_in_theme()'s step 1 (a no-op at boot)
+    planner.release();   // the old Screen's, gone with it
+    port.refuse = port_refuses;
+    if (!(table.reserve(slots, slots) && planner.resize(slots))) {
+      table.release();
+      planner.release();
+    }
+    port.refuse = false;
+    const PresentPlan plan =
+        plan_present(true, table.slots(), player != nullptr ? player->slots() : 0U, task);
+    if (plan.start_player) {
+      player = new ui::FramePlayer(table, presenter);
+      task = threaded;
+    }
+    route = plan.route;
+    deferred = plan.deferred();
+  }
+};
+
+int main() {
+  // The pure plan.
+  CHECK(plan_present(false, 8, 0, false).route == PresentRoute::Off);
+  CHECK(!plan_present(false, 8, 0, false).start_player);
+  CHECK(!plan_present(false, 8, 0, false).deferred());
+  CHECK(plan_present(true, 8, 0, false).start_player);
+  CHECK(plan_present(true, 8, 0, false).route == PresentRoute::Table);
+  CHECK(plan_present(true, 8, 0, false).deferred());
+  CHECK(!plan_present(true, 8, 8, true).start_player);  // already up: not made twice
+  CHECK(plan_present(true, 8, 8, true).route == PresentRoute::Table);
+  CHECK(plan_present(true, 4, 8, true).route == PresentRoute::Table);  // smaller: read in full
+  CHECK(plan_present(true, 0, 0, false).route == PresentRoute::OneByOne);
+  CHECK(plan_present(true, 0, 0, false).deferred());
+  CHECK(!plan_present(true, 0, 0, false).start_player);
+  CHECK(plan_present(true, 0, 8, false).route == PresentRoute::OneByOne);  // inline player
+  CHECK(plan_present(true, 0, 8, true).route == PresentRoute::Lvgl);
+  CHECK(!plan_present(true, 0, 8, true).deferred());
+  CHECK(!plan_present(true, 0, 8, true).start_player);
+  // A table larger than the running player holds: LVGL draws, on its task or inline, and no
+  // second player is made over it.
+  for (const bool task : {true, false}) {
+    CHECK(plan_present(true, 16, 8, task).route == PresentRoute::Lvgl);
+    CHECK(!plan_present(true, 16, 8, task).deferred());
+    CHECK(!plan_present(true, 16, 8, task).start_player);
+  }
+
+  Refusing port;
+  CHECK(ui::set_bulk_memory(&port));
+  // Boot's Screen refused its table: no player, frames one by one. Then a switch's Screen gets
+  // one: the player is started then (before, nothing would ever have pushed its pieces).
+  {
+    Component c;
+    c.new_screen(true, port);
+    CHECK(c.table.slots() == 0);
+    CHECK(c.player == nullptr);
+    CHECK(c.route == PresentRoute::OneByOne);
+    CHECK(c.deferred);
+    c.new_screen(false, port);
+    CHECK(c.table.slots() == 8);
+    CHECK(c.player != nullptr);
+    CHECK(c.player != nullptr && c.player->ok());
+    CHECK(c.task);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    // It pushes the new Screen's pieces.
+    static std::uint16_t px[2 * 16] = {};
+    ui::AnimPiece p;
+    p.w = p.h = 4; p.px = px; p.stride = 4; p.frame_px = 16; p.count = 2; p.frame_ms = 10; p.cycle_ms = 20;
+    c.table.publish(0, p);
+    if (c.player != nullptr) { c.player->tick(0); c.player->tick(10); }
+    CHECK(c.presenter.n == 2);
+    delete c.player;
+  }
+  // Boot's Screen had a table and the player runs on its task (or inline, from loop()); it has
+  // copied and pushed a piece of that Screen's. A switch's Screen is refused, with no tick
+  // between the revoke and the release (certain inline: loop() runs the whole switch). With the
+  // task, frames are not deferred (LVGL draws them; the task owns the presenter); inline, they
+  // are checked one by one. Either way the player, ticking the empty table, pushes nothing: in
+  // particular not the old Screen's piece, whose frames went with it. The next Screen with a
+  // table defers again, with the same player.
+  for (const bool threaded : {true, false}) {
+    Component c;
+    c.threaded = threaded;
+    c.new_screen(false, port);
+    ui::FramePlayer* first = c.player;
+    CHECK(first != nullptr && c.task == threaded);
+    static std::uint16_t old_px[2 * 16] = {};
+    ui::AnimPiece p;
+    p.w = p.h = 4; p.px = old_px; p.stride = 4; p.frame_px = 16; p.count = 2; p.frame_ms = 10; p.cycle_ms = 20;
+    c.table.publish(0, p);
+    if (c.player != nullptr) c.player->tick(0);
+    CHECK(c.presenter.n == 1);  // the player holds the old Screen's piece
+    c.new_screen(true, port);
+    CHECK(c.table.slots() == 0);
+    CHECK(c.route == (threaded ? PresentRoute::Lvgl : PresentRoute::OneByOne));
+    CHECK(c.deferred == !threaded);
+    const int before = c.presenter.n;
+    if (c.player != nullptr) { c.player->tick(10); c.player->tick(20); c.player->tick(30); }
+    CHECK(c.presenter.n == before);
+    c.new_screen(false, port);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    CHECK(c.player == first);
+    delete c.player;
+  }
+  // A later Screen's table larger than the one the player was made over: the player is kept,
+  // frames are not deferred (nothing is admitted past what it holds), and a table that fits
+  // again defers again with the same player.
+  {
+    Component c;
+    c.new_screen(false, port);
+    ui::FramePlayer* first = c.player;
+    CHECK(first != nullptr && first->slots() == 8);
+    c.new_screen(false, port, 16);
+    CHECK(c.table.slots() == 16);
+    CHECK(c.route == PresentRoute::Lvgl);
+    CHECK(!c.deferred);
+    CHECK(c.player == first);
+    c.new_screen(false, port, 8);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    delete c.player;
+  }
+  CHECK(ui::set_bulk_memory(nullptr));
+  std::printf("present plan: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_present_plan_follows_each_screens_table(tmp_path):
+    """D-082, D-084: after every Screen (boot or theme switch), the present path follows whether
+    that Screen could set the table up through the (here refusing) memory port: a table gained
+    later starts the player; a table lost while the player's task owns the presenter undefers the
+    frames (LVGL draws them) instead of leaving loop() to present into refusals. A table lost
+    after the kept player copied a piece of the old Screen's, with no tick between the revoke and
+    the release, leaves the player pushing nothing, on its task or inline; a table larger than the
+    kept player holds has LVGL draw the frames (review of PR 54)."""
+    (tmp_path / "plan_test.cpp").write_text(PRESENT_PLAN_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "plan_test.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"),
+                                    str(REPO / "ui_lvgl/src/memory.cpp")],
+                         [COMPONENT, REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out

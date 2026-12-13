@@ -214,7 +214,7 @@ TEST_CASE("plain pins show the active value, no data when stale, and dim off-lay
   rig.show(vm);
   const auto& w = rig.w();
   CHECK(text(w.pin_value[0]) == "22.6\xC2\xB0");
-  CHECK(text_rgb(w.pin_value[0]) == theme::kTextPrimary);
+  CHECK(text_rgb(w.pin_value[0]) == theme::current().text_primary);
   CHECK(lv_obj_get_style_opa(w.pin[0], LV_PART_MAIN) == LV_OPA_COVER);
   // The humidity pin does not feed the temperature layer: dimmed, no text.
   CHECK(text(w.pin_value[3]).empty());
@@ -227,7 +227,7 @@ TEST_CASE("plain pins show the active value, no data when stale, and dim off-lay
   vm.pins[0].primary = test::stale(Role::Temperature, Freshness::TooOld);
   rig.show(vm);
   CHECK(text(w.pin_value[0]) == "no data");
-  CHECK(text_rgb(w.pin_value[0]) == theme::kStale);
+  CHECK(text_rgb(w.pin_value[0]) == theme::current().stale);
 }
 
 TEST_CASE("a warn value is coloured and badged; danger on the active layer pulses") {
@@ -237,13 +237,13 @@ TEST_CASE("a warn value is coloured and badged; danger on the active layer pulse
   vm.pins[0].active_severity = Severity::Warn;
   rig.show(vm);
   const auto& w = rig.w();
-  CHECK(text_rgb(w.pin_value[0]) == theme::kWarn);
+  CHECK(text_rgb(w.pin_value[0]) == theme::current().warn);
   CHECK_FALSE(hidden(w.pin_badge[0]));
-  CHECK(bg_rgb(w.pin_badge[0]) == theme::kWarn);
+  CHECK(bg_rgb(w.pin_badge[0]) == theme::current().warn);
   CHECK(hidden(w.pin_pulse[0]));
   // The dry fern is danger but off the temperature layer: badge yes, pulse no.
   CHECK_FALSE(hidden(w.pin_badge[1]));
-  CHECK(bg_rgb(w.pin_badge[1]) == theme::kDanger);
+  CHECK(bg_rgb(w.pin_badge[1]) == theme::current().danger);
   CHECK(hidden(w.pin_pulse[1]));
   // An ok pin has no badge.
   CHECK(hidden(w.pin_badge[4]));
@@ -252,7 +252,7 @@ TEST_CASE("a warn value is coloured and badged; danger on the active layer pulse
   vm.pins[0].active_value = 33.0;
   rig.show(vm);
   CHECK_FALSE(hidden(w.pin_pulse[0]));
-  CHECK(bg_rgb(w.pin_badge[0]) == theme::kDanger);
+  CHECK(bg_rgb(w.pin_badge[0]) == theme::current().danger);
 }
 
 TEST_CASE("plant rings show moisture in the status colour; stale plants lose the arc") {
@@ -263,7 +263,7 @@ TEST_CASE("plant rings show moisture in the status colour; stale plants lose the
   CHECK(lv_arc_get_value(w.pin_ring[1]) == 50);  // thirst 0.95 -> 5%
   CHECK(lv_arc_get_value(w.pin_ring[2]) == 200);
   CHECK((lv_color_to_u32(lv_obj_get_style_arc_color(w.pin_ring[2], LV_PART_INDICATOR)) &
-         0xFFFFFFU) == theme::kWarn);
+         0xFFFFFFU) == theme::current().warn);
   CHECK(lv_obj_get_style_arc_opa(w.pin_ring[2], LV_PART_INDICATOR) == LV_OPA_COVER);
 
   vm.pins[2].primary = test::stale(Role::Moisture, Freshness::Unavailable);
@@ -299,9 +299,9 @@ TEST_CASE("rooms pulse at warn or danger and never for ok or stale") {
   rig.show(vm);
   CHECK_FALSE(hidden(w.room_pulse[0]));
   CHECK((lv_color_to_u32(lv_obj_get_style_line_color(w.room_pulse[0], LV_PART_MAIN)) & 0xFFFFFFU) ==
-        theme::kWarn);
+        theme::current().warn);
   CHECK((lv_color_to_u32(lv_obj_get_style_line_color(w.room_pulse[1], LV_PART_MAIN)) & 0xFFFFFFU) ==
-        theme::kDanger);
+        theme::current().danger);
   CHECK(hidden(w.room_pulse[2]));
   vm.rooms[0].pulse = Severity::Ok;
   rig.show(vm);
@@ -320,10 +320,10 @@ TEST_CASE("the HUD lists items in view-model order, with a count and an overflow
   CHECK(text(w.hud_name[0]) == "Fern");
   CHECK(text(w.hud_room[0]) == "West");
   CHECK(text(w.hud_percent[0]) == "5%");
-  CHECK(text_rgb(w.hud_percent[0]) == theme::kDanger);
+  CHECK(text_rgb(w.hud_percent[0]) == theme::current().danger);
   CHECK(text(w.hud_name[1]) == "Ivy");
   CHECK(text(w.hud_percent[1]) == "20%");
-  CHECK(text_rgb(w.hud_percent[1]) == theme::kWarn);
+  CHECK(text_rgb(w.hud_percent[1]) == theme::current().warn);
   CHECK_FALSE(hidden(w.hud_more));
   CHECK(text(w.hud_more) == "+3 more");
 
@@ -347,19 +347,19 @@ TEST_CASE("tabs: one pill per enabled layer, the active one filled") {
   ViewModel vm = test::temperature_vm(rig.config);
   rig.show(vm);
   const auto& w = rig.w();
-  CHECK(bg_rgb(w.tabs[0]) == theme::kTextPrimary);
-  CHECK(bg_rgb(w.tabs[1]) == theme::kTabInactive);
+  CHECK(bg_rgb(w.tabs[0]) == theme::current().text_primary);
+  CHECK(bg_rgb(w.tabs[1]) == theme::current().tab_inactive);
   CHECK(text(lv_obj_get_child(w.tabs[2], 0)) == "Soil");
   vm.active_layer = Layer::Soil;
   rig.show(vm);
-  CHECK(bg_rgb(w.tabs[0]) == theme::kTabInactive);
-  CHECK(bg_rgb(w.tabs[2]) == theme::kTextPrimary);
+  CHECK(bg_rgb(w.tabs[0]) == theme::current().tab_inactive);
+  CHECK(bg_rgb(w.tabs[2]) == theme::current().text_primary);
   lv_obj_t* before = w.tabs[0];
   vm.tabs = {Layer::Temperature, Layer::Soil};
   rig.show(vm);
   CHECK(w.tabs.size() == 2);
   CHECK(text(lv_obj_get_child(w.tabs[1], 0)) == "Soil");
-  CHECK(bg_rgb(w.tabs[1]) == theme::kTextPrimary);
+  CHECK(bg_rgb(w.tabs[1]) == theme::current().text_primary);
   (void)before;
 }
 
@@ -394,7 +394,7 @@ TEST_CASE("the plant detail shows thirst, happy range, the three stats and seen 
   CHECK(text(w.overlay_seen) == "seen 5 min ago");
   CHECK_FALSE(hidden(w.overlay_thirst));
   CHECK(text(w.overlay_verdict) == "4%  water now");
-  CHECK(text_rgb(w.overlay_verdict) == theme::kDanger);
+  CHECK(text_rgb(w.overlay_verdict) == theme::current().danger);
   // The label and the verdict share the sidebar's 312 px without touching: beside a long
   // verdict the label shortens to "Moisture" (D-083).
   lv_obj_t* thirst_label = lv_obj_get_child(w.overlay_thirst, 0);
@@ -452,18 +452,18 @@ TEST_CASE("offline replaces the house summary in the warn colour and clears on r
   const ViewModel vm = test::temperature_vm(rig.config);
   rig.show(vm);
   CHECK(text(rig.w().summary) == rig.header.summary);
-  CHECK(text_rgb(rig.w().summary) == theme::kTextSecondary);
+  CHECK(text_rgb(rig.w().summary) == theme::current().text_secondary);
   SourceStatus offline;
   offline.offline = true;
   rig.screen->update(vm, rig.header, 1000, offline);
   CHECK(text(rig.w().summary) == "Offline");
-  CHECK(text_rgb(rig.w().summary) == theme::kWarn);
+  CHECK(text_rgb(rig.w().summary) == theme::current().warn);
   // A new summary while still offline does not replace the warning.
   rig.screen->update(vm, HeaderText{"09:00", "House 30.0\xC2\xB0"}, 1000, offline);
   CHECK(text(rig.w().summary) == "Offline");
   rig.show(vm);
   CHECK(text(rig.w().summary) == rig.header.summary);
-  CHECK(text_rgb(rig.w().summary) == theme::kTextSecondary);
+  CHECK(text_rgb(rig.w().summary) == theme::current().text_secondary);
 }
 
 TEST_CASE("a heat image behind the active layer is veiled, then revealed in bands") {
@@ -482,7 +482,7 @@ TEST_CASE("a heat image behind the active layer is veiled, then revealed in band
   rig.screen->update(vm, rig.header, 1000, behind);
   // No colour of the image shows while it is behind: the map is the background.
   const std::uint16_t bg =
-      static_cast<std::uint16_t>(lv_color_to_u16(lv_color_hex(theme::kBackground)));
+      static_cast<std::uint16_t>(lv_color_to_u16(lv_color_hex(theme::current().background)));
   CHECK(px_at(5) == bg);
   CHECK(px_at(700) == bg);
   const std::size_t before = rig.screen->writes();
@@ -716,7 +716,7 @@ TEST_CASE("the takeover's close cross and the sidebar's chevron are drawn, the s
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     const auto& fb = rig.display.framebuffer();
-    const auto bright = to_rgb565(Rgb888{0xE6, 0xED, 0xF3});  // theme::kTextPrimary
+    const auto bright = to_rgb565(Rgb888{0xE6, 0xED, 0xF3});  // theme::current().text_primary
     int n = 0;
     for (int y = a.y1; y <= a.y2; ++y) {
       for (int x = a.x1; x <= a.x2; ++x) {
@@ -906,11 +906,11 @@ TEST_CASE("an off-layer plain pin still looks stale when its sensor is stale") {
   vm.pins[3].active_severity = Severity::Stale;  // off-layer: primary's severity
   rig.show(vm);
   lv_obj_t* dot = lv_obj_get_child(rig.w().pin[3], 0);
-  CHECK(bg_rgb(dot) == theme::kStale);
+  CHECK(bg_rgb(dot) == theme::current().stale);
   CHECK(hidden(rig.w().pin_value[3]));  // still no value text off-layer
   // And a fresh off-layer pin keeps the normal dot.
   lv_obj_t* fresh_dot = lv_obj_get_child(rig.w().pin[0], 0);
-  CHECK(bg_rgb(fresh_dot) == theme::kTextPrimary);
+  CHECK(bg_rgb(fresh_dot) == theme::current().text_primary);
 }
 
 #if defined(__GNUC__)
@@ -1075,7 +1075,7 @@ TEST_CASE("with the soil layer disabled the overlay shows moisture without judgi
   vm.overlay = ov;
   rig.show(vm);
   CHECK(text(rig.w().overlay_verdict) == "5%");
-  CHECK(text_rgb(rig.w().overlay_verdict) == theme::kTextSecondary);
+  CHECK(text_rgb(rig.w().overlay_verdict) == theme::current().text_secondary);
 }
 
 TEST_CASE("deleting the Screen's parent first leaves a Screen that is safe to update and destroy") {
@@ -3632,7 +3632,7 @@ TEST_CASE("pulse invalidations stay under LVGL's area limit when tiles show thro
 
 namespace {
 
-constexpr std::uint16_t kPrimary565 = 0xE77E;  // theme::kTextPrimary (0xE6EDF3) in RGB565
+constexpr std::uint16_t kPrimary565 = 0xE77E;  // theme::current().text_primary (0xE6EDF3) in RGB565
 // The fixture's map area ends at 904: the detail is the sidebar, whose plot is 312 columns.
 constexpr std::size_t kSidebarColumns = 312;
 

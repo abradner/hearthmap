@@ -156,7 +156,7 @@ void badge_draw_cb(lv_event_t* e) {
   d.p[1].y = a.y2;
   d.p[2].x = a.x1;
   d.p[2].y = a.y2;
-  d.color = lv_color_hex(theme::kBackground);
+  d.color = lv_color_hex(theme::current().keyline);
   d.opa = LV_OPA_COVER;
   lv_draw_triangle(layer, &d);
   d.p[0].y = a.y1 + 4;
@@ -187,7 +187,7 @@ void chevron_draw_cb(lv_event_t* e) {
   lv_obj_get_coords(obj, &a);
   lv_draw_line_dsc_t d;
   lv_draw_line_dsc_init(&d);
-  d.color = lv_color_hex(theme::kTextPrimary);
+  d.color = lv_color_hex(theme::current().text_primary);
   d.opa = LV_OPA_COVER;
   d.width = 3;
   d.round_start = 1;
@@ -208,7 +208,7 @@ void cross_draw_cb(lv_event_t* e) {
   lv_obj_get_coords(obj, &a);
   lv_draw_line_dsc_t d;
   lv_draw_line_dsc_init(&d);
-  d.color = lv_color_hex(theme::kTextPrimary);
+  d.color = lv_color_hex(theme::current().text_primary);
   d.opa = LV_OPA_COVER;
   d.width = 4;
   d.round_start = 1;
@@ -301,7 +301,7 @@ Disc make_disc(lv_obj_t* parent, int radius, int ring_width) {
   Disc d;
   d.holder = make_box(parent);
   lv_obj_set_size(d.holder, 2 * radius, 2 * radius);
-  d.face = make_circle(d.holder, radius, theme::kPlantDisc);
+  d.face = make_circle(d.holder, radius, theme::current().plant_disc);
   lv_obj_set_style_clip_corner(d.face, true, 0);
   d.image = lv_image_create(d.face);
   lv_obj_remove_style_all(d.image);
@@ -317,7 +317,7 @@ Disc make_disc(lv_obj_t* parent, int radius, int ring_width) {
   lv_arc_set_range(d.ring, 0, 1000);
   lv_arc_set_value(d.ring, 0);
   lv_obj_set_style_arc_width(d.ring, ring_width, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(d.ring, hex(theme::kTrack), LV_PART_MAIN);
+  lv_obj_set_style_arc_color(d.ring, hex(theme::current().track), LV_PART_MAIN);
   lv_obj_set_style_arc_opa(d.ring, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_arc_width(d.ring, ring_width, LV_PART_INDICATOR);
   lv_obj_set_style_arc_rounded(d.ring, true, LV_PART_INDICATOR);
@@ -335,17 +335,17 @@ struct Screen::Impl {
   ScreenWidgets w;
   std::size_t writes = 0;
 
-  LeafImage pin_leaf{30, theme::kLeaf};
-  LeafImage pin_leaf_stale{30, theme::kLeafStale};
-  LeafImage hud_leaf{36, theme::kLeaf};
-  LeafImage hud_leaf_stale{36, theme::kLeafStale};
+  LeafImage pin_leaf{30, theme::current().leaf};
+  LeafImage pin_leaf_stale{30, theme::current().leaf_stale};
+  LeafImage hud_leaf{36, theme::current().leaf};
+  LeafImage hud_leaf_stale{36, theme::current().leaf_stale};
   // The detail (D-083): where it goes, fixed by the config, and its layout for the pin shown.
   DetailPlacement placement = detail_placement(config);
   DetailLayout layout = layout_for(config, DetailShape{true, 3, false});
   std::optional<DetailShape> placed_shape;
   // The placeholder leaf at the detail disc's size: the 128 px disc's 88 px leaf, scaled.
-  LeafImage overlay_leaf{layout.disc.w * 88 / 128, theme::kLeaf};
-  LeafImage overlay_leaf_stale{layout.disc.w * 88 / 128, theme::kLeafStale};
+  LeafImage overlay_leaf{layout.disc.w * 88 / 128, theme::current().leaf};
+  LeafImage overlay_leaf_stale{layout.disc.w * 88 / 128, theme::current().leaf_stale};
 
   std::vector<std::vector<lv_point_precise_t>> room_points;
   BulkPtr<detail::PulseLayer> pulses;  // bulk storage, like everything sized by pixels (D-064)
@@ -691,7 +691,8 @@ struct Screen::Impl {
     if (!ok) {
       // Refused (the memory port, or LVGL's allocator): frames are checked one by one, as
       // before. The table is left empty (no slots), so the embedder starts no player over it,
-      // and the planner gives back what it took.
+      // and one it kept from an earlier Screen copies nothing from it (FramePlayer::snapshot());
+      // the planner gives back what it took.
       table->release();
       plan_rects.release();
       plan_slots.release();
@@ -770,7 +771,7 @@ struct Screen::Impl {
     lv_obj_add_event_cb(w.root, on_root_deleted, LV_EVENT_DELETE, this);
     lv_obj_set_pos(w.root, 0, 0);
     lv_obj_set_size(w.root, config.canvas.width, config.canvas.height);
-    lv_obj_set_style_bg_color(w.root, hex(theme::kBackground), 0);
+    lv_obj_set_style_bg_color(w.root, hex(theme::current().background), 0);
     lv_obj_set_style_bg_opa(w.root, LV_OPA_COVER, 0);
     // Everything but the detail panel: the top bar, the map and the HUD. A takeover hides it
     // while it is open, so nothing under it is invalidated or drawn (D-083).
@@ -780,9 +781,9 @@ struct Screen::Impl {
   }
 
   void build_top_bar() {
-    w.clock = make_label(w.base, deps.fonts.px30, theme::kTextPrimary);
+    w.clock = make_label(w.base, deps.fonts.px30, theme::current().text_primary);
     lv_obj_set_pos(w.clock, 24, 14);
-    w.summary = make_label(w.base, deps.fonts.px22, theme::kTextSecondary);
+    w.summary = make_label(w.base, deps.fonts.px22, theme::current().text_secondary);
     lv_obj_set_pos(w.summary, 24, 20);
     tabs_box = make_box(w.base);
     lv_obj_set_size(tabs_box, LV_SIZE_CONTENT, 44);
@@ -929,12 +930,12 @@ struct Screen::Impl {
       lv_line_set_points(wall, room_points[r].data(),
                          static_cast<std::uint32_t>(room_points[r].size()));
       lv_obj_set_style_line_width(wall, 2, 0);
-      lv_obj_set_style_line_color(wall, hex(theme::kWall), 0);
+      lv_obj_set_style_line_color(wall, hex(theme::current().wall), 0);
       lv_obj_set_style_line_opa(wall, LV_OPA_COVER, 0);
       walls.push_back(wall);
     }
     for (std::size_t r = 0; r < config.rooms.size(); ++r) {
-      lv_obj_t* label = make_label(w.map, deps.fonts.px20, theme::kTextSecondary);
+      lv_obj_t* label = make_label(w.map, deps.fonts.px20, theme::current().text_secondary);
       lv_label_set_text(label, config.rooms[r].name.c_str());
       place_room_label(label, r);
       w.room_label.push_back(label);
@@ -955,7 +956,7 @@ struct Screen::Impl {
     press_marker = make_box(w.map);
     lv_obj_set_style_radius(press_marker, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(press_marker, 3, 0);
-    lv_obj_set_style_border_color(press_marker, hex(theme::kTextPrimary), 0);
+    lv_obj_set_style_border_color(press_marker, hex(theme::current().text_primary), 0);
     lv_obj_set_style_border_opa(press_marker, LV_OPA_COVER, 0);
     lv_obj_set_hidden(press_marker, true);
     // A press held while sprites are captured or the walls baked must not end up in either.
@@ -983,7 +984,7 @@ struct Screen::Impl {
     const int sw = static_cast<int>(photo->header.w);
     const std::size_t stride =
         photo->header.stride != 0 ? photo->header.stride / 2U : static_cast<std::size_t>(sw);
-    const std::uint16_t card = rgb565(theme::kCard);
+    const std::uint16_t card = rgb565(theme::current().card);
     const float rr = static_cast<float>(d) / 2.0f;
     for (int y = 0; y < d; ++y) {
       const int sy0 = y * sw / d;
@@ -1150,7 +1151,7 @@ struct Screen::Impl {
     lv_obj_t* b = make_box(parent);
     lv_obj_set_size(b, kBadgeW, kBadgeH);
     lv_obj_add_event_cb(b, badge_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
-    lv_obj_t* mark = make_label(b, deps.fonts.px20, theme::kBackground);
+    lv_obj_t* mark = make_label(b, deps.fonts.px20, theme::current().badge_mark);
     lv_label_set_text(mark, "!");
     lv_obj_align(mark, LV_ALIGN_CENTER, 0, 3);
     lv_obj_set_hidden(b, true);
@@ -1181,14 +1182,14 @@ struct Screen::Impl {
       allow_overflow(box, kPinOverflow);
       lv_obj_set_size(box, 2 * r, 2 * r);
       lv_obj_set_pos(box, c.x - r, c.y - r);
-      lv_obj_t* dot = make_circle(box, r, theme::kTextPrimary);
+      lv_obj_t* dot = make_circle(box, r, theme::current().text_primary);
       lv_obj_set_style_border_width(dot, kPlainDotBorder, 0);
-      lv_obj_set_style_border_color(dot, hex(theme::kBackground), 0);
+      lv_obj_set_style_border_color(dot, hex(theme::current().keyline), 0);
       lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
-      lv_obj_t* value = make_label(box, deps.fonts.px22, theme::kTextPrimary);
+      lv_obj_t* value = make_label(box, deps.fonts.px22, theme::current().text_primary);
       // A dark backing so the value reads on any heat colour, including its own status colour.
-      lv_obj_set_style_bg_color(value, hex(theme::kBackground), 0);
-      lv_obj_set_style_bg_opa(value, LV_OPA_60, 0);
+      lv_obj_set_style_bg_color(value, hex(theme::current().pill_backing), 0);
+      lv_obj_set_style_bg_opa(value, theme::current().pill_backing_opa, 0);
       lv_obj_set_style_radius(value, 6, 0);
       lv_obj_set_style_pad_hor(value, 6, 0);
       lv_obj_set_style_pad_ver(value, 1, 0);
@@ -1248,12 +1249,12 @@ struct Screen::Impl {
 
   void build_hud() {
     const Fonts& f = deps.fonts;
-    hud_title = make_label(w.base, f.px24, theme::kTextPrimary);
+    hud_title = make_label(w.base, f.px24, theme::current().text_primary);
     lv_label_set_text(hud_title, "Thirsty plants");
     lv_obj_set_pos(hud_title, theme::kHudX, theme::kHudY);
-    w.hud_count = make_label(w.base, f.px24, theme::kDanger);
+    w.hud_count = make_label(w.base, f.px24, theme::current().danger);
     lv_obj_align_to(w.hud_count, hud_title, LV_ALIGN_OUT_RIGHT_MID, 10, 0);
-    w.hud_empty = make_label(w.base, f.px20, theme::kTextMuted);
+    w.hud_empty = make_label(w.base, f.px20, theme::current().text_muted);
     lv_label_set_text(w.hud_empty, "Nothing needs water");
     lv_obj_set_pos(w.hud_empty, theme::kHudX, theme::kHudY + kHudTitleHeight);
     lv_obj_set_hidden(w.hud_empty, true);
@@ -1284,20 +1285,20 @@ struct Screen::Impl {
       lv_obj_set_pos(card, theme::kHudX,
                      start + static_cast<int>(i) * (theme::kHudCardHeight + gap));
       lv_obj_set_style_radius(card, 12, 0);
-      lv_obj_set_style_bg_color(card, hex(theme::kCard), 0);
+      lv_obj_set_style_bg_color(card, hex(theme::current().card), 0);
       lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
       lv_obj_set_clickable(card, true);
       lv_obj_set_user_data(card, reinterpret_cast<void*>(static_cast<std::uintptr_t>(i)));
       lv_obj_add_event_cb(card, on_hud_click, LV_EVENT_CLICKED, this);
       Disc d = make_disc(card, kHudDiscRadius, kPinRingWidth);
       lv_obj_set_pos(d.holder, 16, (theme::kHudCardHeight - 2 * kHudDiscRadius) / 2);
-      lv_obj_t* name = make_label(card, f.px22, theme::kTextPrimary);
+      lv_obj_t* name = make_label(card, f.px22, theme::current().text_primary);
       lv_obj_set_pos(name, 84, 13);
       single_line(name, kHudTextWidth, f.px22);
-      lv_obj_t* room = make_label(card, f.px20, theme::kTextSecondary);
+      lv_obj_t* room = make_label(card, f.px20, theme::current().text_secondary);
       lv_obj_set_pos(room, 84, 45);
       single_line(room, kHudTextWidth, f.px20);
-      lv_obj_t* pct = make_label(card, f.px28, theme::kTextPrimary);
+      lv_obj_t* pct = make_label(card, f.px28, theme::current().text_primary);
       lv_obj_align(pct, LV_ALIGN_RIGHT_MID, -18, 0);
       lv_obj_set_hidden(card, true);
       w.hud_card.push_back(card);
@@ -1306,7 +1307,7 @@ struct Screen::Impl {
       w.hud_percent.push_back(pct);
       hud_disc.push_back(d);
     }
-    w.hud_more = make_label(w.base, f.px20, theme::kTextSecondary);
+    w.hud_more = make_label(w.base, f.px20, theme::current().text_secondary);
     lv_obj_set_hidden(w.hud_more, true);
     lv_obj_set_pos(w.hud_more, theme::kHudX + 4, start + n * (theme::kHudCardHeight + gap) + 2);
   }
@@ -1329,7 +1330,7 @@ struct Screen::Impl {
     lv_obj_set_hidden(card, true);
     // Square, opaque, its 2 px stroke as four thin fills (D-056): a rounded corner and a border
     // are masked shapes LVGL draws at about 1 us per pixel of the card's area on the panel.
-    lv_obj_set_style_bg_color(card, hex(theme::kCard), 0);
+    lv_obj_set_style_bg_color(card, hex(theme::current().card), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     const int cw = layout.card.w;
     const int ch = layout.card.h;
@@ -1341,7 +1342,7 @@ struct Screen::Impl {
       lv_obj_t* line = make_box(card);
       lv_obj_set_pos(line, edge.x1, edge.y1);
       lv_obj_set_size(line, lv_area_get_width(&edge), lv_area_get_height(&edge));
-      lv_obj_set_style_bg_color(line, hex(theme::kCardStroke), 0);
+      lv_obj_set_style_bg_color(line, hex(theme::current().card_stroke), 0);
       lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
     }
     // A tap on the card that is not its close control sends nothing (route_touch()).
@@ -1356,11 +1357,11 @@ struct Screen::Impl {
       lv_obj_set_pos(button, layout.close.x, layout.close.y);
       lv_obj_set_size(button, layout.close.w, layout.close.h);
       lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
-      lv_obj_set_style_bg_color(button, hex(theme::kTabInactive), 0);
-      lv_obj_set_style_bg_color(button, hex(theme::kCardStroke), LV_STATE_PRESSED);
+      lv_obj_set_style_bg_color(button, hex(theme::current().tab_inactive), 0);
+      lv_obj_set_style_bg_color(button, hex(theme::current().card_stroke), LV_STATE_PRESSED);
       lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
       lv_obj_set_style_border_width(button, 2, 0);
-      lv_obj_set_style_border_color(button, hex(theme::kCardStroke), 0);
+      lv_obj_set_style_border_color(button, hex(theme::current().card_stroke), 0);
       lv_obj_set_style_border_opa(button, LV_OPA_COVER, 0);
       lv_obj_set_clickable(button, true);
       lv_obj_add_event_cb(button, on_detail_close_click, LV_EVENT_CLICKED, this);
@@ -1377,8 +1378,8 @@ struct Screen::Impl {
       lv_obj_set_pos(pill, layout.close.x, layout.close.y);
       lv_obj_set_size(pill, layout.close.w, layout.close.h);
       lv_obj_set_style_radius(pill, layout.close.h / 2, 0);
-      lv_obj_set_style_bg_color(pill, hex(theme::kTabInactive), 0);
-      lv_obj_set_style_bg_color(pill, hex(theme::kCardStroke), LV_STATE_PRESSED);
+      lv_obj_set_style_bg_color(pill, hex(theme::current().tab_inactive), 0);
+      lv_obj_set_style_bg_color(pill, hex(theme::current().card_stroke), LV_STATE_PRESSED);
       lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
       lv_obj_set_clickable(pill, true);
       lv_obj_add_event_cb(pill, on_detail_close_click, LV_EVENT_CLICKED, this);
@@ -1386,10 +1387,10 @@ struct Screen::Impl {
       lv_obj_set_pos(chevron, 18, (layout.close.h - 18) / 2);
       lv_obj_set_size(chevron, 13, 18);
       lv_obj_add_event_cb(chevron, chevron_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
-      detail_label = make_label(pill, f.px22, theme::kTextPrimary);
+      detail_label = make_label(pill, f.px22, theme::current().text_primary);
       lv_label_set_text(detail_label, "Thirsty plants");
       lv_obj_set_pos(detail_label, 42, (layout.close.h - lv_font_get_line_height(f.px22)) / 2);
-      w.detail_count = make_label(pill, f.px22, theme::kDanger);
+      w.detail_count = make_label(pill, f.px22, theme::current().danger);
       lv_obj_set_width(w.detail_count, 60);
       lv_obj_set_style_text_align(w.detail_count, LV_TEXT_ALIGN_RIGHT, 0);
       lv_obj_set_pos(w.detail_count, layout.close.w - 20 - 60,
@@ -1400,18 +1401,18 @@ struct Screen::Impl {
     const int r = layout.disc.w / 2;
     overlay_disc = make_disc(card, r, r >= 48 ? 7 : 6);
     lv_obj_set_pos(overlay_disc.holder, layout.disc.x, layout.disc.y);
-    overlay_dot_face = make_circle(card, r, theme::kTabInactive);
+    overlay_dot_face = make_circle(card, r, theme::current().tab_inactive);
     lv_obj_set_pos(overlay_dot_face, layout.disc.x, layout.disc.y);
-    overlay_dot = make_circle(overlay_dot_face, r / 4, theme::kTextPrimary);
+    overlay_dot = make_circle(overlay_dot_face, r / 4, theme::current().text_primary);
     lv_obj_center(overlay_dot);
     const lv_font_t* title_font = layout.title_px >= 34 ? f.px34 : f.px30;
-    w.overlay_title = make_label(card, title_font, theme::kTextPrimary);
+    w.overlay_title = make_label(card, title_font, theme::current().text_primary);
     lv_obj_set_pos(w.overlay_title, layout.title.x, layout.title.y);
     single_line(w.overlay_title, layout.title.w, title_font);
-    w.overlay_subtitle = make_label(card, f.px20, theme::kTextSecondary);
+    w.overlay_subtitle = make_label(card, f.px20, theme::current().text_secondary);
     lv_obj_set_pos(w.overlay_subtitle, layout.room.x, layout.room.y);
     single_line(w.overlay_subtitle, layout.room.w, f.px20);
-    w.overlay_seen = make_label(card, f.px20, theme::kTextMuted);
+    w.overlay_seen = make_label(card, f.px20, theme::current().text_muted);
     if (layout.seen.shown()) {
       lv_obj_set_pos(w.overlay_seen, layout.seen.x, layout.seen.y);
       single_line(w.overlay_seen, layout.seen.w, f.px20);
@@ -1425,44 +1426,44 @@ struct Screen::Impl {
     // reaches beyond the card (D-083).
     w.overlay_thirst = make_box(card);
     allow_overflow(w.overlay_thirst, 8);
-    thirst_label = make_label(w.overlay_thirst, f.px20, theme::kTextPrimary);
+    thirst_label = make_label(w.overlay_thirst, f.px20, theme::current().text_primary);
     lv_label_set_text_static(thirst_label, "Soil moisture");
     lv_obj_set_pos(thirst_label, 0, 4);
-    w.overlay_verdict = make_label(w.overlay_thirst, f.px24, theme::kTextPrimary);
+    w.overlay_verdict = make_label(w.overlay_thirst, f.px24, theme::current().text_primary);
     lv_obj_align(w.overlay_verdict, LV_ALIGN_TOP_RIGHT, 0, 0);
     thirst_track = make_box(w.overlay_thirst);
     lv_obj_set_pos(thirst_track, 0, kDetailThirstBarY);
     lv_obj_set_style_radius(thirst_track, kDetailThirstBarH / 2, 0);
-    lv_obj_set_style_bg_color(thirst_track, hex(theme::kTrack), 0);
+    lv_obj_set_style_bg_color(thirst_track, hex(theme::current().track), 0);
     lv_obj_set_style_bg_opa(thirst_track, LV_OPA_COVER, 0);
     lv_obj_set_style_clip_corner(thirst_track, true, 0);
     overlay_bar_happy = make_box(thirst_track);
-    lv_obj_set_style_bg_color(overlay_bar_happy, hex(theme::kOk), 0);
-    lv_obj_set_style_bg_opa(overlay_bar_happy, theme::kHappyRangeOpa, 0);
+    lv_obj_set_style_bg_color(overlay_bar_happy, hex(theme::current().ok), 0);
+    lv_obj_set_style_bg_opa(overlay_bar_happy, theme::current().happy_range_opa, 0);
     lv_obj_set_height(overlay_bar_happy, kDetailThirstBarH);
     overlay_bar_fill = make_box(thirst_track);
     lv_obj_set_style_radius(overlay_bar_fill, kDetailThirstBarH / 2, 0);
     lv_obj_set_style_bg_opa(overlay_bar_fill, LV_OPA_COVER, 0);
     lv_obj_set_height(overlay_bar_fill, kDetailThirstBarH);
-    lv_obj_t* dry = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
+    lv_obj_t* dry = make_label(w.overlay_thirst, f.px20, theme::current().text_secondary);
     lv_label_set_text(dry, "dry");
     lv_obj_set_pos(dry, 0, kDetailThirstLegendY);
-    w.overlay_happy = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
+    w.overlay_happy = make_label(w.overlay_thirst, f.px20, theme::current().text_secondary);
     lv_obj_align(w.overlay_happy, LV_ALIGN_TOP_MID, 0, kDetailThirstLegendY);
-    lv_obj_t* wet = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
+    lv_obj_t* wet = make_label(w.overlay_thirst, f.px20, theme::current().text_secondary);
     lv_label_set_text(wet, "wet");
     lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, kDetailThirstLegendY);
 
     // The readings: up to six, placed by place_detail().
     overlay_stats = make_box(card);
     for (std::size_t i = 0; i < kMaxStats; ++i) {
-      lv_obj_t* l = make_label(overlay_stats, f.px20, theme::kTextSecondary);
-      lv_obj_t* v = make_label(overlay_stats, f.px22, theme::kTextPrimary);
+      lv_obj_t* l = make_label(overlay_stats, f.px20, theme::current().text_secondary);
+      lv_obj_t* v = make_label(overlay_stats, f.px22, theme::current().text_primary);
       w.overlay_stat_label.push_back(l);
       w.overlay_stat_value.push_back(v);
     }
     detail_divider = make_box(card);
-    lv_obj_set_style_bg_color(detail_divider, hex(theme::kTrack), 0);
+    lv_obj_set_style_bg_color(detail_divider, hex(theme::current().track), 0);
     lv_obj_set_style_bg_opa(detail_divider, LV_OPA_COVER, 0);
 
     // History graphs (D-081). Every image is the layout's width in every shape; its buffer is as
@@ -1494,15 +1495,15 @@ struct Screen::Impl {
       for (lv_obj_t* l : {g->scale_hi, g->scale_lo}) {
         if (!inside) continue;
         // Over the plot's left edge: a translucent card-coloured backing keeps it readable.
-        lv_obj_set_style_text_color(l, hex(theme::kTextSecondary), 0);
-        lv_obj_set_style_bg_color(l, hex(theme::kCard), 0);
+        lv_obj_set_style_text_color(l, hex(theme::current().text_secondary), 0);
+        lv_obj_set_style_bg_color(l, hex(theme::current().card), 0);
         lv_obj_set_style_bg_opa(l, 210, 0);
         lv_obj_set_style_pad_hor(l, 4, 0);
         lv_obj_set_style_radius(l, 4, 0);
       }
     }
-    lv_obj_set_style_text_color(graph_a.range, hex(theme::kTextMuted), 0);
-    lv_obj_set_style_text_color(graph_b.range, hex(theme::kTextMuted), 0);
+    lv_obj_set_style_text_color(graph_a.range, hex(theme::current().text_muted), 0);
+    lv_obj_set_style_text_color(graph_b.range, hex(theme::current().text_muted), 0);
     w.overlay_history_title = graph_a.title;
     w.overlay_history_range = graph_a.range;
     w.overlay_history_scale_hi = graph_a.scale_hi;
@@ -1515,11 +1516,11 @@ struct Screen::Impl {
     w.overlay_history2_range = graph_b.range;
     w.overlay_sparkline2 = graph_b.image;
     w.overlay_history2_none = graph_b.none;
-    w.overlay_history_start = make_label(card, f.px20, theme::kTextMuted);
+    w.overlay_history_start = make_label(card, f.px20, theme::current().text_muted);
     lv_label_set_text_static(w.overlay_history_start, "-7d");
-    w.overlay_history_now = make_label(card, f.px20, theme::kTextPrimary);
+    w.overlay_history_now = make_label(card, f.px20, theme::current().text_primary);
     for (std::size_t k = 0; k < kHistoryMaxDayTicks; ++k) {
-      lv_obj_t* d = make_label(card, f.px20, theme::kTextMuted);
+      lv_obj_t* d = make_label(card, f.px20, theme::current().text_muted);
       lv_obj_set_hidden(d, true);
       w.overlay_history_days.push_back(d);
       day_x[k] = kDayUnknown;
@@ -1532,11 +1533,11 @@ struct Screen::Impl {
     const Fonts& f = deps.fonts;
     g.max_h = std::max(max_h, kDetailMinGraphH);
     g.h = g.max_h;
-    g.title = make_label(card, f.px20, theme::kTextSecondary);
-    g.range = make_label(card, f.px20, theme::kTextSecondary);
-    g.scale_hi = make_label(card, f.px20, theme::kTextMuted);
-    g.scale_lo = make_label(card, f.px20, theme::kTextMuted);
-    g.none = make_label(card, f.px20, theme::kTextMuted);
+    g.title = make_label(card, f.px20, theme::current().text_secondary);
+    g.range = make_label(card, f.px20, theme::current().text_secondary);
+    g.scale_hi = make_label(card, f.px20, theme::current().text_muted);
+    g.scale_lo = make_label(card, f.px20, theme::current().text_muted);
+    g.none = make_label(card, f.px20, theme::current().text_muted);
     g.image = lv_image_create(card);
     lv_obj_remove_style_all(g.image);
     lv_obj_set_clickable(g.image, false);
@@ -1919,8 +1920,8 @@ struct Screen::Impl {
       summary_text = summary;
     }
     if (summary_offline != offline) {
-      lv_obj_set_style_text_color(w.summary, hex(offline ? theme::kWarn : theme::kTextSecondary),
-                                  0);
+      lv_obj_set_style_text_color(
+          w.summary, hex(offline ? theme::current().warn : theme::current().text_secondary), 0);
       count();
       summary_offline = offline;
     }
@@ -1946,11 +1947,11 @@ struct Screen::Impl {
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_clickable(pill, true);
         // Pressed: the pill lightens at once, before the layer changes (D-056).
-        lv_obj_set_style_bg_color(pill, hex(theme::kCardStroke), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(pill, hex(theme::current().card_stroke), LV_STATE_PRESSED);
         lv_obj_set_user_data(pill,
                              reinterpret_cast<void*>(static_cast<std::uintptr_t>(index_of(layer))));
         lv_obj_add_event_cb(pill, on_tab_click, LV_EVENT_CLICKED, this);
-        lv_obj_t* label = make_label(pill, deps.fonts.px22, theme::kTextSecondary);
+        lv_obj_t* label = make_label(pill, deps.fonts.px22, theme::current().text_secondary);
         lv_label_set_text(label, layer_label(layer).c_str());
         w.tabs.push_back(pill);
         count();
@@ -1961,10 +1962,12 @@ struct Screen::Impl {
     if (tab_active != vm.active_layer) {
       for (std::size_t i = 0; i < w.tabs.size(); ++i) {
         const bool active = (*tab_layers)[i] == vm.active_layer;
-        lv_obj_set_style_bg_color(w.tabs[i],
-                                  hex(active ? theme::kTextPrimary : theme::kTabInactive), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(w.tabs[i], 0),
-                                    hex(active ? theme::kBackground : theme::kTextSecondary), 0);
+        lv_obj_set_style_bg_color(
+            w.tabs[i], hex(active ? theme::current().text_primary : theme::current().tab_inactive),
+            0);
+        lv_obj_set_style_text_color(
+            lv_obj_get_child(w.tabs[i], 0),
+            hex(active ? theme::current().on_accent : theme::current().text_secondary), 0);
         count();
       }
       tab_active = vm.active_layer;
@@ -1998,16 +2001,17 @@ struct Screen::Impl {
         l.ring_permille = ring_permille(*pv.primary.value);
         // Moisture feeding a disabled soil layer is not judged (D-020): a neutral ring.
         l.ring_colour = config.layer(Layer::Soil).enabled ? severity_colour(pv.primary.severity)
-                                                          : theme::kTextSecondary;
+                                                          : theme::current().text_secondary;
       }
     } else if (pv.on_active_layer) {
       if (pv.active_value.has_value()) {
         l.value_text = format_value(role_for_layer(layer), *pv.active_value);
-        l.value_colour = l.badge == Severity::Ok ? theme::kTextPrimary : severity_colour(l.badge);
+        l.value_colour =
+            l.badge == Severity::Ok ? theme::current().text_primary : severity_colour(l.badge);
       } else {
         l.stale = true;
         l.value_text = "no data";
-        l.value_colour = theme::kStale;
+        l.value_colour = theme::current().stale;
       }
     } else {
       // Off the active layer: no value, but a silent sensor still looks silent (principle 1).
@@ -2071,8 +2075,9 @@ struct Screen::Impl {
           count();
         }
         if (first || prev->stale != look.stale) {
-          lv_obj_set_style_bg_color(pin_dot[i],
-                                    hex(look.stale ? theme::kStale : theme::kTextPrimary), 0);
+          lv_obj_set_style_bg_color(
+              pin_dot[i], hex(look.stale ? theme::current().stale : theme::current().text_primary),
+              0);
           count();
         }
       }
@@ -2155,15 +2160,15 @@ struct Screen::Impl {
     s.label = role_label(role, kind);
     if (row == nullptr) {
       s.value = "none";
-      s.colour = theme::kTextMuted;
+      s.colour = theme::current().text_muted;
     } else if (row->assessment.freshness == Freshness::Fresh && row->assessment.value) {
       s.value = format_value(role, *row->assessment.value);
       const Severity sev = row->assessment.severity;
       s.colour = (sev == Severity::Warn || sev == Severity::Danger) ? severity_colour(sev)
-                                                                    : theme::kTextPrimary;
+                                                                    : theme::current().text_primary;
     } else {
       s.value = "no data";
-      s.colour = theme::kStale;
+      s.colour = theme::current().stale;
     }
     return s;
   }
@@ -2201,7 +2206,7 @@ struct Screen::Impl {
           // Not judged (D-020): the percentage alone, in a neutral colour, never "happy".
           o.verdict =
               fresh ? std::to_string(moisture_percent(*prow->assessment.value)) + "%" : "no data";
-          o.status_colour = theme::kTextSecondary;
+          o.status_colour = theme::current().text_secondary;
         }
         if (fresh) {
           o.ring_permille = ring_permille(*prow->assessment.value);
@@ -2215,7 +2220,7 @@ struct Screen::Impl {
         }
       } else {
         o.verdict = "no data";
-        o.status_colour = theme::kStale;
+        o.status_colour = theme::current().stale;
       }
       for (Role r : {Role::Temperature, Role::Humidity, Role::Battery}) {
         o.stats.push_back(stat_of(find_row(ov, r), r, pin.kind));
@@ -2408,8 +2413,8 @@ struct Screen::Impl {
           set_hidden(overlay_bar_happy, o.happy_lo < 0);
         }
       } else if (all || prev->stale != o.stale) {
-        lv_obj_set_style_bg_color(overlay_dot, hex(o.stale ? theme::kStale : theme::kTextPrimary),
-                                  0);
+        lv_obj_set_style_bg_color(
+            overlay_dot, hex(o.stale ? theme::current().stale : theme::current().text_primary), 0);
         count();
       }
       for (std::size_t i = 0; i < kMaxStats; ++i) {
@@ -2428,6 +2433,13 @@ struct Screen::Impl {
 };
 
 // ------------------------------------------------------------------------------------------------
+
+Screen::ThemeHold::ThemeHold() {
+  theme::detail::screen_born();
+}
+Screen::ThemeHold::~ThemeHold() {
+  theme::detail::screen_died();
+}
 
 Screen::Screen(lv_obj_t* parent, const Config& config, const lv_image_dsc_t* heat_image,
                ScreenDeps deps)

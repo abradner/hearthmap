@@ -36,12 +36,10 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
       now_(now),
       utc_offset_minutes_(utc_offset_minutes),
       state_(initial_ui_state(config_)),
-      raster_(config_) {
+      raster_(config_),
+      parent_(parent) {
   build_room_mask(config_, mask_);
-  for (std::size_t i = 0; i < kLayerCount; ++i) {
-    build_colour_lut(config_.layers[i].band, ui::theme::kHeatPalette, kDefaultColourLutSize,
-                     luts_[i]);
-  }
+  build_luts();
   heat_pixels_.assign(raster_.pixel_count(), 0);
   // One ring per kept series (plants' moisture, climate pins' temperature and humidity), all in
   // one block from the memory port, as the device holds them.
@@ -55,18 +53,44 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
                          history_encoding(s.role, config_.temperature_unit));
   }
   describe_rgb565(heat_dsc_, heat_pixels_, raster_.width(), raster_.height());
-  ui::ScreenDeps deps;
-  deps.fonts = ui::builtin_fonts();
-  deps.sink = this;
-  deps.photos = photos;
-  deps.pulse_memory_bytes = pulse_memory_bytes;
-  deps.worker = worker;
-  deps.present_table = present_table;
-  screen_ = std::make_unique<ui::Screen>(parent, config_, &heat_dsc_, deps);
+  deps_.fonts = ui::builtin_fonts();
+  deps_.sink = this;
+  deps_.photos = photos;
+  deps_.pulse_memory_bytes = pulse_memory_bytes;
+  deps_.worker = worker;
+  deps_.present_table = present_table;
+  build_screen();
+}
+
+void App::build_luts() {
+  // The heat field's colours: the current theme's palette (D-084).
+  for (std::size_t i = 0; i < kLayerCount; ++i) {
+    build_colour_lut(config_.layers[i].band, ui::theme::current().heat_palette,
+                     kDefaultColourLutSize, luts_[i]);
+  }
+}
+
+void App::build_screen() {
+  screen_ = std::make_unique<ui::Screen>(parent_, config_, &heat_dsc_, deps_);
   // The map bake (walls and labels) before the first image, so that image carries it.
   while (screen_->prepare_step()) {
   }
+  heat_layer_.reset();  // drawn again in the current colours, over the new bake
   refresh();
+}
+
+bool App::set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_down) {
+  if (ui::theme::current().id == id) return true;
+  // The old Screen first: it revokes every piece in the present table, collects its job from the
+  // worker and frees its sprites before anything of the new theme is allocated (D-084). This is
+  // the Screen's half of the panel's switch only: the host has no presenter task to stop first
+  // and no heat job on a worker (components/hearthmap/theme_switch.h has the panel's steps).
+  screen_.reset();
+  if (torn_down) torn_down();
+  const bool selected = ui::theme::select(id);
+  if (selected) build_luts();
+  build_screen();
+  return selected;
 }
 
 void App::render_heat(Layer layer) {

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/ports.h"
 #include "hearthmap/ui/screen.h"
+#include "hearthmap/ui/theme.h"
 #include "hearthmap/view_model.h"
 #include "json_config.h"
 #include "lvgl.h"
@@ -59,6 +61,14 @@ class App final : public ui::EventSink {
   void seed_history(const FixtureHistory& history);
 
   void set_layer(Layer layer);
+  /// Rebuilds everything in `id`'s colours, as the panel does when its theme follows the sun
+  /// (docs/decisions.md D-084): the Screen is destroyed (its sprites, bake, graphs and widgets
+  /// with it), theme::select() runs, the heat colour tables are rebuilt from the new palette, and
+  /// a new Screen is built and prepared, keeping UiState, readings and history. One theme's
+  /// Screen in memory at a time. False (nothing changes) if select() refuses: another Screen
+  /// exists in this process. `torn_down` (optional, for tests) runs between the old Screen's
+  /// destruction and the new one's construction, when no Screen exists.
+  bool set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_down = {});
   /// New readings at `now`: the view model and the heat image are rebuilt, as the panel does
   /// when sensors change.
   void set_readings(Readings readings, Timestamp now);
@@ -72,6 +82,8 @@ class App final : public ui::EventSink {
 
  private:
   void render_heat(Layer layer);
+  void build_luts();
+  void build_screen();
 
   Config config_;
   Readings readings_;
@@ -95,6 +107,8 @@ class App final : public ui::EventSink {
   std::optional<Layer> heat_layer_;
   bool heat_baked_ = false;
   std::vector<UiEvent> pending_;
+  lv_obj_t* parent_;
+  ui::ScreenDeps deps_;
   std::unique_ptr<ui::Screen> screen_;
 };
 

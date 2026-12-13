@@ -62,13 +62,14 @@ int graph_column_x(int c, int columns, int width) {
 void render_graph(const HistoryView& view, std::uint16_t* px, int width, int height,
                   const GraphStyle& style) {
   if (px == nullptr || width <= 0 || height <= 0) return;
-  const Rgb565 card = to_rgb565(rgb888(theme::kCard));
-  const Rgb565 band = over(theme::kOk, theme::kCard, theme::kHappyRangeOpa);
-  const Rgb565 edge = over(theme::kOk, theme::kCard, theme::kBandEdgeOpa);
-  const Rgb565 grid = to_rgb565(rgb888(theme::kTrack));
-  const Rgb565 tick = to_rgb565(rgb888(theme::kTextMuted));
-  const Rgb565 line = to_rgb565(rgb888(theme::kTextPrimary));
-  const Rgb565 marker = to_rgb565(rgb888(theme::kTextSecondary));
+  const Rgb565 card = to_rgb565(rgb888(theme::current().card));
+  const Rgb565 band =
+      over(theme::current().ok, theme::current().card, theme::current().happy_range_opa);
+  const Rgb565 edge = over(theme::current().ok, theme::current().card, theme::kBandEdgeOpa);
+  const Rgb565 grid = to_rgb565(rgb888(theme::current().track));
+  const Rgb565 tick = to_rgb565(rgb888(theme::current().text_muted));
+  const Rgb565 line = to_rgb565(rgb888(theme::current().text_primary));
+  const Rgb565 marker = to_rgb565(rgb888(theme::current().text_secondary));
   const int lo = view.scale_min;
   const int hi = view.scale_max;
   const Canvas cv{px, width, height};

@@ -155,6 +155,7 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   const Locked hold(*lock_);
   ++generation_;
   ++membership_;
+  ++resets_;
   batch_count_ = 0;
   batch_slot_count_ = 0;
   if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
@@ -182,6 +183,7 @@ void PresentTable::release() {
   batch_slot_count_ = 0;
   ++generation_;
   ++membership_;
+  ++resets_;
 }
 
 void PresentTable::drop_batches_with(std::size_t slot) {
@@ -315,6 +317,7 @@ void PresentTable::revoke_all() {
   batch_slot_count_ = 0;
   ++generation_;
   ++membership_;
+  ++resets_;
 }
 
 void PresentTable::set_batches(const AnimBatch* batches, std::size_t n,
@@ -381,32 +384,46 @@ bool FramePlayer::snapshot() {
   const Locked hold(table_->lock());
   const std::uint32_t gen = table_->generation();
   if (have_ && gen == seen_gen_) return true;
-  const std::size_t slots = std::min(pieces_.size(), table_->pieces().size());
-  for (std::size_t s = 0; s < slots; ++s) {
-    on_[s] = table_->on()[s];
-    pieces_[s] = table_->pieces()[s];
+  // The copy is the table as it is now and nothing else: every slot the player holds is
+  // rewritten, those past the table's end (a table released, or set up smaller, while this
+  // player is kept: D-084) as empty, so nothing copied before can be pushed after. After a
+  // reset (reserve(), release(), revoke_all()) a slot's piece is new even at the old address:
+  // a frame set freed with a Screen can be reallocated there for the next one.
+  const bool reset = !have_ || table_->resets() != seen_resets_;
+  const std::size_t table_slots = table_->pieces().size();
+  for (std::size_t s = 0; s < pieces_.size(); ++s) {
+    const bool in = s < table_slots;
+    on_[s] = in ? table_->on()[s] : std::uint8_t{0};
+    pieces_[s] = in ? table_->pieces()[s] : AnimPiece{};
     in_batch_[s] = 0;
     // A slot that now holds another piece (or none) starts again: its next frame is pushed.
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(pieces_[s].px);
-    if (on_[s] == 0 || last_px_[s] != at) {
+    if (reset || on_[s] == 0 || last_px_[s] != at) {
       last_[s] = -1;
       last_px_[s] = on_[s] != 0 ? at : 0U;
     }
   }
+  // Every index below is bounded by the player's own buffers, not the table's: a table set up
+  // larger than the one the player was made over (a later Screen's) names slots it does not
+  // hold. A batch with any such member is not pushed; its members the player holds go alone.
   batch_count_ = std::min(table_->batch_count(), batches_.size());
   const std::size_t nslots = std::min(table_->batch_slot_count(), batch_slots_.size());
   for (std::size_t i = 0; i < nslots; ++i) batch_slots_[i] = table_->batch_slots()[i];
   for (std::size_t b = 0; b < batch_count_; ++b) {
-    batches_[b] = table_->batches()[b];
-    if (!batches_[b].live || batches_[b].first + batches_[b].parts > nslots) {
-      batches_[b].live = false;
+    AnimBatch& batch = batches_[b];
+    batch = table_->batches()[b];
+    bool held = batch.live && std::size_t{batch.first} + batch.parts <= nslots;
+    for (std::uint32_t i = 0; held && i < batch.parts; ++i) {
+      held = batch_slots_[batch.first + i] < pieces_.size();
+    }
+    if (!held) {
+      batch.live = false;
       continue;
     }
-    for (std::uint32_t i = 0; i < batches_[b].parts; ++i) {
-      in_batch_[batch_slots_[batches_[b].first + i]] = 1;
-    }
+    for (std::uint32_t i = 0; i < batch.parts; ++i) in_batch_[batch_slots_[batch.first + i]] = 1;
   }
   seen_gen_ = gen;
+  seen_resets_ = table_->resets();
   have_ = true;
   return true;
 }

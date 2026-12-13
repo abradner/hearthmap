@@ -24,17 +24,17 @@ Rgb565 rgb(std::uint32_t c) {
 Rgb565 over_card(std::uint32_t fg, int a) {
   auto mix = [a, fg](int shift) {
     const int f = static_cast<int>((fg >> shift) & 0xFFU);
-    const int b = static_cast<int>((theme::kCard >> shift) & 0xFFU);
+    const int b = static_cast<int>((theme::current().card >> shift) & 0xFFU);
     return static_cast<std::uint8_t>((f * a + b * (255 - a) + 127) / 255);
   };
   return to_rgb565(Rgb888{mix(16), mix(8), mix(0)});
 }
 
 Rgb565 band_colour() {
-  return over_card(theme::kOk, theme::kHappyRangeOpa);
+  return over_card(theme::current().ok, theme::current().happy_range_opa);
 }
 Rgb565 edge_colour() {
-  return over_card(theme::kOk, theme::kBandEdgeOpa);
+  return over_card(theme::current().ok, theme::kBandEdgeOpa);
 }
 
 struct Plot {
@@ -112,16 +112,16 @@ TEST_CASE("every pixel is written: the card, the band with its edges, the line o
   CHECK(p.at(x, bottom) == edge_colour());  // the dry edge
   CHECK(p.at(x, top + 1) == band_colour());
   CHECK(p.at(x, bottom - 1) == band_colour());
-  CHECK(p.at(x, top - 1) == rgb(theme::kCard));
-  CHECK(p.at(x, bottom + 1) == rgb(theme::kCard));
-  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 0);  // a gap draws no line
+  CHECK(p.at(x, top - 1) == rgb(theme::current().card));
+  CHECK(p.at(x, bottom + 1) == rgb(theme::current().card));
+  CHECK(p.count(2, rgb(theme::current().text_primary)) == 0);  // a gap draws no line
   // A flat line is two rows thick, from its row down.
-  CHECK(p.at(kGraphMargin, 36) == rgb(theme::kTextPrimary));
-  CHECK(p.at(kGraphMargin, 37) == rgb(theme::kTextPrimary));
-  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 2);
-  CHECK(p.count(3, rgb(theme::kTextPrimary)) == 2);  // after a gap: no join
+  CHECK(p.at(kGraphMargin, 36) == rgb(theme::current().text_primary));
+  CHECK(p.at(kGraphMargin, 37) == rgb(theme::current().text_primary));
+  CHECK(p.count(0, rgb(theme::current().text_primary)) == 2);
+  CHECK(p.count(3, rgb(theme::current().text_primary)) == 2);  // after a gap: no join
   // The margins hold no line.
-  for (int y = 0; y < p.h; ++y) CHECK(p.at(0, y) != rgb(theme::kTextPrimary));
+  for (int y = 0; y < p.h; ++y) CHECK(p.at(0, y) != rgb(theme::current().text_primary));
 }
 
 TEST_CASE("a band partly outside the scale is shaded to the edge, with no edge row there") {
@@ -147,21 +147,21 @@ TEST_CASE("day ticks: a faint line up the plot and a tick at the bottom") {
   v.day_tick_columns[0] = 4;
   detail::render_graph(v, p.px.data(), p.w, p.h, plain());
   const int x = kGraphMargin + 4;
-  CHECK(p.at(x, 0) == rgb(theme::kTrack));
-  CHECK(p.at(x, 20) == rgb(theme::kTrack));
-  CHECK(p.at(x, 39) == rgb(theme::kTextMuted));
-  CHECK(p.at(x, 34) == rgb(theme::kTextMuted));
-  CHECK(p.at(x, 33) == rgb(theme::kTrack));
-  CHECK(p.at(x + 1, 39) == rgb(theme::kCard));
+  CHECK(p.at(x, 0) == rgb(theme::current().track));
+  CHECK(p.at(x, 20) == rgb(theme::current().track));
+  CHECK(p.at(x, 39) == rgb(theme::current().text_muted));
+  CHECK(p.at(x, 34) == rgb(theme::current().text_muted));
+  CHECK(p.at(x, 33) == rgb(theme::current().track));
+  CHECK(p.at(x + 1, 39) == rgb(theme::current().card));
 }
 
 TEST_CASE("a jump is joined by a vertical run; the line can be thicker") {
   Plot p(2 * kGraphMargin + 3, 72);
   const HistoryView v = view_of({400, 600, 600}, 400, 600);  // a watering jump
   detail::render_graph(v, p.px.data(), p.w, p.h, plain(3));
-  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 1);   // the bottom row: the rest clipped
-  CHECK(p.count(1, rgb(theme::kTextPrimary)) == 72);  // joined from row 71 up to row 0
-  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 3);
+  CHECK(p.count(0, rgb(theme::current().text_primary)) == 1);   // the bottom row: the rest clipped
+  CHECK(p.count(1, rgb(theme::current().text_primary)) == 72);  // joined from row 71 up to row 0
+  CHECK(p.count(2, rgb(theme::current().text_primary)) == 3);
 }
 
 TEST_CASE("markers: the low and the high get dots, the newest a ringed dot") {
@@ -182,18 +182,19 @@ TEST_CASE("markers: the low and the high get dots, the newest a ringed dot") {
   const int ylow = detail::sparkline_row(200, 100, 900, 80);
   const int yhigh = detail::sparkline_row(800, 100, 900, 80);
   const int ylatest = detail::sparkline_row(500, 100, 900, 80);
-  CHECK(p.at(kGraphMargin + 5 - 2, ylow) == rgb(theme::kTextSecondary));  // beside the line
-  CHECK(p.at(kGraphMargin + 20 + 2, yhigh) == rgb(theme::kTextSecondary));
+  CHECK(p.at(kGraphMargin + 5 - 2, ylow) ==
+        rgb(theme::current().text_secondary));  // beside the line
+  CHECK(p.at(kGraphMargin + 20 + 2, yhigh) == rgb(theme::current().text_secondary));
   const int x = kGraphMargin + 30;
   const int yc = ylatest + 1;  // dots sit on the centre of the 3-row line
-  CHECK(p.at(x, yc) == rgb(theme::kTextPrimary));
-  CHECK(p.at(x, yc - 5) == rgb(theme::kTextPrimary));  // radius 5
-  CHECK(p.at(x + 6, yc - 3) == rgb(theme::kCard));     // the ring
-  CHECK(p.at(x - 6, yc) == rgb(theme::kCard));         // the ring cuts the line beside it
-  CHECK(p.at(x, yc - 6) == rgb(theme::kCard));
+  CHECK(p.at(x, yc) == rgb(theme::current().text_primary));
+  CHECK(p.at(x, yc - 5) == rgb(theme::current().text_primary));  // radius 5
+  CHECK(p.at(x + 6, yc - 3) == rgb(theme::current().card));      // the ring
+  CHECK(p.at(x - 6, yc) == rgb(theme::current().card));          // the ring cuts the line beside it
+  CHECK(p.at(x, yc - 6) == rgb(theme::current().card));
   // Without markers: no dots.
   detail::render_graph(v, p.px.data(), p.w, p.h, plain());
-  CHECK(p.at(kGraphMargin + 5 - 2, ylow) != rgb(theme::kTextSecondary));
+  CHECK(p.at(kGraphMargin + 5 - 2, ylow) != rgb(theme::current().text_secondary));
 }
 
 TEST_CASE("a series with fewer columns than the plot is spread across it, with no stairs") {
@@ -207,18 +208,18 @@ TEST_CASE("a series with fewer columns than the plot is spread across it, with n
   for (int c = 0; c < 25; ++c) {
     int top = -1;
     for (int y = 0; y < p.h && top < 0; ++y) {
-      if (p.at(kGraphMargin + c, y) == rgb(theme::kTextPrimary)) top = y;
+      if (p.at(kGraphMargin + c, y) == rgb(theme::current().text_primary)) top = y;
     }
     CAPTURE(c);
     REQUIRE(top >= 0);      // every pixel column of the plot carries the line
     CHECK(top < prev_top);  // and it rises at every one of them
     prev_top = top;
   }
-  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 1);  // the bottom row; the 2nd is clipped
+  CHECK(p.count(0, rgb(theme::current().text_primary)) == 1);  // the bottom row; the 2nd is clipped
   // A gap still breaks the line: nothing drawn between the columns either side of it.
   Plot g(2 * kGraphMargin + 25, 72);
   detail::render_graph(view_of({500, kSparkGap, 500}, 400, 600), g.px.data(), g.w, g.h, plain());
-  for (int c = 1; c < 24; ++c) CHECK(g.count(c, rgb(theme::kTextPrimary)) == 0);
-  CHECK(g.count(0, rgb(theme::kTextPrimary)) == 2);
-  CHECK(g.count(24, rgb(theme::kTextPrimary)) == 2);
+  for (int c = 1; c < 24; ++c) CHECK(g.count(c, rgb(theme::current().text_primary)) == 0);
+  CHECK(g.count(0, rgb(theme::current().text_primary)) == 2);
+  CHECK(g.count(24, rgb(theme::current().text_primary)) == 2);
 }

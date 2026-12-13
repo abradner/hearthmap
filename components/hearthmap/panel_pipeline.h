@@ -71,7 +71,7 @@ class PanelPipeline {
     std::function<void(hearthmap::Config&, std::size_t)> step;
   };
 
-  /// `palette` colours the heat field. Both are used during boot only.
+  /// `palette` colours the heat field (set_palette() changes it). `build` is used during boot only.
   PanelPipeline(Builder build, const hearthmap::Palette& palette)
       : build_(std::move(build)), palette_(palette) {
     heat_job_.p = this;
@@ -135,6 +135,18 @@ class PanelPipeline {
   /// Redraw every kept image (the walls and labels became available): the shown one at once,
   /// the others in the background.
   void request_rebuild_all();
+
+  /// Takes back a rebuild that is out on the worker: cancels it and waits for it (at most one
+  /// unit), and drops it. Afterwards nothing of the pipeline's runs on the worker, nor reads the
+  /// row hook, until the next heat_step() hands a rebuild over. For a theme switch (D-084): the
+  /// hook reads the Screen about to be destroyed, and a job reads theme::current().
+  void quiesce();
+  /// New heat colours, from a theme switch (D-084): quiesce(), then every layer's colour table is
+  /// rebuilt from `palette` (those boot has built so far; boot builds the rest from it) and every
+  /// kept image is forgotten, as at boot: heat_behind() is true until the shown layer's image is
+  /// drawn again, which the next update() starts at once (not held by the refresh interval).
+  /// Main loop only; four tables of kDefaultColourLutSize entries, once.
+  void set_palette(const hearthmap::Palette& palette);
 
   /// Minimum time between the starts of two heat rebuilds that only follow changed samples
   /// (the YAML's heat_refresh_interval). The first image and layer changes are never held back.
