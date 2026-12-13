@@ -2559,6 +2559,59 @@ def test_theme_follows_the_sun_entity(tmp_path):
     assert "0 failures" in out, out
 
 
+LOCAL_OFFSET_TEST = r"""
+#include <cstdio>
+#include <ctime>
+#include "hearthmap/mornings.h"
+#include "local_offset.h"
+using namespace esphome::hearthmap_panel;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+// The fields a zone gives at instant t (what ESPTime::from_epoch_local() fills on the panel),
+// computed here with the C library's UTC breakdown of t + offset.
+static int offset_via_fields(long long t, int offset) {
+  std::time_t shifted = static_cast<std::time_t>(t + offset);
+  std::tm f{};
+  gmtime_r(&shifted, &f);
+  return utc_offset_from_local_fields(t, f.tm_year + 1900, f.tm_mon + 1, f.tm_mday, f.tm_hour,
+                                      f.tm_min, f.tm_sec);
+}
+int main() {
+  CHECK(days_from_civil(1970, 1, 1) == 0);
+  CHECK(days_from_civil(2000, 3, 1) == 11017);
+  CHECK(days_from_civil(2026, 1, 15) == 20468);
+  CHECK(days_from_civil(1969, 12, 31) == -1);
+  // Every offset a real zone uses, across a leap day and a year end, comes back exactly.
+  for (long long t : {1768435200LL, 1772236800LL, 1798675199LL, 951782400LL}) {
+    for (int off : {0, 3600, -18000, 19800, 20700, 36000, 39600, 46800, 50400, -43200}) {
+      CHECK(offset_via_fields(t, off) == off);
+    }
+  }
+  // Out-of-range fields give 0, never a guess.
+  CHECK(utc_offset_from_local_fields(0, 1970, 13, 1, 0, 0, 0) == 0);
+  CHECK(utc_offset_from_local_fields(0, 1970, 1, 1, 24, 0, 0) == 0);
+  CHECK(utc_offset_from_local_fields(0, 1971, 1, 1, 0, 0, 0) == 0);  // a year away: broken
+  // Through core's morning_windows(): a zone at +10 h puts last night's 03:00 at 17:00 UTC.
+  const long long now = 1768435200LL + 22 * 3600;  // 08:00 local on the 16th
+  const hearthmap::MorningWindows m = hearthmap::morning_windows(
+      now, [](hearthmap::Timestamp t) { return offset_via_fields(t, 36000); });
+  CHECK(m.count == 2);
+  CHECK(m.windows[0].start == 1768435200LL + 17 * 3600);
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_local_offset_from_the_zone_fields(tmp_path):
+    """D-086: the panel's time zone reaches core's morning windows as an offset computed from the
+    local fields ESPHome gives for an instant; every real offset round-trips, nonsense gives 0."""
+    (tmp_path / "offset_test.cpp").write_text(LOCAL_OFFSET_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "offset_test.cpp")],
+                         [COMPONENT, REPO / "core/include"])
+    assert "0 failures" in out, out
+
+
 THEME_SWITCH_TEST = r"""
 #include <atomic>
 #include <chrono>

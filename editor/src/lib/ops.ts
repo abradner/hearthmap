@@ -19,7 +19,7 @@ import {
 import { roomIndexAt, roundCoord, clamp01 } from "./geometry";
 import { mapRotationOf, swapsAxes } from "./rotation";
 import { slugId, slugPhotoId, uniqueId } from "./ids";
-import type { BandField, Calibration, Config, DetailPresentation, Kind, LayerBand, LayerName, MapPoint, MapRotation, Pin, Role, Room } from "./types";
+import type { BandField, Calibration, Config, DetailPresentation, Kind, SoilRule, LayerBand, LayerName, MapPoint, MapRotation, Pin, Role, Room } from "./types";
 
 const round = (p: MapPoint): MapPoint => [roundCoord(clamp01(p[0])), roundCoord(clamp01(p[1]))];
 
@@ -291,6 +291,12 @@ export function setHudMax(config: Config, max: number | undefined): Config {
 export function setDetailPresentation(config: Config, presentation: DetailPresentation | undefined): Config {
   const { detail: _drop, ...rest } = config;
   return presentation === undefined ? rest : { ...rest, detail: { ...(config.detail ?? {}), presentation } };
+}
+
+/** soil.rule; undefined removes it (the schema's default, raw). */
+export function setSoilRule(config: Config, rule: SoilRule | undefined): Config {
+  const { soil: _drop, ...rest } = config;
+  return rule === undefined ? rest : { ...rest, soil: { ...(config.soil ?? {}), rule } };
 }
 
 export function setTemperatureUnit(config: Config, unit: "C" | "F" | undefined): Config {

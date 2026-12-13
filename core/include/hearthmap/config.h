@@ -306,6 +306,16 @@ inline bool sidebar_fits(const Canvas& canvas) {
 /// The two placements a presentation resolves to.
 enum class DetailPlacement : std::uint8_t { Sidebar, Takeover };
 
+/// How a soil or plant pin's moisture is judged (docs/decisions.md D-086). Raw: the current
+/// reading, as always. Plateau: the pilot rule of soil_rule.h, which judges a pot on the higher of
+/// the current reading and last night's plateau, so a sun-baked afternoon dip that recovers
+/// overnight is not called thirst.
+enum class SoilRule : std::uint8_t { Raw, Plateau };
+
+struct SoilConfig {
+  SoilRule rule = SoilRule::Raw;
+};
+
 struct Config {
   int version = kSchemaVersion;
   Canvas canvas;
@@ -324,6 +334,7 @@ struct Config {
   HeatConfig heat;
   HudConfig hud;
   DetailConfig detail;
+  SoilConfig soil;
 
   const LayerConfig& layer(Layer l) const { return layers[index_of(l)]; }
 };
@@ -369,8 +380,8 @@ struct ConfigIssue {
 ///   matching ^[a-z0-9_]+\.[a-z0-9_]+$; a photo on a pin that is not a Plant, or a photo id not
 ///   matching ^[a-z0-9][a-z0-9_-]{0,47}$; stale_after or a pin's stale_after < 1; grid_cols or
 ///   grid_rows outside 2..256; idw_power not in (0, 8] (or non-finite); hud.max_items outside
-///   1..20; detail.presentation not one of the DetailPresentation values; a non-finite band
-///   value.
+///   1..20; detail.presentation not one of the DetailPresentation values; soil.rule not one of
+///   the SoilRule values; a non-finite band value.
 /// Errors, semantic rules:
 ///   duplicate room or pin ids; a pin naming an unknown room; a polygon that is not simple
 ///   (edges cross or overlap, a zero-length edge, or zero area); a pin

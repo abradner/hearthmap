@@ -22,7 +22,7 @@ import { fetchStates } from "../lib/haClient";
 import { ENTITY_ID_PATTERN, ID_PATTERN, NAME_MAX, codePointLength } from "../lib/ids";
 import * as ops from "../lib/ops";
 import { issueTarget, type Issue } from "../lib/validate";
-import { BAND_FIELDS, DETAIL_PRESENTATIONS, KINDS, LAYERS, ROLES, THRESHOLD_FIELDS, type Config, type DetailPresentation, type Kind, type LayerName, type Pin, type Role } from "../lib/types";
+import { BAND_FIELDS, DETAIL_PRESENTATIONS, KINDS, SOIL_RULES, LAYERS, ROLES, THRESHOLD_FIELDS, type Config, type DetailPresentation, type Kind, type SoilRule, type LayerName, type Pin, type Role } from "../lib/types";
 import { h, numberOrUndefined, renderInto } from "./dom";
 import { toDevicePhoto } from "./photoResize";
 import type { State, Store } from "./store";
@@ -733,6 +733,20 @@ export class Sidebar {
           DETAIL_PRESENTATIONS.map((p) => h("option", { value: p, selected: c.detail?.presentation === p }, p)),
         ),
         `Where a tapped pin's detail shows: sidebar (in the HUD column, beside the map; needs ${DETAIL_SIDEBAR_WIDTH} px right of the map area and a canvas at least ${DETAIL_SIDEBAR_MIN_HEIGHT} px tall), takeover (the whole screen), or auto (sidebar when it fits).`,
+      ),
+      field(
+        "Soil rule",
+        h(
+          "select",
+          {
+            "data-testid": "soil-rule",
+            onchange: (e: Event) =>
+              s.edit((x) => ops.setSoilRule(x, ((e.target as HTMLSelectElement).value || undefined) as SoilRule | undefined)),
+          },
+          h("option", { value: "", selected: c.soil?.rule === undefined }, "raw (default)"),
+          SOIL_RULES.map((r) => h("option", { value: r, selected: c.soil?.rule === r }, r)),
+        ),
+        "How a pot's moisture is judged: raw (the current reading), or plateau (a pilot: the higher of the current reading and last night's 03:00 to 06:30 level, so an afternoon dip in the sun is not called thirst).",
       ),
       field(
         "Start-up layer",

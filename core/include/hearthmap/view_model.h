@@ -23,6 +23,7 @@
 #include "hearthmap/history.h"
 #include "hearthmap/readings.h"
 #include "hearthmap/severity.h"
+#include "hearthmap/soil_rule.h"
 
 namespace hearthmap {
 
@@ -156,6 +157,12 @@ struct PinView {
   std::optional<double> active_value;
   /// Severity for the active layer's binding when on_active_layer, else primary.severity.
   Severity active_severity = Severity::Stale;
+  /// With config.soil.rule Plateau, for a plant or soil pin: what the pilot rule found
+  /// (soil_rule.h, D-086), and `primary` is already judged on its effective moisture (value =
+  /// 1 - effective, severity re-classified), so the badge, the ring, the room's pulse, the HUD and
+  /// the detail all follow it. Stale readings stay stale. nullopt with the Raw rule, and for
+  /// every other kind.
+  std::optional<SoilRuleResult> soil;
 };
 
 struct RoomView {
@@ -260,9 +267,11 @@ struct ViewModel {
 /// unit is reserved to kOverlayUnitCapacity then); clearing it releases its rows. If
 /// ui_state.active_layer is disabled, the view model uses config.default_layer instead
 /// (ViewModel::active_layer says which). `history` fills ViewModel::overlay_history
-/// (history_view() at `now`). Both graphs' columns are reserved to history.columns on the first
-/// build into `out` that has a HistorySource and kept, so the contract above holds with it from
-/// then on, through selections made and cleared and histories appearing and ageing out.
+/// (history_view() at `now`), and with config.soil.rule Plateau feeds the soil rule
+/// (PinView::soil): its moisture rings and `mornings`; the rule allocates nothing. Both graphs'
+/// columns are reserved to history.columns on the first build into `out` that has a HistorySource
+/// and kept, so the contract above holds with it from then on, through selections made and cleared
+/// and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
 
@@ -272,15 +281,16 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 
 /// Heat samples for `layer`, written into `out` (cleared first, storage reused): one per
 /// binding that feeds `layer` (feeds_layer()) and is Fresh, at the pin's position and room,
-/// with the assessed value as float (thirst for the soil layer). Empty when `layer` is
-/// disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so the
-/// outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate()
-/// makes that impossible in a usable config).
+/// with the assessed value as float (thirst for the soil layer; with config.soil.rule Plateau,
+/// the thirst of the effective moisture, from `history` as in build_view_model()). Empty when
+/// `layer` is disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so
+/// the outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate() makes
+/// that impossible in a usable config).
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out);
+                  std::vector<HeatSample>& out, const HistorySource& history = {});
 
 /// Returning form of heat_samples(); allocates.
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,
-                                     Layer layer);
+                                     Layer layer, const HistorySource& history = {});
 
 }  // namespace hearthmap

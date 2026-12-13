@@ -8,13 +8,14 @@ import {
   DEFAULT_HEAT,
   DEFAULT_HUD_MAX_ITEMS,
   DEFAULT_LAYER,
+  DEFAULT_SOIL_RULE,
   DEFAULT_STALE_AFTER_S,
   DETAIL_SIDEBAR_MIN_HEIGHT,
   DETAIL_SIDEBAR_WIDTH,
   PANEL_MAP_AREA,
 } from "../src/lib/defaults";
 import { blankConfig } from "../src/lib/ops";
-import { BAND_FIELDS, DETAIL_PRESENTATIONS, LAYERS } from "../src/lib/types";
+import { BAND_FIELDS, DETAIL_PRESENTATIONS, LAYERS, SOIL_RULES } from "../src/lib/types";
 import { repoText } from "./helpers";
 
 const s = schema as unknown as {
@@ -22,6 +23,7 @@ const s = schema as unknown as {
   $defs: {
     hud: { properties: { max_items: { default: number } } };
     detail: { properties: { presentation: { default: string; enum: string[] } } };
+    soil: { properties: { rule: { default: string; enum: string[] } } };
     heat: { properties: Record<string, { default: number }> };
     layers: { properties: { default: { default: string } } };
   };
@@ -37,6 +39,8 @@ describe("defaults match the schema", () => {
     expect(DEFAULT_LAYER).toBe(s.$defs.layers.properties.default.default);
     expect(DEFAULT_DETAIL_PRESENTATION).toBe(s.$defs.detail.properties.presentation.default);
     expect([...DETAIL_PRESENTATIONS]).toEqual(s.$defs.detail.properties.presentation.enum);
+    expect(DEFAULT_SOIL_RULE).toBe(s.$defs.soil.properties.rule.default);
+    expect([...SOIL_RULES]).toEqual(s.$defs.soil.properties.rule.enum);
   });
 });
 

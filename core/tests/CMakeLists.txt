@@ -16,6 +16,7 @@ add_executable(hearthmap_core_tests
   room_scanner_test.cpp
   semantic_cases_test.cpp
   severity_test.cpp
+  soil_rule_test.cpp
   view_model_test.cpp
   detail_routing_test.cpp
   support/flat_fixture.cpp

@@ -30,6 +30,7 @@ export const KEY_ORDER = {
   layer: keysOf(defs.layer),
   hud: keysOf(defs.hud),
   detail: keysOf(defs.detail),
+  soil: keysOf(defs.soil),
   heat: keysOf(defs.heat),
 } as const;
 
@@ -70,6 +71,8 @@ export function canonicalise(config: Config): Config {
         return isObj(v) ? ordered(v, KEY_ORDER.hud) : v;
       case "detail":
         return isObj(v) ? ordered(v, KEY_ORDER.detail) : v;
+      case "soil":
+        return isObj(v) ? ordered(v, KEY_ORDER.soil) : v;
       case "heat":
         return isObj(v) ? ordered(v, KEY_ORDER.heat) : v;
       default:

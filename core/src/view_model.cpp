@@ -52,6 +52,26 @@ Assessment missing_assessment(Role role) {
   return a;
 }
 
+// The pilot soil rule (soil_rule.h, D-086) for pin `index`, whose primary assessment is `a`:
+// nullopt with the Raw rule or for a pin that is not a pot; otherwise the rule's result, and `a`
+// re-judged on the effective moisture when that came from the plateau (otherwise it is the live
+// reading, and `a` is left exactly as assess() made it).
+std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t index, Assessment& a,
+                                             Timestamp now, const HistorySource& source) {
+  if (config.soil.rule != SoilRule::Plateau || a.role != Role::Moisture) return std::nullopt;
+  const Pin& pin = config.pins[index];
+  if (!pin.calibration) return std::nullopt;
+  const HistoryRing* ring =
+      source.history != nullptr ? source.history->find(index, Role::Moisture) : nullptr;
+  std::optional<double> live;
+  if (a.freshness == Freshness::Fresh && a.value) live = 1.0 - *a.value;
+  const double span = std::fabs(pin.calibration->wet - pin.calibration->dry);
+  const SoilRuleResult r =
+      plateau_rule(ring != nullptr ? *ring : HistoryRing{}, live, source.mornings, now, span);
+  if (r.from_plateau && r.effective) judge_on_effective(config, a, *r.effective);
+  return r;
+}
+
 Layer shown_layer(const Config& config, Layer requested) {
   return config.layer(requested).enabled ? requested : config.default_layer;
 }
@@ -112,9 +132,11 @@ void build_hud(const Config& config, const std::vector<PinView>& pins, Hud& hud)
 
 // Fills `view` in place, reusing its rows' storage (and each row's unit string, reserved to
 // kOverlayUnitCapacity when the row is created).
-void build_overlay(const Config& config, std::size_t index, const Readings& readings, Timestamp now,
+void build_overlay(const Config& config, const PinView& pv, const Readings& readings, Timestamp now,
                    OverlayView& view) {
+  const std::size_t index = pv.pin_index;
   const Pin& pin = config.pins[index];
+  const Role primary = primary_role(pin.kind);
   view.pin_index = index;
   std::size_t n = 0;
   // Rows in Role enum order, never binding order (D-019).
@@ -127,7 +149,12 @@ void build_overlay(const Config& config, std::size_t index, const Readings& read
       view.rows.back().unit.reserve(kOverlayUnitCapacity);  // a unit arriving later fits
     }
     OverlayRow& row = view.rows[n++];
-    row.assessment = assess(config, pin, role, readings, now).value_or(missing_assessment(role));
+    // The primary row is the pin's own assessment, as judged for its badge (the soil rule's
+    // effective moisture with the Plateau rule; assess() itself otherwise).
+    row.assessment =
+        role == primary
+            ? pv.primary
+            : assess(config, pin, role, readings, now).value_or(missing_assessment(role));
     if (const Reading* r = readings.find(binding->entity_id)) {
       row.unit.assign(r->unit);
       row.last_updated = r->last_updated;
@@ -328,6 +355,7 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
     pv.position = to_canvas(config.canvas.map_area, pin.position);
     const Role primary = primary_role(pin.kind);
     pv.primary = assess(config, pin, primary, readings, now).value_or(missing_assessment(primary));
+    pv.soil = soil_judgement(config, i, pv.primary, now, history);
     pv.active_severity = pv.primary.severity;
     const std::optional<Role> role =
         layer_enabled ? feeding_role(pin, out.active_layer) : std::nullopt;
@@ -363,7 +391,7 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
   if (ui_state.selected_pin) overlay_index = find_pin(config, *ui_state.selected_pin);
   if (overlay_index) {
     if (!out.overlay) out.overlay.emplace();
-    build_overlay(config, *overlay_index, readings, now, *out.overlay);
+    build_overlay(config, out.pins[*overlay_index], readings, now, *out.overlay);
   } else {
     out.overlay.reset();
   }
@@ -385,18 +413,20 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 }
 
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out) {
+                  std::vector<HeatSample>& out, const HistorySource& history) {
   out.clear();
   if (!config.layer(layer).enabled) return;
-  for (const auto& pin : config.pins) {
+  for (std::size_t index = 0; index < config.pins.size(); ++index) {
+    const Pin& pin = config.pins[index];
     const std::optional<Role> role = feeding_role(pin, layer);
     if (!role) continue;
     const std::optional<std::size_t> room = find_room(config, pin.room_id);
     if (!room || *room > static_cast<std::size_t>(std::numeric_limits<std::int16_t>::max())) {
       continue;
     }
-    const std::optional<Assessment> a = assess(config, pin, *role, readings, now);
+    std::optional<Assessment> a = assess(config, pin, *role, readings, now);
     if (!a || a->freshness != Freshness::Fresh || !a->value) continue;
+    soil_judgement(config, index, *a, now, history);  // the room's soil colour follows E
     HeatSample s;
     s.position = to_float(pin.position);
     s.room_index = static_cast<std::int16_t>(*room);
@@ -406,9 +436,9 @@ void heat_samples(const Config& config, const Readings& readings, Timestamp now,
 }
 
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,
-                                     Layer layer) {
+                                     Layer layer, const HistorySource& history) {
   std::vector<HeatSample> samples;
-  heat_samples(config, readings, now, layer, samples);
+  heat_samples(config, readings, now, layer, samples, history);
   return samples;
 }
 

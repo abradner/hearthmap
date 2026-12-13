@@ -8,8 +8,10 @@ set(HEARTHMAP_CORE_HEADERS
   geometry.h
   heat_field.h
   history.h
+  mornings.h
   readings.h
   severity.h
+  soil_rule.h
   view_model.h
 )
 
@@ -22,6 +24,7 @@ set(HEARTHMAP_CORE_SOURCES
   src/heat_field.cpp
   src/history.cpp
   src/severity.cpp
+  src/soil_rule.cpp
   src/view_model.cpp
 )
 

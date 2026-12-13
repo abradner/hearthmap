@@ -56,6 +56,8 @@ KINDS = {
 }
 # detail.presentation's schema strings and core's DetailPresentation enumerators (D-083).
 DETAIL_PRESENTATIONS = {"auto": "Auto", "sidebar": "Sidebar", "takeover": "Takeover"}
+# soil.rule's schema strings and core's SoilRule enumerators (D-086).
+SOIL_RULES = {"raw": "Raw", "plateau": "Plateau"}
 
 LAYERS = (
     ("temperature", "Temperature"),
@@ -300,6 +302,7 @@ def schema_defaults(schema: dict) -> dict[str, Any]:
         "layers.default": default(defs["layers"]["properties"]["default"]),
         "hud.max_items": default(defs["hud"]["properties"]["max_items"]),
         "detail.presentation": default(defs["detail"]["properties"]["presentation"]),
+        "soil.rule": default(defs["soil"]["properties"]["rule"]),
         "heat.grid_cols": default(defs["heat"]["properties"]["grid_cols"]),
         "heat.grid_rows": default(defs["heat"]["properties"]["grid_rows"]),
         "heat.idw_power": default(defs["heat"]["properties"]["idw_power"]),
@@ -588,6 +591,8 @@ def emit_config_source(document: dict, schema: dict, source_name: str) -> Genera
     # sidebar fits (D-083), so that rule does not live here.
     presentation = document.get("detail", {}).get("presentation", d["detail.presentation"])
     w(f"  c.detail.presentation = DetailPresentation::{DETAIL_PRESENTATIONS[presentation]};")
+    rule = document.get("soil", {}).get("rule", d["soil.rule"])
+    w(f"  c.soil.rule = SoilRule::{SOIL_RULES[rule]};")
     w("}")
     w("")
     w("using BuildFn = void (*)(Config &);")

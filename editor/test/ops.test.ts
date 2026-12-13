@@ -17,6 +17,7 @@ import {
   setCalibration,
   setDefaultLayer,
   setDetailPresentation,
+  setSoilRule,
   setHudMax,
   setLayerField,
   setOutdoor,
@@ -214,6 +215,14 @@ describe("layers and settings", () => {
     expect(setDetailPresentation(c, "sidebar").detail).toEqual({ presentation: "sidebar" });
     expect(setDetailPresentation(c, undefined)).not.toHaveProperty("detail");
     expect(serialiseConfig(c).indexOf('"detail"')).toBeGreaterThan(serialiseConfig(c).indexOf('"pins"'));
+  });
+
+  it("sets and clears the soil rule (D-086)", () => {
+    const c = setSoilRule(blankConfig(), "plateau");
+    expect(c.soil).toEqual({ rule: "plateau" });
+    expect(setSoilRule(c, "raw").soil).toEqual({ rule: "raw" });
+    expect(setSoilRule(c, undefined)).not.toHaveProperty("soil");
+    expect(serialiseConfig(c).indexOf('"soil"')).toBeGreaterThan(serialiseConfig(c).indexOf('"pins"'));
   });
 
   it("fits the map area to a floor plan's proportions inside the panel's map space", () => {

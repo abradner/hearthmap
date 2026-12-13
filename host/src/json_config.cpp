@@ -335,7 +335,7 @@ class Parser {
     if (!object_at(j, "")) return;
     only(j, "",
          {"$schema", "version", "canvas", "temperature_unit", "rooms", "pins", "layers",
-          "stale_after_s", "hud", "detail", "heat"});
+          "stale_after_s", "hud", "detail", "soil", "heat"});
     if (auto* v = required(j, "version", "")) {
       if (auto n = integer(*v, "/version", std::numeric_limits<int>::min(),
                            std::numeric_limits<int>::max())) {
@@ -401,6 +401,22 @@ class Parser {
               c.detail.presentation = DetailPresentation::Takeover;
             } else {
               error("/detail/presentation", "expected \"auto\", \"sidebar\" or \"takeover\"");
+            }
+          }
+        }
+      }
+    }
+    if (auto* v = member(j, "soil")) {
+      if (object_at(*v, "/soil")) {
+        only(*v, "/soil", {"rule"});
+        if (auto* m = member(*v, "rule")) {
+          if (auto r = string(*m, "/soil/rule")) {
+            if (*r == "raw") {
+              c.soil.rule = SoilRule::Raw;
+            } else if (*r == "plateau") {
+              c.soil.rule = SoilRule::Plateau;
+            } else {
+              error("/soil/rule", "expected \"raw\" or \"plateau\"");
             }
           }
         }

@@ -316,6 +316,25 @@ TEST_CASE("detail.presentation: each value, and anything else refused") {
   }
 }
 
+TEST_CASE("soil.rule: raw by default, each value, and anything else refused (D-086)") {
+  const ConfigLoadResult none = JsonConfigSource(tiny("")).load();
+  REQUIRE(none.config.has_value());
+  CHECK(none.config->soil.rule == SoilRule::Raw);
+  const ConfigLoadResult raw = JsonConfigSource(tiny(R"(, "soil": {"rule": "raw"})")).load();
+  REQUIRE(raw.config.has_value());
+  CHECK(raw.config->soil.rule == SoilRule::Raw);
+  const ConfigLoadResult plateau =
+      JsonConfigSource(tiny(R"(, "soil": {"rule": "plateau"})")).load();
+  REQUIRE(plateau.config.has_value());
+  CHECK(plateau.config->soil.rule == SoilRule::Plateau);
+  for (const char* bad : {R"(, "soil": {"rule": "median"})", R"(, "soil": {"rule": 1})",
+                          R"(, "soil": {"window": "03:00"})", R"(, "soil": "plateau")"}) {
+    CAPTURE(bad);
+    const ConfigLoadResult r = JsonConfigSource(tiny(bad)).load();
+    CHECK_FALSE(r.config.has_value());
+  }
+}
+
 TEST_CASE("integral numbers spelled as floats are integers; fractions are not") {
   // Review finding: JSON Schema's integer type accepts 1280.0 and 4.8e1.
   std::string t = tiny(R"(, "heat": {"grid_cols": 4.8e1}, "stale_after_s": 3600.0)");

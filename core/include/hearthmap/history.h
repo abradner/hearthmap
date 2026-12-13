@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/mornings.h"
 #include "hearthmap/readings.h"
 
 namespace hearthmap {
@@ -196,10 +197,14 @@ std::size_t seed_history(const Config& config, std::size_t pin_index, Role role,
 /// What build_view_model() needs to fill ViewModel::overlay_history: the series, how many
 /// columns the UI's graphs have (ui_lvgl's Screen::history_columns()), and the offset of local
 /// time from UTC, for the day ticks. No series or 0 columns: the overlay has no history.
+/// `mornings`: last night's plateau windows for the soil rule (soil_rule.h, D-086), computed by
+/// the embedder with its time zone (morning_windows()); count 0 (the default, and on the panel
+/// before its clock is valid) gives the rule no plateau, so it judges on the live reading.
 struct HistorySource {
   const History* history = nullptr;
   std::size_t columns = 0;
   std::int32_t utc_offset_seconds = 0;
+  MorningWindows mornings{};
 };
 
 /// Graph columns where no sample falls: below every quantity's range (temperature reaches

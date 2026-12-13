@@ -114,6 +114,10 @@ export interface Layers {
 export type DetailPresentation = "auto" | "sidebar" | "takeover";
 export const DETAIL_PRESENTATIONS: readonly DetailPresentation[] = ["auto", "sidebar", "takeover"];
 
+/** soil.rule: the schema's enum (docs/decisions.md D-086). */
+export type SoilRule = "raw" | "plateau";
+export const SOIL_RULES: readonly SoilRule[] = ["raw", "plateau"];
+
 export interface Config {
   $schema?: string;
   version: 1;
@@ -126,6 +130,8 @@ export interface Config {
   hud?: { max_items?: number };
   /** Where a tapped pin's detail is shown (docs/decisions.md D-083). */
   detail?: { presentation?: DetailPresentation };
+  /** How plant and soil pins' moisture is judged (docs/decisions.md D-086). */
+  soil?: { rule?: SoilRule };
   heat?: { grid_cols?: number; grid_rows?: number; idw_power?: number };
 }
 

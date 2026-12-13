@@ -72,6 +72,7 @@
     },
     "hud": { "$ref": "#/$defs/hud" },
     "detail": { "$ref": "#/$defs/detail" },
+    "soil": { "$ref": "#/$defs/soil" },
     "heat": { "$ref": "#/$defs/heat" }
   },
   "$defs": {
@@ -328,6 +329,18 @@
           "description": "sidebar: in the HUD column beside the live map, in place of the thirsty-plant list (needs a 360 px column of canvas right of map_area and a canvas at least 692 px tall: checked by validate()). takeover: the whole canvas, until its close control is tapped. auto: sidebar when it fits, else takeover.",
           "enum": ["auto", "sidebar", "takeover"],
           "default": "auto"
+        }
+      }
+    },
+    "soil": {
+      "description": "How plant and soil pins' moisture is judged (docs/decisions.md D-086).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "description": "raw: on the current reading. plateau: the pilot rule, on the higher of the current reading and last night's plateau (the median of the readings from 03:00 to 06:30 local time), so an afternoon dip in the sun that recovers overnight is not called thirst; the current reading is used after a watering, or when the plateau is more than 30 h old or unknown.",
+          "enum": ["raw", "plateau"],
+          "default": "raw"
         }
       }
     },

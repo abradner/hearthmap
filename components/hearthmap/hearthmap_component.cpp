@@ -20,6 +20,7 @@
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
 #include "hearthmap_gen/photos.h"
+#include "local_offset.h"
 #include "present_plan.h"
 #include "psram_memory.h"
 #include "readings_ingest.h"
@@ -667,6 +668,16 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
     history.columns = this->screen_->history_columns();
     // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
     history.utc_offset_seconds = ESPTime::timezone_offset();
+  }
+  // The soil rule's plateau windows (D-086), each night in the offset in force that night: no
+  // windows (so no plateau, and the live reading judged) until the clock is valid.
+  if (this->pipeline_->config().soil.rule == hm::SoilRule::Plateau &&
+      this->clock_->now().is_valid()) {
+    history.mornings = hm::morning_windows(now, [](hm::Timestamp t) -> int32_t {
+      const ESPTime lt = ESPTime::from_epoch_local(static_cast<time_t>(t));
+      return utc_offset_from_local_fields(t, lt.year, lt.month, lt.day_of_month, lt.hour, lt.minute,
+                                          lt.second);
+    });
   }
   this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
   this->connected_ = connected;

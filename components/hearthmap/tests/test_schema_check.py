@@ -94,6 +94,9 @@ def _mutations(example):
     yield m(lambda d: d.update(detail={"presentation": "floating"}))
     yield m(lambda d: d.update(detail={"presentation": None}))
     yield m(lambda d: d.update(detail={"mode": "auto"}))  # additionalProperties false
+    yield m(lambda d: d.update(soil={"rule": "plateau"}))  # D-086
+    yield m(lambda d: d.update(soil={"rule": "median"}))
+    yield m(lambda d: d.update(soil={"window": 3}))
 
 
 def test_verdicts_match_reference_validator(gen, schema, example):

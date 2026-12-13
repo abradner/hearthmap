@@ -90,6 +90,22 @@ def test_detail_presentation_is_emitted_as_written_and_defaults_from_the_schema(
     assert "c.detail.presentation = DetailPresentation::Takeover;" in src
 
 
+def test_soil_rule_is_emitted_as_written_and_defaults_from_the_schema(gen, schema, minimal):  # D-086
+    import copy
+
+    src = gen.emit_config_source(minimal, schema, "m.json").source
+    assert "c.soil.rule = SoilRule::Raw;" in src
+    for value, enumerator in (("plateau", "Plateau"), ("raw", "Raw")):
+        doc = copy.deepcopy(minimal)
+        doc["soil"] = {"rule": value}
+        src = gen.emit_config_source(doc, schema, "m.json").source
+        assert f"c.soil.rule = SoilRule::{enumerator};" in src
+    s = copy.deepcopy(schema)
+    s["$defs"]["soil"]["properties"]["rule"]["default"] = "plateau"
+    src = gen.emit_config_source(minimal, s, "m.json").source
+    assert "c.soil.rule = SoilRule::Plateau;" in src
+
+
 def test_explicit_values_win_over_defaults(gen, schema, example):
     src = gen.emit_config_source(example, schema, "e.json").source
     assert "c.canvas.map_area = CanvasRect{40, 76, 864, 720};" in src
