@@ -836,3 +836,65 @@ TEST_CASE("the rule is about the dry side: a dry live reading after a too-wet ni
   CHECK(*basil.primary.value == doctest::Approx(basil.primary.band->comfort_min));
   CHECK(basil.soil->from_plateau);
 }
+
+TEST_CASE("after a reboot, a pot whose history is still arriving raises no dry flag on its own") {
+  // A reboot at 15:00: basil's ring holds only the live 15 % (its week comes from the seed). The
+  // embedder marks the series pending until its seed has answered or the wait has timed out.
+  Flat f;
+  HistorySeries* series = nullptr;
+  for (HistorySeries& s : f.h.series) {
+    if (s.pin == f.basil && s.role == Role::Moisture) series = &s;
+  }
+  REQUIRE(series != nullptr);
+  std::vector<HistoryCode> fresh(HistoryRing::storage_size(kDefaultHistoryBuckets));
+  series->ring = HistoryRing(fresh.data(), kDefaultHistoryBuckets, kBucket);
+  series->ring.observe(f.now, 0.15);
+  series->pending = true;
+  const std::size_t kitchen = room_index(f.c, "kitchen");
+  auto listed = [&](const ViewModel& vm) {
+    for (const HudItem& item : vm.hud.items) {
+      if (item.pin_index == f.basil) return true;
+    }
+    return false;
+  };
+  SUBCASE("before seeding: shown, not flagged") {
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    const PinView& basil = vm.pins[f.basil];
+    REQUIRE(basil.soil);
+    CHECK(basil.soil->held);
+    CHECK(basil.primary.severity == Severity::Ok);
+    CHECK(*basil.primary.value == doctest::Approx(0.85));  // the reading is still shown
+    CHECK_FALSE(listed(vm));
+    CHECK(vm.rooms[kitchen].pulse == Severity::Ok);
+    // Lavender, whose history is complete, still warns: only the pending series is held.
+    CHECK(vm.pins[f.lavender].primary.severity == Severity::Warn);
+    // The raw rule holds nothing (positive control for the flag itself).
+    const ViewModel raw = f.build(SoilRule::Raw);
+    CHECK(raw.pins[f.basil].primary.severity == Severity::Warn);
+  }
+  SUBCASE("seeded: judged on the plateau it brought") {
+    for (Timestamp t = at(0, 0); t < f.now - f.now % kBucket; t += kBucket) {
+      series->ring.seed(f.now, t, kBucket, 0.45 - dip(t, 0.30));
+    }
+    series->pending = false;
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    CHECK_FALSE(vm.pins[f.basil].soil->held);
+    CHECK(vm.pins[f.basil].soil->from_plateau);
+    CHECK(vm.pins[f.basil].primary.severity == Severity::Ok);
+  }
+  SUBCASE("timed out with no seed: the live reading is judged") {
+    series->pending = false;
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    CHECK_FALSE(vm.pins[f.basil].soil->held);
+    CHECK(vm.pins[f.basil].primary.severity == Severity::Warn);
+    CHECK(listed(vm));
+    CHECK(vm.rooms[kitchen].pulse == Severity::Warn);
+  }
+  SUBCASE("pending but too wet: the wet side is never held") {
+    f.c.pins[f.basil].calibration->happy_max = 90.0;
+    f.readings.by_entity["sensor.example_basil_moisture"] = value_reading(97.0, f.now, "%");
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    CHECK_FALSE(vm.pins[f.basil].soil->held);
+    CHECK(vm.pins[f.basil].primary.severity != Severity::Ok);
+  }
+}

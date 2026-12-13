@@ -155,6 +155,13 @@ const HistoryRing* History::find(std::size_t pin, Role role) const {
   return nullptr;
 }
 
+bool History::pending(std::size_t pin, Role role) const {
+  for (const HistorySeries& s : series) {
+    if (s.pin == pin && s.role == role) return s.pending;
+  }
+  return false;
+}
+
 HistoryRing* History::find(std::size_t pin, Role role) {
   for (HistorySeries& s : series) {
     if (s.pin == pin && s.role == role && s.ring.attached()) return &s.ring;

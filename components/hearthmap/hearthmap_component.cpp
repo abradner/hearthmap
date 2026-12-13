@@ -1248,6 +1248,12 @@ void HearthmapComponent::start_history_() {
       static_cast<unsigned>(rings - plants), static_cast<unsigned>(bytes));
 #ifdef HEARTHMAP_HISTORY_SEED  // `history_seed: true`, the default
   this->seeder_ = std::make_unique<HistorySeeder>(this->seed_targets_.size());
+  // The plateau rule (D-086): until a pot's history has arrived, its live reading alone does not
+  // call it dry (core holds that verdict for a pending series); seed_history_step_() ends it.
+  if (config.soil.rule == hm::SoilRule::Plateau && plants > 0) {
+    this->seed_hold_ = SeedHold(true);
+    for (hm::HistorySeries& s : this->history_.series) s.pending = s.role == hm::Role::Moisture;
+  }
 #endif
 }
 
@@ -1268,10 +1274,9 @@ void HearthmapComponent::seed_history_step_() {
   if (!this->seeder_) return;
   const uint32_t now_ms = millis();
   const bool before = this->seeder_->in_round();
+  const bool api_connected = api::global_api_server->is_connected_with_state_subscription();
   // No round without a valid clock: the request's times come from it.
-  this->seeder_->set_connected(api::global_api_server->is_connected_with_state_subscription() &&
-                                   this->clock_->now().is_valid(),
-                               now_ms);
+  this->seeder_->set_connected(api_connected && this->clock_->now().is_valid(), now_ms);
   if (this->seeder_->in_round() && !before) {
     this->seed_ok_ = 0;
     this->seed_buckets_ = 0;
@@ -1309,6 +1314,13 @@ void HearthmapComponent::seed_history_step_() {
                static_cast<unsigned>(this->seed_ok_), static_cast<unsigned>(this->seed_buckets_),
                static_cast<unsigned>(this->seed_empty_), static_cast<unsigned>(this->seed_failed_));
       break;
+  }
+  // The hold on dry verdicts (D-086) ends with the first round, or kSeedHoldMs after the API
+  // first connected: every pot is judged from then on, history or not.
+  if (this->seed_hold_.update(api_connected,
+                              this->seeder_->rounds() > 0 && !this->seeder_->in_round(), now_ms)) {
+    for (hm::HistorySeries& s : this->history_.series) s.pending = false;
+    this->dirty_ = true;
   }
 #endif
 }
@@ -1362,6 +1374,14 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
   const std::optional<std::size_t> target = this->seeder_->on_reply(call_id, millis());
   if (!target) return;
   const char* entity = this->seed_targets_[*target].entity;
+  // Answered, whatever the answer: this series' dry verdict waits no longer (D-086).
+  for (hm::HistorySeries& s : this->history_.series) {
+    if (s.pin == this->seed_targets_[*target].pin && s.role == this->seed_targets_[*target].role &&
+        s.pending) {
+      s.pending = false;
+      this->dirty_ = true;
+    }
+  }
   if (!response.is_success()) {
     ++this->seed_failed_;
     const StringRef& err = response.get_error_message();

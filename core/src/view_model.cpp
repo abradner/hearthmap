@@ -78,6 +78,14 @@ std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t i
     r.from_plateau = false;
     r.effective = r.live;
   }
+  // A pot whose history is still arriving (after a reboot, before its seed) is not called dry on
+  // its live reading alone: the verdict is held until the history arrives or the wait ends.
+  if (!r.from_plateau && a.freshness == Freshness::Fresh && a.value && a.band &&
+      *a.value > a.band->comfort_max && a.severity != Severity::Ok && source.history != nullptr &&
+      source.history->pending(index, Role::Moisture)) {
+    a.severity = Severity::Ok;
+    r.held = true;
+  }
   return r;
 }
 
@@ -117,6 +125,7 @@ void build_hud(const Config& config, const std::vector<PinView>& pins, Hud& hud)
   }
   hud.items.reserve(plants);
   for (const auto& pv : pins) {
+    if (pv.soil && pv.soil->held) continue;  // its dry verdict waits for its history (D-086)
     if (auto item = hud_candidate(config, pv.pin_index, pv.primary)) hud.items.push_back(*item);
   }
   // Danger before Warn, then thirst descending, ties in config order (the order collected).

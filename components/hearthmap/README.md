@@ -137,7 +137,11 @@ config is proven to be refused, and the example proven to load.
 - **Soil rule** (D-086): with the config's `soil.rule: plateau` each plant and soil pin is judged
   on the higher of its reading and last night's plateau (03:00 to 06:30 in the panel's time zone,
   taken from the `time_id` source's zone for each night, so a daylight-saving night gets its own
-  offset). Nothing is judged on a plateau until the clock is valid.
+  offset). Nothing is judged on a plateau until the clock is valid. After a boot, until a pot's
+  history has arrived from Home Assistant (its seed reply, the end of the first seeding round, or
+  3 minutes after the API connects, whichever is first), its live reading alone does not call it
+  dry: the detail shows the reading with "history loading", and the HUD and the room's pulse
+  leave it out (D-086).
 - **Feedback button** (D-086): `feedback: true` puts a "Wrong?" button on plant and soil details
   and creates two entities, no Home Assistant configuration needed: an event, "Plant feedback",
   whose event types are the plant and soil pins' ids (from the config, at build time; ESPHome's

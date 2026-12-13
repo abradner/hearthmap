@@ -110,6 +110,7 @@ std::string thirst_verdict(const Assessment& moisture) {
 
 std::string soil_note(const SoilRuleResult& soil) {
   if (!soil.effective || !soil.live) return "";
+  if (soil.held) return "history loading";
   const std::string now = std::to_string(moisture_percent(1.0 - *soil.live)) + "%";
   if (soil.from_plateau && soil.plateau) {
     const std::string night = std::to_string(moisture_percent(1.0 - *soil.plateau)) + "%";

@@ -2393,7 +2393,18 @@ daylight-saving change inside the window makes it an hour longer or shorter, and
 before keeps its own offset. On the panel the zone is ESPHome's (`ESPTime::from_epoch_local()`'s
 fields turned into an offset, `components/hearthmap/local_offset.h`, host-tested); the host
 uses a fixed offset. No windows (the panel's clock not valid yet): no P, the live reading is
-judged. A stale reading stays stale (E is not computed). (3) **Where it applies:**
+judged. A stale reading stays stale (E is not computed). **After a reboot** (added in review
+round 1): until a pot's history has arrived, every pot used to be judged on its live reading, so
+a reboot at 15:00 had sunny pots show thirsty, fill the HUD and pulse, then clear one by one as
+the seed came in, and a press in that minute recorded the live reading. Now, under the plateau
+rule with seeding on, every moisture series starts *pending* (`HistorySeries::pending`, set by
+the component, so core stays pure); while it is, a dry verdict reached on the live reading alone
+is held (`SoilRuleResult::held`: severity Ok, no pulse, no HUD row; the reading is still shown,
+in a neutral colour without "happy", with the note "history loading"; the record says
+`verdict=held`). The wet side is never held. A series stops pending when its own seed reply
+arrives (whatever it says), when the first seeding round is over, or 3 minutes after the API
+first connected (`SeedHold`, `kSeedHoldMs`, host-tested), whichever is first; it never pends
+again. With `history_seed: false` nothing pends. (3) **Where it applies:**
 `build_view_model()` re-judges each pot's primary assessment on E (`PinView::soil` carries the
 rule's result), **on the dry side only** (`judge_on_effective()`): only when the live reading is
 drier than the happy range, and then never wetter than the happy range's wet end. A pot whose

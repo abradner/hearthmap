@@ -24,7 +24,8 @@
 //   confused.
 // - rule: core's kSoilRuleVersion under the plateau rule, "raw" under the raw one.
 // - verdict: what the detail said: ok, soon (water soon), now (water now), wet (too wet), stale
-//   (no data), unjudged (the soil layer is disabled).
+//   (no data), unjudged (the soil layer is disabled), held (a dry verdict on the live reading
+//   held while the pot's history was still arriving after a reboot: e is then the live reading).
 // - e, now, p: moisture in percent of the pin's calibrated span (0 dry .. 100 wet, as the panel
 //   shows it): what the pin was judged on, the live reading, last night's plateau; "-" when
 //   there is none (a stale reading, no plateau, the raw rule).
@@ -88,6 +89,8 @@ inline std::size_t format_feedback_record(const hearthmap::Config& config,
   if (a.freshness == Freshness::Fresh && a.value) {
     if (!config.layer(Layer::Soil).enabled) {
       verdict = "unjudged";
+    } else if (pv.soil && pv.soil->held) {
+      verdict = "held";
     } else if (a.severity == Severity::Ok) {
       verdict = "ok";
     } else if (a.band && *a.value < a.band->comfort_min) {

@@ -191,6 +191,10 @@ TEST_CASE("the soil rule's note: live and last night when E came from the platea
   r.from_plateau = false;
   r.effective = 0.14;
   CHECK(soil_note(r) == "watered today");
+  r.watered_today = false;
+  r.held = true;  // history still arriving after a reboot: the dry verdict is held
+  CHECK(soil_note(r) == "history loading");
+  r.held = false;
   r.live.reset();
   r.effective.reset();
   CHECK(soil_note(r).empty());  // stale, even with a watering

@@ -271,6 +271,8 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   };
   std::vector<SeedTarget> seed_targets_;
   std::unique_ptr<HistorySeeder> seeder_;
+  /// Pots' dry verdicts held for their history after boot, under the plateau rule (D-086).
+  SeedHold seed_hold_;
   uint32_t seed_ok_ = 0;       ///< this round: plants seeded
   uint32_t seed_buckets_ = 0;  ///< this round: buckets filled
   uint32_t seed_failed_ = 0;

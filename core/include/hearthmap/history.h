@@ -151,6 +151,10 @@ struct HistorySeries {
   std::size_t pin = 0;  ///< into Config::pins
   Role role = Role::Moisture;
   HistoryRing ring;
+  /// Its past is still on its way (the panel: from boot until this series' seed has answered,
+  /// the first seeding round has ended, or the wait for it has timed out; D-086). The soil rule
+  /// then holds a dry-side verdict reached on the live reading alone. False where nothing seeds.
+  bool pending = false;
 };
 
 /// Every series of a config, in history_series() order. The embedder fills `series` with
@@ -160,6 +164,8 @@ struct History {
 
   /// The attached ring for (pin, role), else nullptr.
   const HistoryRing* find(std::size_t pin, Role role) const;
+  /// Whether the (pin, role) series is pending (HistorySeries::pending); false when there is none.
+  bool pending(std::size_t pin, Role role) const;
   HistoryRing* find(std::size_t pin, Role role);
 };
 

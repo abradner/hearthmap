@@ -75,6 +75,11 @@ struct SoilRuleResult {
   std::optional<double> effective;
   /// E came from P (P > live, and P was usable): the detail shows both.
   bool from_plateau = false;
+  /// Set by the view model, not by plateau_rule(): the pot's history is still arriving
+  /// (HistorySeries::pending) and its live reading alone would have called it dry, so that
+  /// verdict is held (severity Ok, no pulse, no HUD row) until the history arrives or the wait
+  /// for it ends. The reading itself is still shown.
+  bool held = false;
 };
 
 /// The rule over `ring` (the pot's moisture series) at `now`. `live`: the current reading's

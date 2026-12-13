@@ -2267,7 +2267,14 @@ struct Screen::Impl {
       // what E came from.
       o.soil_rule = config.soil.rule == SoilRule::Plateau;
       if (o.soil_rule && ov.pin_index < vm.pins.size() && vm.pins[ov.pin_index].soil) {
-        o.soil_note = soil_note(*vm.pins[ov.pin_index].soil);
+        const SoilRuleResult& soil = *vm.pins[ov.pin_index].soil;
+        o.soil_note = soil_note(soil);
+        // A dry verdict held for the pot's history (after a reboot): the percentage alone, in a
+        // neutral colour, never "happy" (as with a disabled layer, D-020).
+        if (soil.held && fresh && config.layer(Layer::Soil).enabled) {
+          o.verdict = std::to_string(moisture_percent(*prow->assessment.value)) + "%";
+          o.status_colour = theme::current().text_secondary;
+        }
       }
       if (vm.detail_feedback) o.feedback = static_cast<int>(*vm.detail_feedback);
     } else {

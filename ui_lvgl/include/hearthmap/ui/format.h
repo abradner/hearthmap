@@ -53,7 +53,9 @@ std::string thirst_verdict(const Assessment& moisture);
 /// The plateau soil rule's note under the moisture block (D-086), from PinView::soil. When E
 /// came from last night's plateau: "now 14%, last night 31%" (the live reading, then the
 /// plateau). A watering today: "watered today", or with the plateau "now 14%, night 31%,
-/// watered" (shorter, so it fits the sidebar's 312 px). Otherwise, and for a stale reading, "".
+/// watered" (shorter, so it fits the sidebar's 312 px). A dry verdict held while the pot's
+/// history is still arriving (SoilRuleResult::held): "history loading". Otherwise, and for a
+/// stale reading, "".
 /// Percentages as moisture_percent() rounds them. Only ASCII: the built-in font has nothing else.
 std::string soil_note(const SoilRuleResult& soil);
 

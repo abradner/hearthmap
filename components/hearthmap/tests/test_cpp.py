@@ -2157,6 +2157,28 @@ int main() {
   HistorySeeder none(0, t);
   none.set_connected(true, 0);
   CHECK(none.step(15000).kind == K::Done);
+  // SeedHold (D-086): held from boot; ends when the first round is over, or kSeedHoldMs after the
+  // API first connected, whichever comes first; reports the end once; never holds again.
+  {
+    SeedHold off(false);
+    CHECK(!off.holding() && !off.update(true, false, 0));
+    SeedHold h(true);
+    CHECK(h.holding());
+    CHECK(!h.update(false, false, 0xFFFFF000u));  // not connected: no clock runs
+    CHECK(!h.update(false, false, 0xFFFFF000u + kSeedHoldMs * 2));
+    CHECK(h.holding());
+    CHECK(!h.update(true, false, 0xFFFFFF00u));  // connected: the wait starts (and wraps)
+    CHECK(!h.update(false, false, 0xFFFFFF00u + kSeedHoldMs - 1));  // a disconnect stops nothing
+    CHECK(h.holding());
+    CHECK(h.update(true, false, 0xFFFFFF00u + kSeedHoldMs));
+    CHECK(!h.holding());
+    CHECK(!h.update(true, false, 0xFFFFFF00u + kSeedHoldMs + 1));  // once
+    SeedHold r(true);
+    CHECK(!r.update(true, false, 1000));
+    CHECK(r.update(true, true, 5000));  // the first round is over
+    CHECK(!r.holding());
+    CHECK(!r.update(true, false, 6000));
+  }
   std::printf("seed checks done, %d failures\n", failures);
   return failures == 0 ? 0 : 1;
 }
@@ -2682,6 +2704,14 @@ int main() {
         head + ";rule=raw;verdict=soon;e=18;now=18;p=-;happy_min=40;soon=30;dry=10;watered=0");
   r.by_entity["sensor.example_pot"].value = 4.0;
   CHECK(record(SoilRule::Raw, 0).find(";verdict=now;e=4;") != std::string::npos);
+  // History still arriving after a reboot (no plateau yet): the dry verdict is held, and says so.
+  r.by_entity["sensor.example_pot"].value = 18.0;
+  h.series[0].pending = true;
+  src.mornings = MorningWindows{};
+  CHECK(record(SoilRule::Plateau, 0).find(";verdict=held;e=18;now=18;p=-;") != std::string::npos);
+  h.series[0].pending = false;
+  CHECK(record(SoilRule::Plateau, 0).find(";verdict=soon;e=18;now=18;p=-;") != std::string::npos);
+  src.mornings = morning_windows_fixed(kNow, 0);
   r.by_entity["sensor.example_pot"].state = ReadingState::Unavailable;
   CHECK(record(SoilRule::Plateau, 0) ==
         head + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
