@@ -542,23 +542,45 @@ TEST_CASE("ring pieces: a ring starting or stopping rebuilds only the pieces who
 
 TEST_CASE("ring pieces: a ring shows only once every piece of its tile shows it") {
   // Stepped one unit at a time after a ring starts: whenever its marker shows, every piece of its
-  // tile shows a frame equal to the per-tile composition (with the new ring in it).
-  const Scene s = three_rings();
-  Fixture f(s, kMuch);
-  Scene first = s;
-  first.rings_on = {0, 1};
-  f.start(first);
-  f.layer->set_ring(2, true);
-  bool checked = false, more = true;
-  while (more) {
-    more = f.layer->prepare_step();
-    if (lv_obj_is_hidden(f.layer->ring_objects()[2])) continue;
-    checked = true;
-    std::size_t bad = 0;
-    CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
-    CHECK(bad == 0U);
+  // tile shows a frame equal to the per-tile composition (with the new ring in it), and not one
+  // step earlier. Two scenes: the last of three rings in a triangle, and a ring in the middle of
+  // the dense row, every piece of whose tile a neighbour already shows (so each of those pieces
+  // shows before the ring does, playing a set without it).
+  const std::vector<std::pair<Scene, std::size_t>> cases = {{three_rings(), 2}, {dense_row(), 3}};
+  for (const auto& c : cases) {
+    const Scene& s = c.first;
+    const std::size_t late = c.second;
+    CAPTURE(late);
+    Fixture f(s, kMuch);
+    Scene first = s;
+    first.rings_on.erase(std::find(first.rings_on.begin(), first.rings_on.end(), late));
+    f.start(first);
+    f.layer->set_ring(late, true);
+    bool checked = false, more = true;
+    std::size_t steps = 0, hidden_steps = 0;
+    while (more) {
+      more = f.layer->prepare_step();
+      ++steps;
+      // Shown means every piece of its tile plays a set built while it pulsed.
+      bool all_current = true;
+      for (std::size_t n : f.layer->pieces_of_ring(late)) {
+        const PulsePieceView v = f.layer->piece_view(n);
+        all_current = all_current && v.shown;
+      }
+      if (lv_obj_is_hidden(f.layer->ring_objects()[late])) {
+        ++hidden_steps;
+        continue;
+      }
+      checked = true;
+      CHECK(all_current);
+      std::size_t bad = 0;
+      CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
+      CHECK(bad == 0U);
+    }
+    CHECK(checked);
+    CHECK(hidden_steps > 2U);  // it waited while its pieces were built
+    CHECK(hidden_steps < steps);
   }
-  CHECK(checked);
 }
 
 TEST_CASE("ring pieces: a ring left waiting for memory rebuilds nothing") {

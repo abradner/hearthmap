@@ -31,6 +31,21 @@ using namespace hearthmap::host::test;
 
 namespace {
 
+/// The ring pieces shown (their images, in ScreenWidgets::ring_pulse) that meet `a`.
+std::size_t shown_ring_pieces_meeting(const ui::ScreenWidgets& w, const lv_area_t& a) {
+  std::size_t n = 0;
+  const std::uint32_t count = lv_obj_get_child_count(w.ring_pulse);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    lv_obj_t* img = lv_obj_get_child(w.ring_pulse, static_cast<std::int32_t>(i));
+    lv_area_t c;
+    lv_obj_get_coords(img, &c);
+    if (!lv_obj_is_hidden(img) && c.x1 <= a.x2 && a.x1 <= c.x2 && c.y1 <= a.y2 && a.y1 <= c.y2) {
+      ++n;
+    }
+  }
+  return n;
+}
+
 /// Writes what it is given into `panel` (screen RGB565, stride 1280): one push per call.
 struct PanelPresenter final : ui::Presenter {
   std::uint16_t* panel = nullptr;
@@ -366,14 +381,8 @@ TEST_CASE(
           ++under_card;
         }
       }
-      for (lv_obj_t* ring : w.pin_pulse) {
-        lv_area_t a;
-        lv_obj_get_coords(ring, &a);
-        if (!lv_obj_is_hidden(ring) && a.x1 <= card.x2 && card.x1 <= a.x2 && a.y1 <= card.y2 &&
-            card.y1 <= a.y2) {
-          ++rings_under_card;
-        }
-      }
+      // Ring pieces drawn under it (shown images; a ring's marker draws nothing, D-085).
+      rings_under_card += shown_ring_pieces_meeting(w, card);
     }
   }
   // The premises: the card was open with pulsing rings under it, and the graph was redrawn.
@@ -635,14 +644,8 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
       }
     }
     if (ph == &r.steady) {
-      for (lv_obj_t* ring : w.pin_pulse) {
-        lv_area_t a;
-        lv_obj_get_coords(ring, &a);
-        if (!lv_obj_is_hidden(ring) && a.x1 <= card_area.x2 && card_area.x1 <= a.x2 &&
-            a.y1 <= card_area.y2 && card_area.y1 <= a.y2) {
-          ++r.rings_under_card;
-        }
-      }
+      // Ring pieces drawn under it (shown images; a ring's marker draws nothing, D-085).
+      r.rings_under_card += shown_ring_pieces_meeting(w, card_area);
       if (t + kTickMs >= 3008) {
         // The last steady step. Which shown rings stop together, decided here from geometry: a
         // piece lies inside the tile of every ring that holds it, rings holding one piece are

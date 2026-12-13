@@ -2453,7 +2453,11 @@ manual worker (held 3.81 MB against a need of 2.69, within the job's 1.57) and t
 within the need once it is polled back; 18 pins in a cluster are counted as crowded and the
 need is still the measured peak (red when `planned()` lists past the limit); a ring stopping and starting rebuilds exactly
 the pieces it reaches and frees exactly those only its tile held, with nothing else captured, and
-stays hidden until every piece shows it; a ring left waiting for memory captures nothing.
+stays hidden until every piece shows it (stepped a unit at a time, in two scenes: the last of
+three rings, and a ring in the middle of the dense row whose every piece a neighbour already
+shows; red when `ring_ready()` ignores `current`); a ring admitted from the waiting list is
+captured exactly once per piece of its tile and nowhere else (`screen_test.cpp`); a ring left
+waiting for memory captures nothing.
 `host/tests/present_table_test.cpp` "plant rows: every ring pixel's frames are stored once"
 (red on the per-tile code: ring units 276,480 px against a union of 176,128, need at /2
 18,000,896 bytes against 12,334,224). Every test written for this was seen to fail on a mutation

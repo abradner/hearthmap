@@ -1585,19 +1585,22 @@ TEST_CASE("a diagonal wall's pulse is cut into small pieces, so it never invalid
 
 namespace {
 
-// Pixels of the framebuffer inside `tile`'s area whose distance from (cx, cy) is below `inner` or
-// above `outer`, with the ring pieces shown and with them hidden: they must be equal.
+// Pixels of the framebuffer inside pin `pin`'s ring tile whose distance from (cx, cy) is below
+// `inner` or above `outer`, with that ring's pieces shown and with them hidden (only them: any
+// other ring's pieces stay): they must be equal.
 struct TileDiff {
   std::size_t compared = 0, differ = 0, ring_differ = 0;
 };
-TileDiff diff_without_tile(Rig& rig, lv_obj_t* tile, float cx, float cy, float inner, float outer) {
+TileDiff diff_without_tile(Rig& rig, std::size_t pin, float cx, float cy, float inner,
+                           float outer) {
   lv_area_t a;
-  lv_obj_get_coords(tile, &a);
-  // The ring is drawn by its tile's pieces (D-085): hide them all, in their container.
-  tile = rig.w().ring_pulse;
+  lv_obj_get_coords(rig.w().pin_pulse[pin], &a);
+  // The ring is drawn by the pieces of its tile (D-085).
+  const std::vector<lv_obj_t*> pieces = rig.screen->pulse_ring_pieces(pin);
+  REQUIRE_FALSE(pieces.empty());
   rig.display.render();
   const std::vector<std::uint16_t> with = rig.display.framebuffer();
-  lv_obj_set_hidden(tile, true);
+  for (lv_obj_t* p : pieces) lv_obj_set_hidden(p, true);
   rig.display.render();
   const std::vector<std::uint16_t>& without = rig.display.framebuffer();
   TileDiff d;
@@ -1614,7 +1617,7 @@ TileDiff diff_without_tile(Rig& rig, lv_obj_t* tile, float cx, float cy, float i
       d.differ += with[i] != without[i] ? 1U : 0U;
     }
   }
-  lv_obj_set_hidden(tile, false);
+  for (lv_obj_t* p : pieces) lv_obj_set_hidden(p, false);
   return d;
 }
 
@@ -1629,13 +1632,12 @@ TEST_CASE("a ring sprite shows exactly what lies under it, plus the ring, and fo
   rig.show(vm);
   rig.display.set_time_ms(500);
   rig.display.run_timers();
-  const auto& w = rig.w();
   const CanvasRect& a = rig.config.canvas.map_area;
   const float cx = static_cast<float>(a.x) + 0.25f * static_cast<float>(a.width);
   const float cy = static_cast<float>(a.y) + 0.25f * static_cast<float>(a.height);
   // Inside 22 px is the pin; beyond 57 px nothing of the ring reaches. Both must match LVGL's own
   // drawing exactly (the pin, its value pill and badge, the map); between them the ring shows.
-  TileDiff d = diff_without_tile(rig, w.pin_pulse[0], cx, cy, 22.0f, 57.0f);
+  TileDiff d = diff_without_tile(rig, 0, cx, cy, 22.0f, 57.0f);
   CHECK(d.compared > 1000);
   CHECK(d.differ == 0);
   CHECK(d.ring_differ > 50);
@@ -1648,7 +1650,7 @@ TEST_CASE("a ring sprite shows exactly what lies under it, plus the ring, and fo
   }
   rig.display.set_time_ms(600);
   rig.display.run_timers();
-  d = diff_without_tile(rig, w.pin_pulse[0], cx, cy, 22.0f, 57.0f);
+  d = diff_without_tile(rig, 0, cx, cy, 22.0f, 57.0f);
   CHECK(d.differ == 0);
 }
 
@@ -3096,14 +3098,16 @@ TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of ring
 
   // D stops; W gets its memory. The pieces B's tile shares with W's must be recomposed too, or
   // W never shows (a ring shows only once every piece of its tile shows it, D-085); W's own
-  // pieces are built; nothing outside W's tile is captured.
+  // pieces are built; nothing outside W's tile is captured: exactly one capture per piece of
+  // W's tile (every one of them draws W now), and none of B's pieces outside it.
   const std::uint32_t before = rig.screen->pulse_counters().captures;
   danger(3, false);
   rig.show(vm);
   const PulseCounters pc = rig.screen->pulse_counters();
   CHECK(pc.rings_shown == 2);
-  CHECK(pc.captures - before >= 2);
-  CHECK(pc.captures - before <= rig.screen->pulse_ring_pieces(1).size());
+  const std::size_t w_pieces = rig.screen->pulse_ring_pieces(1).size();
+  REQUIRE(w_pieces >= 2U);  // W's tile is cut by B's: shared pieces and its own
+  CHECK(pc.captures - before == w_pieces);
   const char* why = "";
   const bool ok = rig.screen->verify_pulse_frames(&why);
   INFO(std::string(why));
