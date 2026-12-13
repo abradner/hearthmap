@@ -445,6 +445,8 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   due_.reserve(2 * present_slots());
   due_out_.reserve(due_.capacity());
   still_.reserve(pieces_.size() + 1U);
+  groups_.reserve(pieces_.size());
+  group_pieces_.reserve(pieces_.size());
   marked_.assign(pieces_.size(), 0);
   capture_hidden_.reserve(pins_.size() + 16);
   // Staging for captures, the largest unit's size, in any layer's cut (a cell only shrinks from
@@ -1204,6 +1206,7 @@ void PulseLayer::update_visibility() {
   };
   for (RingPiece& p : pieces_) apply(p.t);
   for (Cell& c : cells_) apply(c.t);
+  find_groups();
   for (std::size_t i = 0; i < rings_.size() && i < ring_marker_.size(); ++i) {
     const bool vis = rings_[i].vis;
     if (lv_obj_is_hidden(ring_marker_[i]) == vis) lv_obj_set_hidden(ring_marker_[i], !vis);
@@ -1743,7 +1746,7 @@ PulseLayer::ComposeIn PulseLayer::tile_inputs(Tile& t) {
                    c != nullptr ? &c->refs : none};
 }
 
-void PulseLayer::show_frame(Tile& t, int index) {
+void PulseLayer::show_frame(Tile& t, int index, bool invalidate) {
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
   const std::uint16_t* frame = t.shown.frames() + static_cast<std::size_t>(index) * px;
   t.shown_index = index;
@@ -1773,7 +1776,39 @@ void PulseLayer::show_frame(Tile& t, int index) {
     return;
   }
   point(t, frame);
-  invalidate_tile(t);
+  if (invalidate) invalidate_tile(t);
+}
+
+void PulseLayer::find_groups() {
+  // Every shown piece, joined to the pieces of every shown ring whose tile holds it, and so on:
+  // a group is what must change frame in one tick for no ring to show two moments.
+  groups_.clear();
+  group_pieces_.clear();
+  std::fill(marked_.begin(), marked_.end(), std::uint8_t{0});
+  for (std::size_t s = 0; s < pieces_.size(); ++s) {
+    if (marked_[s] != 0U || !tile_shown(pieces_[s].t)) continue;
+    Group g;
+    g.first = group_pieces_.size();
+    g.box = pieces_[s].t.area;
+    marked_[s] = 1;
+    group_pieces_.push_back(s);
+    for (std::size_t at = g.first; at < group_pieces_.size(); ++at) {
+      for (std::size_t j : pieces_[group_pieces_[at]].cover) {
+        if (!rings_[j].vis) continue;
+        for (std::size_t n : rings_[j].pieces) {
+          if (marked_[n] != 0U || !tile_shown(pieces_[n].t)) continue;
+          marked_[n] = 1;
+          group_pieces_.push_back(n);
+          const lv_area_t& a = pieces_[n].t.area;
+          g.box = {std::min(g.box.x1, a.x1), std::min(g.box.y1, a.y1), std::max(g.box.x2, a.x2),
+                   std::max(g.box.y2, a.y2)};
+        }
+      }
+    }
+    g.count = group_pieces_.size() - g.first;
+    groups_.push_back(g);
+  }
+  if (next_group_ >= groups_.size()) next_group_ = 0;
 }
 
 void PulseLayer::finish_job() {
@@ -1986,11 +2021,12 @@ void PulseLayer::tick(std::uint32_t now_ms) {
   // kMaxInvalidationsPerTick views are invalidated per tick, the rest show their frame one tick
   // (16 ms) later. Deferred (presented) frames have no such limit.
   std::uint32_t invalidations = 0;
-  auto step = [this, now_ms, &invalidations](Tile& t, bool count_dropped) {
+  const std::uint32_t cap = budget_.max_invalidations;
+  auto step = [this, now_ms, &invalidations, cap](Tile& t, bool count_dropped) {
     if (t.shown.count == 0 || t.hidden || !tile_shown(t)) return;
     // An area per shown view (D-070): a unit whose views do not all fit this tick waits, with
     // its frame unchanged, for the next.
-    if (!defer_ && invalidations + t.pieces > kMaxInvalidationsPerTick) return;
+    if (!defer_ && invalidations + t.pieces > cap) return;
     const std::uint32_t fm = t.shown.frame_ms;
     const int index = frame_index(t, now_ms);
     if (index < 0) {
@@ -2008,7 +2044,45 @@ void PulseLayer::tick(std::uint32_t now_ms) {
     show_frame(t, index);
     invalidations += defer_ ? 1U : static_cast<std::uint32_t>(t.pieces);
   };
-  for (RingPiece& p : pieces_) step(p.t, false);
+  if (defer_) {
+    for (RingPiece& p : pieces_) step(p.t, false);
+  } else {
+    // Undeferred, ring pieces move a group at a time (D-085): every piece of a group whose frame
+    // changed is pointed at it and the group's box is invalidated once, so no ring shows pieces
+    // of two moments (every piece plays at phase 0: a group's pieces change together). Groups
+    // that do not fit this tick wait whole, and the next tick starts with the first of them, so
+    // every group takes its turn.
+    const std::size_t ng = groups_.size(), start = next_group_;
+    for (std::size_t i = 0; i < ng; ++i) {
+      const std::size_t gi = (start + i) % ng;
+      const Group& g = groups_[gi];
+      bool changed = false;
+      for (std::size_t m = g.first; m < g.first + g.count; ++m) {
+        const Tile& t = pieces_[group_pieces_[m]].t;
+        if (t.shown.count == 0 || t.hidden) continue;
+        const int index = frame_index(t, now_ms);
+        changed = changed || (index >= 0 && index != t.shown_index);
+      }
+      if (!changed) continue;
+      if (invalidations + 1U > cap) {
+        next_group_ = gi;
+        break;
+      }
+      for (std::size_t m = g.first; m < g.first + g.count; ++m) {
+        Tile& t = pieces_[group_pieces_[m]].t;
+        if (t.shown.count == 0 || t.hidden) continue;
+        const int index = frame_index(t, now_ms);
+        if (index < 0) {
+          ++stats_.not_ready;
+          continue;
+        }
+        t.shown_ms = now_ms;
+        if (index != t.shown_index) show_frame(t, index, false);
+      }
+      if (alive_ && ring_box_ != nullptr) lv_obj_invalidate_area(ring_box_, &g.box);
+      ++invalidations;
+    }
+  }
   for (Cell& c : cells_) {
     if (cell_live(c)) step(c.t, true);
   }

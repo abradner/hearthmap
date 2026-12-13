@@ -90,7 +90,8 @@ struct Fixture {
   std::vector<lv_obj_t*> pins;
   std::unique_ptr<PulseLayer> layer;
 
-  Fixture(const Scene& s, std::size_t memory, std::uint32_t min_divisor = 1) {
+  Fixture(const Scene& s, std::size_t memory, std::uint32_t min_divisor = 1,
+          std::uint32_t max_invalidations = PulseLayer::kMaxInvalidationsPerTick) {
     map = lv_obj_create(display.screen());
     lv_obj_remove_style_all(map);
     lv_obj_set_pos(map, kMapAt.x, kMapAt.y);
@@ -108,6 +109,7 @@ struct Fixture {
     PulseBudget b;
     b.memory_bytes = memory;
     b.min_divisor = min_divisor;
+    b.max_invalidations = max_invalidations;
     layer = std::make_unique<PulseLayer>(map, kMapAt, kMapSize, s.rooms, s.pins, pins, b,
                                          cpu_sprite_composer(), s.layers);
     lv_obj_update_layout(display.screen());
@@ -774,4 +776,76 @@ TEST_CASE("ring pieces: a refused first build of a piece hides only the rings th
     CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[2]));
   }
   REQUIRE(set_bulk_memory(nullptr));
+}
+
+namespace {
+/// The frame a shown piece's image points at now, or -1 (not shown, no frames).
+int shown_frame(const Fixture& f, std::size_t piece) {
+  const PulsePieceView v = f.layer->piece_view(piece);
+  if (!v.shown || v.frames == nullptr || v.image == nullptr) return -1;
+  const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(v.image));
+  if (dsc == nullptr || dsc->data == nullptr) return -1;
+  const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+  const auto* at = reinterpret_cast<const std::uint16_t*>(dsc->data);
+  return static_cast<int>(static_cast<std::size_t>(at - v.frames) / px);
+}
+}  // namespace
+
+TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece falls behind") {
+  // Without a presenter the layer invalidates the pieces itself, at most
+  // kMaxInvalidationsPerTick areas a tick (LVGL keeps 32). The dense row's six rings share
+  // their pieces (one group, more pieces than a tick's areas), and ten rings stand apart below
+  // it. Every piece changes frame at the same moment (all play at phase 0). At every tick every
+  // shown ring's pieces show the same frame, and every piece shows the clock's frame within a
+  // tick of its frame boundary; then again with the cap at 4 areas, below the 11 groups, so
+  // groups take turns.
+  Scene s = dense_row();
+  for (int j = 2; j < 4; ++j) {
+    for (int i = 0; i < 5; ++i) {
+      s.rings_on.push_back(s.pins.size());
+      s.pins.push_back(lv_point_t{64 + 128 * i, 60 + 120 * j});
+    }
+  }
+  for (const std::uint32_t cap : {PulseLayer::kMaxInvalidationsPerTick, 4U}) {
+    CAPTURE(cap);
+    Fixture f(s, kMuch, 1, cap);
+    f.start(s);
+    REQUIRE(f.stats().rings_shown == s.rings_on.size());
+    f.layer->set_defer(false);
+    std::size_t shown_pieces = 0;
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      shown_pieces += f.layer->piece_view(i).shown ? 1U : 0U;
+    }
+    REQUIRE(shown_pieces > PulseLayer::kMaxInvalidationsPerTick + 10U);  // the cap binds
+    std::size_t split = 0;
+    std::uint32_t worst_lag = 0;
+    std::vector<std::uint32_t> since(f.layer->piece_count(), 0);  // ticks since it matched
+    const std::uint32_t t0 = 2000;
+    for (std::uint32_t t = t0; t < t0 + 3U * PulseLayer::kCycleMs; t += PulseLayer::kTickMs) {
+      f.display.set_time_ms(t);
+      f.layer->tick(t);
+      for (std::size_t r : s.rings_on) {
+        int frame = -2;
+        for (std::size_t n : f.layer->pieces_of_ring(r)) {
+          const int k = shown_frame(f, n);
+          if (k < 0) continue;
+          if (frame == -2) frame = k;
+          split += k != frame ? 1U : 0U;
+        }
+      }
+      const std::uint32_t want = (t % PulseLayer::kCycleMs) / PulseLayer::kRingFrameMs;
+      for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+        const int k = shown_frame(f, i);
+        if (k < 0) continue;
+        since[i] = static_cast<std::uint32_t>(k) == want ? 0U : since[i] + 1U;
+        if (t > t0) worst_lag = std::max(worst_lag, since[i]);
+      }
+      f.display.render();  // LVGL's refresh empties its list of areas
+    }
+    MESSAGE("cap " << cap << ": worst lag " << worst_lag << " ticks");
+    CHECK(split == 0U);
+    // A frame lasts two or three ticks (33 ms against 16): with room for every group a piece
+    // matches the clock at once; taking turns, within the ticks the groups need to go round.
+    CHECK(worst_lag <= (cap >= 11U ? 0U : 2U));
+  }
 }

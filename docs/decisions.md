@@ -2330,6 +2330,20 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
 - **A ring appears whole**: it shows once every piece of its tile plays a set built or kept while
   it pulsed (`ring_ready()`); a piece shows while a shown ring's tile holds it. Outline cells
   are cut against the shown rings' tiles, which their pieces fill exactly, as before.
+- **Undeferred, a ring moves whole** (`tick()`, `find_groups()`): without a presenter (the
+  host's default, and the panel's fallback with no frame player) the layer invalidates what it
+  shows, at most `PulseBudget::max_invalidations` (20) areas a tick, as before. Per piece that cap
+  bound at once (every piece changes frame at the same moment, all at phase 0) and was walked from
+  piece 0: pieces of one ring showed two moments for a tick, and the last pieces always waited.
+  Now the shown pieces are kept in groups (the pieces of shown rings joined through shared
+  pieces, found whenever visibility changes); a group whose frame changed is pointed at it whole
+  and its box invalidated as one area, groups that do not fit wait whole, and the next tick
+  starts with the first of them. A group's box repaints the pixels between its pieces too (map,
+  outlines under rings that do not pulse), which LVGL renders from the scene. Guard:
+  `pulse_pieces_test.cpp`, the dense row and ten rings apart, undeferred: no ring's pieces show
+  two frames at any tick (2,610 splits before), every piece shows the clock's frame at once with
+  room for every group and within two ticks at a cap of 4 areas (32 ticks when every tick starts
+  at the first group).
 - **A ring stops whole** (`freeze_group()`): D-082's freeze rule (a piece the open detail
   reaches stays on its frame) now stops every piece of every shown ring whose tile holds that
   piece, and so on through those rings' pieces (a shared piece cannot animate one ring and hold

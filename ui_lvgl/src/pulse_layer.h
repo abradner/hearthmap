@@ -52,6 +52,9 @@ struct PulseBudget {
   std::uint32_t min_divisor = 1;        ///< keep at most 1/N of the frames (1, 2, 4 or 8)
   /// Where tables and frames are computed (D-069); nullptr: inline, in prepare_step() slices.
   Worker* worker = nullptr;
+  /// Areas tick() invalidates at most per tick when undeferred (LVGL keeps 32 and repaints the
+  /// whole screen past that). Tests lower it to make groups take turns.
+  std::uint32_t max_invalidations = 20;
 };
 
 struct PulseStats {
@@ -574,7 +577,9 @@ class PulseLayer {
   bool cell_live(const Cell& c) const { return !c.gone && cell_active(c); }
   /// Every cell of the room has frames.
   bool room_ready(const Room& r) const;
-  void show_frame(Tile& t, int index);
+  /// Points the unit at frame `index`; undeferred it is invalidated too unless `invalidate` is
+  /// false (the caller invalidates a whole group's box).
+  void show_frame(Tile& t, int index, bool invalidate = true);
   /// The frame of the unit's set for `now_ms`; -1 when the set is not complete or the index
   /// would fall outside it (never shown: counted as not ready).
   int frame_index(const Tile& t, std::uint32_t now_ms) const;
@@ -614,6 +619,17 @@ class PulseLayer {
   Worker* worker_ = nullptr;
   BulkVector<RingRef> no_rings_;  ///< a cell's (empty) ring list, for tile_inputs()
   Job job_;
+  /// The shown ring pieces in groups that change frame together (update_visibility()): the
+  /// pieces of shown rings joined through shared pieces. Undeferred, tick() moves a group whole
+  /// with one invalidation of its box, and the groups take turns past the cap (D-085).
+  struct Group {
+    std::size_t first = 0, count = 0;  ///< into group_pieces_
+    lv_area_t box{};                   ///< screen px
+  };
+  BulkVector<Group> groups_;              ///< reserved once
+  BulkVector<std::size_t> group_pieces_;  ///< reserved once
+  std::size_t next_group_ = 0;            ///< where tick() starts: the first left waiting
+  void find_groups();
   BulkVector<Still> still_;          ///< freeze_group()'s answer, reserved once
   BulkVector<std::uint8_t> marked_;  ///< freeze_group()'s scratch, per piece, reserved once
   BulkVector<Due> due_;              ///< reserved once: at most two per view
