@@ -631,6 +631,23 @@ struct Screen::Impl {
     }
   }
 
+  // In LVGL's FULL render mode (ESPHome's `lvgl: full_refresh: true`) lv_inv_area() sends no
+  // LV_EVENT_INVALIDATE_AREA: it queues the whole screen and sends LV_EVENT_REFR_REQUEST. There
+  // every invalidation repaints everything, so it is taken as an invalidation of the whole
+  // screen, and every rule on_invalidate() carries holds in both modes: revocation at the
+  // invalidation (not only at the render), refusals cleared, frozen pieces thawed. LVGL also
+  // sends REFR_REQUEST when a layout is marked dirty, with nothing invalidated; revoking then
+  // too only costs checks, never a push over something new. In PARTIAL and DIRECT modes
+  // on_invalidate() has the area, and this does nothing.
+  static void on_refr_request(lv_event_t* e) {
+    auto* s = static_cast<Impl*>(lv_event_get_user_data(e));
+    lv_display_t* d = s->table_display;
+    if (s->own_invalidation || s->deps.present_table == nullptr || d == nullptr) return;
+    if (d->render_mode != LV_DISPLAY_RENDER_MODE_FULL) return;
+    s->deps.present_table->revoke_area(0, 0, lv_display_get_horizontal_resolution(d) - 1,
+                                       lv_display_get_vertical_resolution(d) - 1, 0);
+  }
+
   // LVGL joins neighbouring invalidated areas before it renders, so a refresh can repaint an
   // admitted piece that no single invalidation touched, from LVGL's own frame; and a push landing
   // between that render and its flush would be overwritten by it. So every area the refresh is
@@ -646,8 +663,8 @@ struct Screen::Impl {
     }
   }
 
-  // The table, the planner's buffers and the two display callbacks that revoke pieces, all or
-  // nothing: without either callback a piece could stay admitted under a repaint (D-082).
+  // The table, the planner's buffers and the three display callbacks that revoke pieces, all or
+  // nothing: without any one a piece could stay admitted under a repaint (D-082).
   void start_table() {
     PresentTable* table = deps.present_table;
     if (table == nullptr || !pulses) return;
@@ -660,9 +677,12 @@ struct Screen::Impl {
       ok = lv_display_add_event_cb(disp, on_invalidate, LV_EVENT_INVALIDATE_AREA, this) != nullptr;
       ok = ok &&
            lv_display_add_event_cb(disp, on_render_start, LV_EVENT_RENDER_START, this) != nullptr;
+      ok = ok &&
+           lv_display_add_event_cb(disp, on_refr_request, LV_EVENT_REFR_REQUEST, this) != nullptr;
       if (!ok) {
         lv_display_remove_event_cb_with_user_data(disp, on_invalidate, this);
         lv_display_remove_event_cb_with_user_data(disp, on_render_start, this);
+        lv_display_remove_event_cb_with_user_data(disp, on_refr_request, this);
       }
     }
     if (!ok) {
@@ -686,6 +706,7 @@ struct Screen::Impl {
     if (table_display == nullptr) return;
     lv_display_remove_event_cb_with_user_data(table_display, on_invalidate, this);
     lv_display_remove_event_cb_with_user_data(table_display, on_render_start, this);
+    lv_display_remove_event_cb_with_user_data(table_display, on_refr_request, this);
     table_display = nullptr;
   }
 

@@ -2081,6 +2081,19 @@ back pill's outline, the card forced just right of the fourth plant's ring). Tha
 normal triggers it is asserted: `frozen` is 0 in every phase of "sidebar: open beside pulsing
 rings..." and of "takeover: while it covers the map...". On the panel, `frozen` on the
 `perf present:` line should now read 0 always; anything else is a bug.
+**Amended (review of issue 49's PR): LVGL's FULL render mode.** With ESPHome's `lvgl:
+full_refresh: true` LVGL 9.6 runs in `LV_DISPLAY_RENDER_MODE_FULL`, where `lv_inv_area()` sends
+no `LV_EVENT_INVALIDATE_AREA` at all: it queues the whole screen and sends only
+`LV_EVENT_REFR_REQUEST` (`lv_refr.c`). Every rule above that hangs on an invalidation then did
+nothing: an admitted piece stayed admitted until `LV_EVENT_RENDER_START` (correct on the panel,
+since the render revokes before it draws, but later than stated), and a refused piece was never
+checked again, so with the press marker gone it stayed refused and repainted the whole screen
+with each frame. The Screen now also listens for `LV_EVENT_REFR_REQUEST` and, in FULL mode
+only, takes it as an invalidation of the whole screen (which it is there). LVGL also sends it
+when a layout is marked dirty with nothing invalidated; revoking then costs checks only. The
+example does not set `full_refresh` (PARTIAL mode). **Guard:** `screen_test.cpp` "in LVGL's
+full-refresh mode an invalidation still revokes, and clears refusals" (the host display switched
+to FULL; red without the listener: the piece is never checked again).
 
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),

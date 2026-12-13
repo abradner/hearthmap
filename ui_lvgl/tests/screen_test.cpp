@@ -2294,6 +2294,64 @@ TEST_CASE("a piece refused as partly covered is not checked again until somethin
   lv_obj_delete(card);
 }
 
+TEST_CASE("in LVGL's full-refresh mode an invalidation still revokes, and clears refusals") {
+  // ESPHome's `full_refresh: true` puts LVGL in FULL render mode, where lv_inv_area() sends no
+  // LV_EVENT_INVALIDATE_AREA (it queues the whole screen and sends LV_EVENT_REFR_REQUEST). Every
+  // rule D-082 hangs on an invalidation must still hold there: a refused piece is checked again
+  // once what covered it goes (here a box hidden, as the press marker is on release), and an
+  // admitted piece is revoked at the invalidation, not only when the refresh starts.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  rig.display.use_full_refresh();
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  lv_obj_update_layout(rig.w().root);
+  lv_area_t ring;
+  lv_obj_get_coords(rig.w().pin_pulse[0], &ring);
+  lv_obj_t* card = lv_obj_create(rig.w().root);  // after the map: drawn over the ring
+  lv_obj_remove_style_all(card);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_pos(card, ring.x1 + 20, ring.y1 + 20);
+  lv_obj_set_size(card, 300, 300);
+  rig.display.render();
+  RefusingPresenter refusing;
+  Screen::ShownFrames tally;
+  std::uint32_t t = 0;
+  for (; t <= 800; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(refusing, &tally);
+  }
+  REQUIRE(tally.checks >= 1);
+  REQUIRE(tally.checks <= 2);  // refused once, not checked frame after frame
+  const std::uint32_t checks = tally.checks;
+  lv_obj_set_hidden(card, true);  // what covered it goes: an invalidation, in FULL mode
+  CountingPresenter counting;
+  for (const std::uint32_t end = t + 400; t <= end; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(counting, &tally);
+  }
+  CHECK(tally.checks > checks);  // checked again, and now admitted
+  std::size_t admitted = table.slots();
+  for (std::size_t s = 0; s < table.slots(); ++s) {
+    if (table.published(s)) {
+      admitted = s;
+      break;
+    }
+  }
+  REQUIRE(admitted < table.slots());
+  // An invalidation anywhere repaints the whole screen in FULL mode: it revokes at once.
+  const lv_area_t far{1200, 760, 1279, 799};
+  lv_inv_area(rig.display.display(), &far);
+  CHECK_FALSE(table.published(admitted));
+  lv_obj_delete(card);
+}
+
 TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
   NoBusLock lock;
   PresentTable table(lock);
