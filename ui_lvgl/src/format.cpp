@@ -108,16 +108,25 @@ std::string thirst_verdict(const Assessment& moisture) {
   return pct;
 }
 
-std::string soil_note(const SoilRuleResult& soil) {
-  if (!soil.effective || !soil.live) return "";
-  if (soil.held) return "history loading";
-  const std::string now = std::to_string(moisture_percent(1.0 - *soil.live)) + "%";
-  if (soil.from_plateau && soil.plateau) {
-    const std::string night = std::to_string(moisture_percent(1.0 - *soil.plateau)) + "%";
-    if (soil.watered_today) return "now " + now + ", night " + night + ", watered";
-    return "now " + now + ", last night " + night;
+SoilNote soil_note(const SoilRuleResult& soil) {
+  SoilNote out{};
+  if (!soil.effective || !soil.live) return out;
+  if (soil.held) {
+    std::snprintf(out.data(), out.size(), "history loading");
+    return out;
   }
-  return soil.watered_today ? "watered today" : "";
+  const int now = moisture_percent(1.0 - *soil.live);
+  if (soil.from_plateau && soil.plateau) {
+    const int night = moisture_percent(1.0 - *soil.plateau);
+    if (soil.watered_today) {
+      std::snprintf(out.data(), out.size(), "now %d%%, night %d%%, watered", now, night);
+    } else {
+      std::snprintf(out.data(), out.size(), "now %d%%, last night %d%%", now, night);
+    }
+    return out;
+  }
+  if (soil.watered_today) std::snprintf(out.data(), out.size(), "watered today");
+  return out;
 }
 
 const char* feedback_label(FeedbackPhase phase) {

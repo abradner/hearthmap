@@ -281,7 +281,7 @@ struct OverlayLook {
   int happy_hi = -1;
   std::vector<StatLook> stats;
   bool soil_rule = false;  ///< a pot under the plateau soil rule: the note's line (D-086)
-  std::string soil_note;
+  SoilNote soil_note{};
   int feedback = -1;  ///< FeedbackPhase while the button is offered; -1: no button
   bool operator==(const OverlayLook& o) const {
     return open == o.open && pin == o.pin && title == o.title && room == o.room && seen == o.seen &&
@@ -2470,7 +2470,8 @@ struct Screen::Impl {
         count();
       }
       if (o.soil_rule && (all || prev->soil_note != o.soil_note)) {
-        set_text(w.overlay_soil_note, o.soil_note);
+        lv_label_set_text(w.overlay_soil_note, o.soil_note.data());
+        count();
       }
       if (o.feedback >= 0 && (all || prev->feedback != o.feedback)) {
         const auto phase = static_cast<FeedbackPhase>(o.feedback);

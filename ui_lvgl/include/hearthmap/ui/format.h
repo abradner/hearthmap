@@ -4,6 +4,8 @@
 // these functions only turn answers into words and colours, and each is unit-tested.
 #pragma once
 
+#include <array>
+
 #include <cstdint>
 #include <string>
 
@@ -57,7 +59,11 @@ std::string thirst_verdict(const Assessment& moisture);
 /// history is still arriving (SoilRuleResult::held): "history loading". Otherwise, and for a
 /// stale reading, "".
 /// Percentages as moisture_percent() rounds them. Only ASCII: the built-in font has nothing else.
-std::string soil_note(const SoilRuleResult& soil);
+/// Written into a fixed buffer, NUL-terminated: no allocation on a view update (the longest note,
+/// "now 100%, night 100%, watered", is 29 characters).
+inline constexpr std::size_t kSoilNoteCapacity = 40;
+using SoilNote = std::array<char, kSoilNoteCapacity>;
+SoilNote soil_note(const SoilRuleResult& soil);
 
 /// The feedback button's words (D-086): "Wrong?" (the recommendation for this plant was
 /// noticeably wrong), "Noted, undo", "Saved", "Not saved".

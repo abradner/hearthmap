@@ -177,27 +177,35 @@ TEST_CASE("the dark theme holds no pure grey, so none is left unchecked") {
 }
 
 TEST_CASE("the soil rule's note: live and last night when E came from the plateau (D-086)") {
+  auto note = [](const SoilRuleResult& x) { return std::string(soil_note(x).data()); };
   SoilRuleResult r;
-  CHECK(soil_note(r).empty());  // stale: nothing
+  CHECK(note(r).empty());  // stale: nothing
   r.live = 0.14;
   r.effective = 0.14;
-  CHECK(soil_note(r).empty());  // judged on the live reading: nothing to add
+  CHECK(note(r).empty());  // judged on the live reading: nothing to add
   r.plateau = 0.31;
   r.effective = 0.31;
   r.from_plateau = true;
-  CHECK(soil_note(r) == "now 14%, last night 31%");
+  CHECK(note(r) == "now 14%, last night 31%");
   r.watered_today = true;
-  CHECK(soil_note(r) == "now 14%, night 31%, watered");
+  CHECK(note(r) == "now 14%, night 31%, watered");
   r.from_plateau = false;
   r.effective = 0.14;
-  CHECK(soil_note(r) == "watered today");
+  CHECK(note(r) == "watered today");
+  r.live = 1.0;  // the widest: 100% and 100%, watered
+  r.plateau = 1.0;
+  r.from_plateau = true;
+  CHECK(note(r) == "now 100%, night 100%, watered");
+  r.from_plateau = false;
+  r.live = 0.14;
+  r.plateau = 0.31;
   r.watered_today = false;
   r.held = true;  // history still arriving after a reboot: the dry verdict is held
-  CHECK(soil_note(r) == "history loading");
+  CHECK(note(r) == "history loading");
   r.held = false;
   r.live.reset();
   r.effective.reset();
-  CHECK(soil_note(r).empty());  // stale, even with a watering
+  CHECK(note(r).empty());  // stale, even with a watering
 }
 
 TEST_CASE("the feedback button's words and colours (D-086)") {
