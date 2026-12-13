@@ -3,6 +3,7 @@
 // Not a test: a measuring tool, built with the host tests and never run by ctest.
 //
 //   hearthmap_pulse_measure [example | rows | <config.json>] [all | N,N,...]
+//   hearthmap_pulse_measure [example | rows | <config.json>] frames [N,N,...]
 //
 // `example` (the default) is examples/flat; `rows` is the host tests' fictional plant_rows()
 // house (30 plants); a path loads any config at run time, so a private house can be measured
@@ -14,6 +15,11 @@
 // and their pixels. Then, with every plant thirsty and the budget at the /2 step's need, the
 // densest plant is watered and made thirsty again: the pixels composed and captured by each
 // rebuild. Pins and rooms are named by index only.
+//
+// `frames` prints instead a hash of the whole screen as LVGL draws it at 48 moments of a cycle,
+// for each N (worst order) and each rate step (the budget set to that step's own need): two
+// builds that print the same hashes show the same pixels (D-084 compared its pieces with the
+// per-tile code this way).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -73,6 +79,49 @@ void settle(App& app) {
   }
 }
 
+std::uint64_t fnv(const std::vector<std::uint16_t>& px) {
+  std::uint64_t h = 1469598103934665603ULL;
+  for (std::uint16_t v : px) {
+    h = (h ^ (v & 0xFFU)) * 1099511628211ULL;
+    h = (h ^ (v >> 8U)) * 1099511628211ULL;
+  }
+  return h;
+}
+
+// The screen's hash at 48 moments of a cycle, at every rate step, with exactly `dry` thirsty.
+void frame_hashes(const Scenario& s, const std::vector<std::size_t>& dry, std::size_t n) {
+  const Readings readings = with_dry(s.config, s.readings, dry, s.now);
+  std::array<std::size_t, 5> need{};
+  {
+    HeadlessDisplay display(1280, 800);
+    SizedPhotos photos;
+    App app(display.screen(), s.config, readings, s.now, 0, &photos, kMuch);
+    app.set_layer(Layer::Soil);
+    need = app.screen().pulse_counters().need_bytes;
+  }
+  for (std::size_t step = 0; step < 5; ++step) {
+    HeadlessDisplay display(1280, 800);
+    SizedPhotos photos;
+    App app(display.screen(), s.config, readings, s.now, 0, &photos, need[step]);
+    app.set_layer(Layer::Soil);
+    settle(app);
+    const ui::PulseCounters c = app.screen().pulse_counters();
+    // Deferred, the clock lists every frame that changed (undeferred it moves at most 20 tiles a
+    // tick); turning deferral off then hands every listed frame to LVGL.
+    app.screen().set_frames_deferred(true);
+    for (std::uint32_t k = 0; k < 48; ++k) {
+      display.set_time_ms(15840U + k * 33U + 5U);
+      display.run_timers();
+      app.screen().set_frames_deferred(false);
+      app.screen().set_frames_deferred(true);
+      lv_obj_invalidate(display.screen());
+      display.render();
+      std::printf("N %zu rate3 %u shown %zu moment %u hash %016llx\n", n, c.frame_rate3,
+                  c.rings_shown, k, static_cast<unsigned long long>(fnv(display.framebuffer())));
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -104,7 +153,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::vector<std::size_t> ns;
-  const std::string list = argc > 2 ? argv[2] : "";
+  const bool frames = argc > 2 && std::string(argv[2]) == "frames";
+  const std::string list = argc > (frames ? 3 : 2) ? argv[frames ? 3 : 2] : "";
   if (list == "all") {
     for (std::size_t n = 1; n <= total; ++n) ns.push_back(n);
   } else if (!list.empty()) {
@@ -187,6 +237,10 @@ int main(int argc, char** argv) {
     return v;
   };
 
+  if (frames) {
+    for (std::size_t n : ns) frame_hashes(s, pins_of(worst, n), n);
+    return 0;
+  }
   std::printf("pins %zu, plants %zu, map %.0f x %.0f\n", base.pins.size(), total, mw, mh);
   std::printf("order  N  | need KiB  /1  4/3  /2  /4  /8 | ring units, px | shown, refused\n");
   for (int o = 0; o < 2; ++o) {
