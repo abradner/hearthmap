@@ -571,3 +571,17 @@ def test_theme_wiring_names_what_the_component_declares(gen):
                  "ui_lvgl/include/hearthmap/ui/theme.h", "ui_lvgl/CMakeLists.txt"):
         assert "HEARTHMAP_THEME_LIGHT" not in (root / path).read_text(), path
 
+
+
+@pytest.mark.parametrize("bad", ["sun.sun\n", "sun\n.sun", "\nsun.sun", "sun.sun\n\n"])
+def test_theme_entity_with_a_newline_is_refused(gen, bad):
+    """`$` matches before a final newline, so an anchored match() let "sun.sun\\n" through into
+    the generated C++ string; the id must match whole."""
+    with pytest.raises(ValueError, match="not an entity id"):
+        gen.theme_settings("auto", bad)
+
+
+def test_schema_pattern_with_a_trailing_newline_is_refused(gen, schema, minimal):
+    """The checker's `$` must mean end of string, as it does in the schema's own (ECMA) dialect."""
+    minimal["rooms"][0]["id"] += "\n"
+    assert gen.check_schema(schema, minimal) != []
