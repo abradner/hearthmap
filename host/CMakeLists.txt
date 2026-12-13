@@ -38,6 +38,15 @@ add_executable(hearthmap-imgdiff src/imgdiff_main.cpp)
 target_link_libraries(hearthmap-imgdiff PRIVATE hearthmap_png_io)
 hearthmap_strict_warnings(hearthmap-imgdiff)
 
+# Issue 49's design mock-ups (host/mockup/): off by default, never part of CI or the panel.
+option(HEARTHMAP_BUILD_MOCKUP "Build the issue-49 mock-up renderer (host/mockup/)" OFF)
+if(HEARTHMAP_BUILD_MOCKUP)
+  add_executable(hearthmap-mockup mockup/mockup_main.cpp)
+  target_include_directories(hearthmap-mockup PRIVATE "${PROJECT_SOURCE_DIR}/ui_lvgl/src")
+  target_link_libraries(hearthmap-mockup PRIVATE hearthmap_host hearthmap_png_io)
+  hearthmap_strict_warnings(hearthmap-mockup)
+endif()
+
 if(HEARTHMAP_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
