@@ -1,5 +1,10 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "hearthmap/colour_scale.h"
 #include "hearthmap/ui/format.h"
 #include "hearthmap/ui/theme.h"
 
@@ -110,4 +115,62 @@ TEST_CASE("summary text words core's HouseSummary, leaving out empty parts") {
   CHECK(summary_text(HouseSummary{std::nullopt, 52.0, std::nullopt}) == "House 52% RH");
   CHECK(summary_text(HouseSummary{std::nullopt, std::nullopt, 12.0}) == "House PM2.5 12");
   CHECK(summary_text(HouseSummary{}) == "House: no data");
+}
+
+namespace {
+
+// Every colour a theme holds as 0xRRGGBB, plus the heat palette's three.
+std::vector<Rgb888> theme_colours(const theme::Theme& t) {
+  const std::uint32_t packed[] = {
+      t.background, t.card,         t.track,     t.wall,       t.card_stroke,  t.tab_inactive,
+      t.plant_disc, t.outdoor_fill, t.no_data_a, t.no_data_b,  t.text_primary, t.text_secondary,
+      t.text_muted, t.danger,       t.warn,      t.ok,         t.stale,        t.leaf,
+      t.leaf_stale, t.keyline,      t.on_accent, t.badge_mark, t.pill_backing};
+  std::vector<Rgb888> out;
+  for (const std::uint32_t v : packed) {
+    out.push_back(Rgb888{static_cast<std::uint8_t>(v >> 16U), static_cast<std::uint8_t>(v >> 8U),
+                         static_cast<std::uint8_t>(v)});
+  }
+  out.push_back(t.heat_palette.neutral);
+  out.push_back(t.heat_palette.cold);
+  out.push_back(t.heat_palette.hot);
+  return out;
+}
+
+// A grey (R = G = B) must come back from the panel's RGB565 as a grey: R5 and B5 expand to
+// within one level of G6's. Otherwise it tints (0xDBDBDB became 222,219,222: magenta).
+bool neutral_after_rgb565(Rgb888 c) {
+  const Rgb888 e = from_rgb565(to_rgb565(c));
+  const int hi = std::max({static_cast<int>(e.r), static_cast<int>(e.g), static_cast<int>(e.b)});
+  const int lo = std::min({static_cast<int>(e.r), static_cast<int>(e.g), static_cast<int>(e.b)});
+  return hi - lo <= 1;
+}
+
+int greys_in(const theme::Theme& t, bool* all_neutral) {
+  int greys = 0;
+  *all_neutral = true;
+  for (const Rgb888 c : theme_colours(t)) {
+    if (c.r == c.g && c.g == c.b) {
+      ++greys;
+      if (!neutral_after_rgb565(c)) *all_neutral = false;
+    }
+  }
+  return greys;
+}
+
+}  // namespace
+
+TEST_CASE("every grey in the light theme stays neutral on the RGB565 panel") {
+  // Positive control: the check can fail, on the grey the light set used to carry.
+  CHECK_FALSE(neutral_after_rgb565(Rgb888{0xDB, 0xDB, 0xDB}));
+  bool neutral = false;
+  CHECK(greys_in(theme::kLight, &neutral) >= 8);  // a probe that finds nothing proves nothing
+  CHECK(neutral);
+}
+
+TEST_CASE("the dark theme holds no pure grey, so none is left unchecked") {
+  // Dark goldens are frozen; had a dark grey drifted, it would be listed here by name, not
+  // fixed. There is none: every dark surface is a tinted blue-grey, not R = G = B.
+  bool neutral = false;
+  CHECK(greys_in(theme::kDark, &neutral) == 0);
 }

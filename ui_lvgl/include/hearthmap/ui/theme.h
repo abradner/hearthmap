@@ -96,8 +96,10 @@ inline constexpr Theme kDark{
     /*heat_palette*/ Palette{Rgb888{30, 35, 41}, Rgb888{42, 120, 214}, Rgb888{227, 73, 72}},
 };
 
-/// The light set (approved on the panel 2026-12-13, issue 45). Surfaces are greys exact in RGB565
-/// (r and b 5-bit, g 6-bit), so none drifts blue on the panel. Text contrast (WCAG, after RGB565)
+/// The light set (approved on the panel 2026-12-13, issue 45). Every grey (R = G = B) still has
+/// R, G and B within one level of each other once converted to RGB565 and back (r and b 5-bit,
+/// g 6-bit), so none tints on the panel; format_test.cpp checks them all. 0xDEDEDE, not
+/// 0xDBDBDB, which came back as (222, 219, 222), a magenta cast. Text contrast (WCAG, after RGB565)
 /// on the card (on the background): primary 18.0 (14.6), secondary 7.6 (6.1), muted 4.9 (3.9).
 /// Status colours are deeper than the dark set's, so they hold against a light ground.
 inline constexpr Theme kLight{
@@ -105,14 +107,14 @@ inline constexpr Theme kLight{
     "light",
     /*background*/ 0xE7E7E7,
     /*card*/ 0xFFFFFF,
-    /*track*/ 0xDBDBDB,
+    /*track*/ 0xDEDEDE,
     /*wall*/ 0x5F6873,
     /*card_stroke*/ 0xC6C6C6,
-    /*tab_inactive*/ 0xDBDBDB,
+    /*tab_inactive*/ 0xDEDEDE,
     /*plant_disc*/ 0xDCEADF,
     /*outdoor_fill*/ 0xDDE6DC,
     /*no_data_a*/ 0xEFEFEF,
-    /*no_data_b*/ 0xDBDBDB,
+    /*no_data_b*/ 0xDEDEDE,
     /*text_primary*/ 0x161A1F,
     /*text_secondary*/ 0x4B5562,
     /*text_muted*/ 0x6A7380,
