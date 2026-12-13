@@ -2153,3 +2153,24 @@ invalidated, 0 checks, 0 admissions, 0 restarts, 0 frozen, pushes at the rate du
 1,642 a second for 1,636 frames due); opening it from a HUD row 1 refresh of 248 kpx, switching
 pins 1 refresh of 103 kpx, a reading for the selected plant 1 refresh of 6.7 kpx, closing 1 of
 260 kpx, none of it on the map, no check or admission in any of them. Not measured on the panel.
+**The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
+function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs
+from x 496 with their scale values in a gutter, a 64 px round close control top right), one
+column below that (readings three to a row, the graphs full width with the scale inside), tested
+directly down to 480 x 480 (`detail_layout_test.cpp`), which is not yet a valid config. A plot
+wider than a week's 336 buckets (728 px here) is given 336 columns, spread and joined straight.
+**While it is open the map is not visible, so nothing about it may cost anything:** the
+Screen's top bar, map and HUD are one container (`ScreenWidgets::base`), hidden while the
+takeover is open, so LVGL invalidates and draws none of it whatever changes there (a reading, a
+heat rebuild); the present table revokes every piece (the player pushes nothing); the pulse
+layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
+or adopted, frames already listed dropped); `Screen::prepare_step()` and `show_due_frames()`
+return at once. Closing shows the container again and resumes the pulses at the frame the clock
+says; each piece is checked and admitted afresh (one round of checks, as after any full
+repaint). **Measured on the host** (`present_table_test.cpp` "takeover: while it covers the map
+the player is paused...", `plant_rows()` as a takeover config, soil, /1, a reading changing
+under it): open for 75 steps, 0 pushes, 0 checks, 0 admissions, 0 restarts, 0 refreshes, 0 px
+invalidated, no capture, no set built, sprite and memory-port bytes unchanged; after the close
+90 checks and admissions once and every push (over 100) the clock's frame. The golden
+`takeover-closed` (opened and closed) equals `thirsty-many` pixel for pixel. Not measured on the
+panel.

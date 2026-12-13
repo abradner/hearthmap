@@ -62,23 +62,10 @@ constexpr int kHudTitleHeight = 40;
 /// per photo, since the panel cannot scale an RGB565 image (D-039).
 constexpr int kOverlayDiscRadius = 64;
 constexpr std::size_t kMaxStats = 6;
-// Until the takeover is laid out over the whole canvas, a takeover config shows the panel in a
-// card of this size at the canvas' centre, inside a scrim (the old floating card, D-052).
-constexpr int kFloatW = 660;
-constexpr int kFloatH = 600;
-constexpr int kHintGap = 10;  // card bottom to the "tap outside" hint
 
-// The detail's layout for `shape` on this config's canvas (D-083). A takeover config, for now,
-// lays the panel out in the floating card's size at the canvas' centre, on the 8 px grid.
+// The detail's layout for `shape` on this config's canvas (D-083).
 DetailLayout layout_for(const Config& c, const DetailShape& shape) {
-  if (detail_placement(c) == DetailPlacement::Sidebar) {
-    return layout_detail(DetailPlacement::Sidebar, c.canvas.width, c.canvas.height, shape);
-  }
-  DetailLayout l = layout_detail(DetailPlacement::Takeover, kFloatW, kFloatH, shape);
-  const int a = theme::kTileAlign;
-  l.card.x = (c.canvas.width - kFloatW) / 2 / a * a;
-  l.card.y = (c.canvas.height - kFloatH) / 2 / a * a;
-  return l;
+  return layout_detail(detail_placement(c), c.canvas.width, c.canvas.height, shape);
 }
 
 lv_color_t hex(std::uint32_t c) {
@@ -205,6 +192,26 @@ void chevron_draw_cb(lv_event_t* e) {
   lv_draw_line(lv_event_get_layer(e), &d);
 }
 
+// The close cross: two diagonals across the object's area, inset 2 px.
+void cross_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = lv_event_get_current_target_obj(e);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  lv_draw_line_dsc_t d;
+  lv_draw_line_dsc_init(&d);
+  d.color = lv_color_hex(theme::kTextPrimary);
+  d.opa = LV_OPA_COVER;
+  d.width = 4;
+  d.round_start = 1;
+  d.round_end = 1;
+  d.p1 = lv_point_precise_t{a.x1 + 2, a.y1 + 2};
+  d.p2 = lv_point_precise_t{a.x2 - 2, a.y2 - 2};
+  lv_draw_line(lv_event_get_layer(e), &d);
+  d.p1 = lv_point_precise_t{a.x2 - 2, a.y1 + 2};
+  d.p2 = lv_point_precise_t{a.x1 + 2, a.y2 - 2};
+  lv_draw_line(lv_event_get_layer(e), &d);
+}
+
 // ---- what each widget shows, for diffing ----------------------------------------------------
 
 struct PinLook {
@@ -325,9 +332,6 @@ struct Screen::Impl {
   LeafImage hud_leaf_stale{36, theme::kLeafStale};
   // The detail (D-083): where it goes, fixed by the config, and its layout for the pin shown.
   DetailPlacement placement = detail_placement(config);
-  /// A takeover config, until the takeover is laid out over the whole canvas: the panel in a
-  /// floating card inside a scrim (the old overlay, D-052).
-  bool floating = placement == DetailPlacement::Takeover;
   DetailLayout layout = layout_for(config, DetailShape{true, 3, false});
   std::optional<DetailShape> placed_shape;
   // The placeholder leaf at the detail disc's size: the 128 px disc's 88 px leaf, scaled.
@@ -349,6 +353,23 @@ struct Screen::Impl {
   bool own_invalidation = false;  ///< inside invalidate_own(): it revokes and thaws nothing
   /// The detail was shown at the last show_due_frames(): its opening and closing are seen there.
   bool detail_was_open = false;
+  /// A takeover is open: the map is not on screen (set_map_suspended()).
+  bool map_suspended = false;
+
+  /// A takeover covers the whole canvas while it is open, so nothing under it is drawn, checked,
+  /// pushed, built or invalidated (D-083): everything but the card is hidden (LVGL then
+  /// invalidates and draws none of it, whatever changes there), the present table revokes every
+  /// piece (the player pushes nothing), and the pulse layer is suspended (no frame chosen,
+  /// nothing captured, composed or adopted). Closing shows the rest again and resumes the pulses
+  /// at the frame the clock says; each piece is checked and admitted afresh.
+  void set_map_suspended(bool suspend) {
+    if (suspend == map_suspended) return;
+    map_suspended = suspend;
+    if (suspend && deps.present_table != nullptr) deps.present_table->revoke_all();
+    if (pulses) pulses->set_suspended(suspend);
+    lv_obj_set_hidden(w.base, suspend);
+    count();
+  }
 
   /// Has LVGL draw a piece's own image, without that invalidation revoking or thawing anything:
   /// it lies inside that piece, which no other piece shares, and a frozen or refused piece must
@@ -563,9 +584,6 @@ struct Screen::Impl {
     }
   }
 
-  // The floating card's scrim: a tap anywhere outside the card closes it (D-052; until the
-  // takeover fills the canvas, D-083).
-  static void on_scrim_click(lv_event_t* e) { self(e)->touched(Touch::detail_close()); }
   static void on_detail_close_click(lv_event_t* e) { self(e)->touched(Touch::detail_close()); }
   static void on_detail_body_click(lv_event_t* e) { self(e)->touched(Touch::detail_body()); }
 
@@ -720,14 +738,19 @@ struct Screen::Impl {
     lv_obj_set_size(w.root, config.canvas.width, config.canvas.height);
     lv_obj_set_style_bg_color(w.root, hex(theme::kBackground), 0);
     lv_obj_set_style_bg_opa(w.root, LV_OPA_COVER, 0);
+    // Everything but the detail panel: the top bar, the map and the HUD. A takeover hides it
+    // while it is open, so nothing under it is invalidated or drawn (D-083).
+    w.base = make_box(w.root);
+    lv_obj_set_pos(w.base, 0, 0);
+    lv_obj_set_size(w.base, config.canvas.width, config.canvas.height);
   }
 
   void build_top_bar() {
-    w.clock = make_label(w.root, deps.fonts.px30, theme::kTextPrimary);
+    w.clock = make_label(w.base, deps.fonts.px30, theme::kTextPrimary);
     lv_obj_set_pos(w.clock, 24, 14);
-    w.summary = make_label(w.root, deps.fonts.px22, theme::kTextSecondary);
+    w.summary = make_label(w.base, deps.fonts.px22, theme::kTextSecondary);
     lv_obj_set_pos(w.summary, 24, 20);
-    tabs_box = make_box(w.root);
+    tabs_box = make_box(w.base);
     lv_obj_set_size(tabs_box, LV_SIZE_CONTENT, 44);
     lv_obj_set_flex_flow(tabs_box, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(tabs_box, 12, 0);
@@ -844,7 +867,7 @@ struct Screen::Impl {
 
   void build_map(const lv_image_dsc_t* heat) {
     const CanvasRect& a = config.canvas.map_area;
-    w.map = make_box(w.root);
+    w.map = make_box(w.base);
     lv_obj_set_pos(w.map, a.x, a.y);
     lv_obj_set_size(w.map, a.width, a.height);
     allow_overflow(w.map, 160);
@@ -1176,12 +1199,12 @@ struct Screen::Impl {
 
   void build_hud() {
     const Fonts& f = deps.fonts;
-    hud_title = make_label(w.root, f.px24, theme::kTextPrimary);
+    hud_title = make_label(w.base, f.px24, theme::kTextPrimary);
     lv_label_set_text(hud_title, "Thirsty plants");
     lv_obj_set_pos(hud_title, theme::kHudX, theme::kHudY);
-    w.hud_count = make_label(w.root, f.px24, theme::kDanger);
+    w.hud_count = make_label(w.base, f.px24, theme::kDanger);
     lv_obj_align_to(w.hud_count, hud_title, LV_ALIGN_OUT_RIGHT_MID, 10, 0);
-    w.hud_empty = make_label(w.root, f.px20, theme::kTextMuted);
+    w.hud_empty = make_label(w.base, f.px20, theme::kTextMuted);
     lv_label_set_text(w.hud_empty, "Nothing needs water");
     lv_obj_set_pos(w.hud_empty, theme::kHudX, theme::kHudY + kHudTitleHeight);
     lv_obj_set_hidden(w.hud_empty, true);
@@ -1207,7 +1230,7 @@ struct Screen::Impl {
       gap = std::max(4, std::min(theme::kHudCardGap, room / n));
     }
     for (std::size_t i = 0; i < cap; ++i) {
-      lv_obj_t* card = make_box(w.root);
+      lv_obj_t* card = make_box(w.base);
       lv_obj_set_size(card, theme::kHudWidth, theme::kHudCardHeight);
       lv_obj_set_pos(card, theme::kHudX,
                      start + static_cast<int>(i) * (theme::kHudCardHeight + gap));
@@ -1234,7 +1257,7 @@ struct Screen::Impl {
       w.hud_percent.push_back(pct);
       hud_disc.push_back(d);
     }
-    w.hud_more = make_label(w.root, f.px20, theme::kTextSecondary);
+    w.hud_more = make_label(w.base, f.px20, theme::kTextSecondary);
     lv_obj_set_hidden(w.hud_more, true);
     lv_obj_set_pos(w.hud_more, theme::kHudX + 4, start + n * (theme::kHudCardHeight + gap) + 2);
   }
@@ -1245,43 +1268,27 @@ struct Screen::Impl {
   /// rows are placed by place_detail() from layout_detail() for the pin shown.
   void build_overlay() {
     const Fonts& f = deps.fonts;
-    lv_obj_t* parent = w.root;
-    if (floating) {
-      // The old floating card, until the takeover is laid out over the whole canvas: the scrim
-      // draws nothing and is only as big as the card and its hint, so opening and closing
-      // repaint that area (D-052). Its click area is extended past every screen edge, so a tap
-      // anywhere outside the card still lands on it.
-      const std::int32_t hint_h = static_cast<std::int32_t>(lv_font_get_line_height(f.px20)) + 4;
-      w.scrim = make_box(w.root);
-      lv_obj_set_pos(w.scrim, layout.card.x, layout.card.y);
-      lv_obj_set_size(w.scrim, layout.card.w, layout.card.h + kHintGap + hint_h);
-      lv_obj_set_clickable(w.scrim, true);
-      lv_obj_set_ext_click_area(w.scrim, std::max(config.canvas.width, config.canvas.height));
-      lv_obj_add_event_cb(w.scrim, on_scrim_click, LV_EVENT_CLICKED, this);
-      lv_obj_set_hidden(w.scrim, true);
-      parent = w.scrim;
-    }
+    // The card is the last child of the root, so it is drawn over everything else: a sidebar
+    // card beside the map, or a takeover card over the whole canvas.
     card_x = layout.card.x;
     card_y = layout.card.y;
-    lv_obj_t* card = make_box(parent);
+    lv_obj_t* card = make_box(w.root);
     w.overlay_card = card;
-    w.detail = floating ? w.scrim : card;
+    w.detail = card;
     lv_obj_set_size(card, layout.card.w, layout.card.h);
-    if (floating) {
-      lv_obj_set_pos(card, 0, 0);
-    } else {
-      lv_obj_set_pos(card, layout.card.x, layout.card.y);
-      lv_obj_set_hidden(card, true);
-    }
+    lv_obj_set_pos(card, layout.card.x, layout.card.y);
+    lv_obj_set_hidden(card, true);
     // Square, opaque, its 2 px stroke as four thin fills (D-056): a rounded corner and a border
     // are masked shapes LVGL draws at about 1 us per pixel of the card's area on the panel.
     lv_obj_set_style_bg_color(card, hex(theme::kCard), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     const int cw = layout.card.w;
     const int ch = layout.card.h;
+    // The takeover is the whole screen: no edge to stroke.
     for (const lv_area_t& edge :
          {lv_area_t{0, 0, cw - 1, 1}, lv_area_t{0, ch - 2, cw - 1, ch - 1},
           lv_area_t{0, 0, 1, ch - 1}, lv_area_t{cw - 2, 0, cw - 1, ch - 1}}) {
+      if (layout.form != DetailForm::Sidebar) break;
       lv_obj_t* line = make_box(card);
       lv_obj_set_pos(line, edge.x1, edge.y1);
       lv_obj_set_size(line, lv_area_get_width(&edge), lv_area_get_height(&edge));
@@ -1292,17 +1299,28 @@ struct Screen::Impl {
     lv_obj_set_clickable(card, true);
     lv_obj_add_event_cb(card, on_detail_body_click, LV_EVENT_CLICKED, this);
 
-    if (floating) {
-      // With no dimmed backdrop the hint sits on the map: an opaque pill keeps it readable.
-      lv_obj_t* hint = make_label(w.scrim, f.px20, theme::kTextSecondary);
-      lv_label_set_text(hint, "Tap outside to close");
-      lv_obj_set_style_bg_color(hint, hex(theme::kBackground), 0);
-      lv_obj_set_style_bg_opa(hint, LV_OPA_COVER, 0);
-      lv_obj_set_style_radius(hint, 6, 0);
-      lv_obj_set_style_pad_hor(hint, 10, 0);
-      lv_obj_set_style_pad_ver(hint, 2, 0);
-      lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, layout.card.h + kHintGap);
-    } else if (layout.form == DetailForm::Sidebar) {
+    if (layout.form != DetailForm::Sidebar) {
+      // The takeover's close control, top right: a round button with a drawn cross (no font
+      // has a "×" on both the host and the panel).
+      lv_obj_t* button = make_box(card);
+      w.detail_close = button;
+      lv_obj_set_pos(button, layout.close.x, layout.close.y);
+      lv_obj_set_size(button, layout.close.w, layout.close.h);
+      lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+      lv_obj_set_style_bg_color(button, hex(theme::kTabInactive), 0);
+      lv_obj_set_style_bg_color(button, hex(theme::kCardStroke), LV_STATE_PRESSED);
+      lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+      lv_obj_set_style_border_width(button, 2, 0);
+      lv_obj_set_style_border_color(button, hex(theme::kCardStroke), 0);
+      lv_obj_set_style_border_opa(button, LV_OPA_COVER, 0);
+      lv_obj_set_clickable(button, true);
+      lv_obj_add_event_cb(button, on_detail_close_click, LV_EVENT_CLICKED, this);
+      lv_obj_t* cross_icon = make_box(button);
+      const int icon = layout.close.w * 3 / 8;  // 24 px in the 64 px button
+      lv_obj_set_size(cross_icon, icon, icon);
+      lv_obj_center(cross_icon);
+      lv_obj_add_event_cb(cross_icon, cross_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+    } else {
       // The back pill: "‹  Thirsty plants" and the count, a drawn chevron (no font has one on
       // both the host and the panel).
       lv_obj_t* pill = make_box(card);
@@ -1353,8 +1371,11 @@ struct Screen::Impl {
     }
 
     // The moisture block: label, verdict, bar, then dry / happy N to M% / wet.
+    // A glyph's antialiasing may reach a pixel or two past the row (the verdict is right-aligned
+    // to its edge); the margin stays inside the card's 16 px padding, so nothing of the card
+    // reaches beyond the card (D-083).
     w.overlay_thirst = make_box(card);
-    allow_overflow(w.overlay_thirst, 40);
+    allow_overflow(w.overlay_thirst, 8);
     thirst_label = make_label(w.overlay_thirst, f.px20, theme::kTextPrimary);
     lv_label_set_text_static(thirst_label, "Soil moisture");
     lv_obj_set_pos(thirst_label, 0, 4);
@@ -2251,6 +2272,7 @@ struct Screen::Impl {
     if (prev == nullptr || prev->open != o.open) {
       set_hidden(w.detail, !o.open);
       if (layout.form == DetailForm::Sidebar && (prev != nullptr || o.open)) set_hud_shown(!o.open);
+      if (layout.form != DetailForm::Sidebar) set_map_suspended(o.open);
     }
     if (o.open) {
       // Opening, or switching to another pin, rewrites every group; otherwise only the groups
@@ -2383,6 +2405,9 @@ void Screen::invalidate_heat() {
 
 bool Screen::prepare_step() {
   if (impl_->w.root == nullptr) return false;
+  // Under an open takeover nothing is captured or built: the bake and the sprites render the
+  // map, which is hidden, and memory stays as it is until the takeover closes (D-083).
+  if (impl_->map_suspended) return false;
   // The bake first: sprites captured afterwards see the final map.
   if (impl_->bake && impl_->bake->prepare_step()) return true;
   if (impl_->pulse_mode == PulseMode::Off) return false;
@@ -2423,6 +2448,8 @@ void Screen::set_frames_deferred(bool deferred) {
 
 void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   if (impl_->w.root == nullptr || !impl_->pulses) return;
+  // Under an open takeover the pulse layer chooses no frame: nothing to show, check or admit.
+  if (impl_->map_suspended) return;
   // A fallback invalidates the whole tile, and LVGL repaints the whole screen past 32 areas
   // pending. The main loop calls this on every pass, several times between two refreshes, so the
   // limit is on what is pending now (whatever invalidated it): past kMaxPendingAreas the

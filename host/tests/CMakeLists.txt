@@ -52,6 +52,11 @@ foreach(_deg 90 180 270)
   file(WRITE "${_rotated_dir}/flat-${_deg}.json" "${_rot}\n")
 endforeach()
 
+# The example with its detail as a takeover (D-083), written at configure time from the example
+# itself, like the rotated ones: only detail.presentation changes.
+string(JSON _takeover SET "${_flat_json}" detail presentation "\"takeover\"")
+file(WRITE "${_rotated_dir}/flat-takeover.json" "${_takeover}\n")
+
 # Each case: name|fixture|extra arguments[|config]; config defaults to the example's.
 set(HEARTHMAP_GOLDEN_CASES
   "all-ok|all-ok|"
@@ -83,9 +88,16 @@ set(HEARTHMAP_GOLDEN_CASES
   "history-climate-gaps|history-climate-gaps|--tap 220,292"
   "history-climate-flat|history-climate-flat|--tap 220,292"
   "history-climate-single|history-climate-single|--tap 220,292"
-  # Basil's graph, closed, then the living room's climate pin, which has no history: none of
-  # basil's labels may be left showing (PR 37 review: stale range and weekday letters).
-  "history-then-none|history-week|--tap 580,119 --tap 1200,780 --tap 220,292"
+  # Basil's graph, closed (the sidebar's back pill, D-083), then the living room's climate pin,
+  # which has no history: none of basil's labels may be left showing (PR 37 review: stale range
+  # and weekday letters).
+  "history-then-none|history-week|--tap 580,119 --tap 1100,106 --tap 220,292"
+  # The same details as a takeover of the whole canvas (D-083): basil with its week, the living
+  # room's climate pin with both of its series (336 columns spread over 728 px, no stairs).
+  "takeover-plant|history-week|--layer soil --tap 580,119|${_rotated_dir}/flat-takeover.json"
+  "takeover-climate|history-climate-week|--tap 220,292|${_rotated_dir}/flat-takeover.json"
+  # A takeover opened, then closed by its close control (top right): the map is back as it was.
+  "takeover-closed|thirsty-many|--layer soil --tap 580,119 --tap 1224,48|${_rotated_dir}/flat-takeover.json"
 )
 
 set(_update_commands)

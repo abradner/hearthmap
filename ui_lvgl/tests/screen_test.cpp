@@ -586,6 +586,92 @@ TEST_CASE("taps become core events through LVGL's input pipeline") {
   }
 }
 
+TEST_CASE("a takeover covers the whole canvas; only its close control answers") {
+  // D-083: a takeover config (or auto without room for the sidebar) gives the detail the whole
+  // canvas. The map, top bar and HUD are hidden under it (nothing there is drawn or
+  // invalidated), the widgets report every touch, and core's route_touch() lets only the close
+  // control through.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  ViewModel vm = test::temperature_vm(rig.config);
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 900));
+  vm.overlay = ov;
+  rig.show(vm, 1000);
+  rig.display.render();
+  const auto& w = rig.w();
+  lv_area_t card;
+  lv_obj_get_coords(w.overlay_card, &card);
+  CHECK(card.x1 == 0);
+  CHECK(card.y1 == 0);
+  CHECK(card.x2 == 1279);
+  CHECK(card.y2 == 799);
+  CHECK(lv_obj_is_hidden(w.base));
+  CHECK(lv_obj_get_style_text_font(w.overlay_title, LV_PART_MAIN) == builtin_fonts().px34);
+  CHECK(text(w.overlay_subtitle) == "West   seen 1 min ago");  // room and seen on one line
+  CHECK(hidden(w.overlay_seen));
+  // The map, a tab and a HUD row are not there to be touched; the body sends nothing.
+  for (const lv_point_t p :
+       {lv_point_t{256, 256}, lv_point_t{1000, 30}, lv_point_t{1100, 200}, lv_point_t{640, 400}}) {
+    rig.display.tap(p.x, p.y);
+  }
+  CHECK(rig.sink.events.empty());
+  lv_area_t close;
+  lv_obj_get_coords(w.detail_close, &close);
+  CHECK(close.x2 == 1279 - 24);
+  rig.display.tap((close.x1 + close.x2) / 2, (close.y1 + close.y2) / 2);
+  REQUIRE(rig.sink.events.size() == 1);
+  CHECK(rig.sink.events[0].type == UiEvent::Type::CloseDetail);
+  // Closed: the map and the rest are back, and answer again.
+  vm.overlay.reset();
+  rig.show(vm, 1000);
+  CHECK(hidden(w.detail));
+  CHECK_FALSE(lv_obj_is_hidden(w.base));
+  rig.display.render();
+  rig.display.tap(256, 256);
+  REQUIRE(rig.sink.events.size() == 2);
+  CHECK(rig.sink.events[1].type == UiEvent::Type::TapMap);
+}
+
+TEST_CASE("the takeover's close cross and the sidebar's chevron are drawn, the same on any font") {
+  // No font has "‹" and "×" on both the host (Montserrat) and the panel (ESPHome's own): the
+  // icons are lines. Their pixels are there whatever the fonts hold.
+  auto lit = [](Rig& rig, lv_obj_t* o) {
+    rig.display.render();
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    const auto& fb = rig.display.framebuffer();
+    const auto bright = to_rgb565(Rgb888{0xE6, 0xED, 0xF3});  // theme::kTextPrimary
+    int n = 0;
+    for (int y = a.y1; y <= a.y2; ++y) {
+      for (int x = a.x1; x <= a.x2; ++x) {
+        n += fb[static_cast<std::size_t>(y) * 1280U + static_cast<std::size_t>(x)] == bright;
+      }
+    }
+    return n;
+  };
+  ViewModel vm;
+  {
+    Rig rig;
+    vm = test::temperature_vm(rig.config);
+    OverlayView ov;
+    ov.pin_index = 0;
+    vm.overlay = ov;
+    rig.show(vm, 1000);
+    lv_obj_t* chevron = lv_obj_get_child(rig.w().detail_close, 0);
+    CHECK(lit(rig, chevron) > 20);
+  }
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  rig.show(vm, 1000);
+  lv_obj_t* cross = lv_obj_get_child(rig.w().detail_close, 0);
+  CHECK(lit(rig, cross) > 40);
+}
+
 TEST_CASE("the heat image is drawn at the map area") {
   Rig rig;
   for (auto& p : rig.heat) p = 0xF800;  // pure red

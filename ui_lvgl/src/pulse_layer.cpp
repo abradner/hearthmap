@@ -1477,6 +1477,11 @@ void PulseLayer::starve(Tile& t) {
   update_visibility();
 }
 
+void PulseLayer::set_suspended(bool suspended) {
+  suspended_ = suspended;
+  if (suspended) due_.clear();
+}
+
 void PulseLayer::set_paused(bool paused) {
   if (paused == paused_) return;
   paused_ = paused;
@@ -1492,7 +1497,7 @@ void PulseLayer::set_paused(bool paused) {
 }
 
 bool PulseLayer::prepare_step() {
-  if (!alive_) return false;
+  if (!alive_ || suspended_) return false;
   struct Timed {
     PulseLayer& self;
     std::uint32_t t0;
@@ -1623,7 +1628,7 @@ bool PulseLayer::unchanged(Tile& t) const {
 }
 
 void PulseLayer::tick(std::uint32_t now_ms) {
-  if (!alive_ || veiled_) return;
+  if (!alive_ || veiled_ || suspended_) return;
   if (frozen_) now_ms = 0;
   struct Timed {
     PulseLayer& self;

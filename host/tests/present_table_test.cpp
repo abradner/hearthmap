@@ -302,15 +302,15 @@ std::uint64_t image_hash(lv_obj_t* img) {
 }  // namespace
 
 TEST_CASE(
-    "present table: a pulsing pin under the open overlay, its graph redrawn, is never pushed "
-    "over") {
-  // The plant room's first plant pulses; its overlay (with a week of history, so the card shows
-  // its opaque sparkline image, D-081) opens over its own ring and its neighbours'. Then a new
+    "present table: a detail forced over pulsing pins, its graph redrawn, is never pushed over") {
+  // The safety net (D-082's freeze rule, kept by D-083): nothing in normal operation puts the
+  // detail over the map any more, so this test moves the sidebar's card over the top row itself.
+  // The plant room's first plant pulses; its detail (with a week of history, so the card shows
+  // its opaque graph image, D-081) opens over its own ring and its neighbours'. Then a new
   // reading an hour later redraws the graph inside the card while the rings keep pulsing. No
   // admitted piece may lie under the card while it is open, and the panel must equal LVGL's own
-  // drawing at the end. A takeover config: its detail floats over the map, for now (D-083).
-  Scenario s = plant_rows();
-  s.config.detail.presentation = DetailPresentation::Takeover;
+  // drawing at the end.
+  const Scenario s = plant_rows();
   HeadlessDisplay display(1280, 800);
   SizedPhotos photos;
   ui::NoBusLock lock;
@@ -335,6 +335,7 @@ TEST_CASE(
   ui::FramePlayer player(table, presenter);
   REQUIRE(player.ok());
   const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_set_pos(w.detail, 100, 100);  // over the top row: test-only
   std::uint64_t graph_before = 0, graph_after = 0;
   std::size_t under_card = 0, open_steps = 0, rings_under_card = 0;
   for (std::uint32_t t = 0; t <= 4000; t += kTickMs) {
@@ -446,20 +447,19 @@ std::vector<std::uint16_t> lvgl_render(lv_display_t* disp) {
   return out;
 }
 
-/// The overlay's tree reaches into `a`: any object under the scrim (the card, its hint pill and
-/// everything in them, the scrim itself draws nothing), at its area grown by its extra draw size.
+/// The detail's tree reaches into `a`: the card or anything shown in it, at its area grown by
+/// its extra draw size.
 bool overlay_touches(lv_obj_t* o, const lv_area_t& a) {
+  if (lv_obj_is_hidden(o)) return false;
+  lv_area_t b;
+  lv_obj_get_coords(o, &b);
+  const std::int32_t ext = lv_obj_get_ext_draw_size(o);
+  if (b.x1 - ext <= a.x2 && a.x1 <= b.x2 + ext && b.y1 - ext <= a.y2 && a.y1 <= b.y2 + ext) {
+    return true;
+  }
   const std::uint32_t n = lv_obj_get_child_count(o);
   for (std::uint32_t i = 0; i < n; ++i) {
-    lv_obj_t* c = lv_obj_get_child(o, static_cast<std::int32_t>(i));
-    if (lv_obj_is_hidden(c)) continue;
-    lv_area_t b;
-    lv_obj_get_coords(c, &b);
-    const std::int32_t ext = lv_obj_get_ext_draw_size(c);
-    if (b.x1 - ext <= a.x2 && a.x1 <= b.x2 + ext && b.y1 - ext <= a.y2 && a.y1 <= b.y2 + ext) {
-      return true;
-    }
-    if (overlay_touches(c, a)) return true;
+    if (overlay_touches(lv_obj_get_child(o, static_cast<std::int32_t>(i)), a)) return true;
   }
   return false;
 }
@@ -515,19 +515,19 @@ struct CardRun {
   std::size_t control_differing = 0;  ///< the positive control: before anything ran
 };
 
-/// plant_rows(), soil, with `memory` for the sprites (which sets the rate): the card opens over
-/// the top row (plant 0 tapped at 1008 ms), stays open until 3008 ms, then a tap outside closes
-/// it; run to 3600 ms. The player pushes pieces alone (`batch_px` 0) or in batches. With
-/// `compare`, after every step the panel is compared with LVGL's own render of the whole screen
-/// (lvgl_render(), which disturbs nothing), once LVGL has drawn what it has pending. With
-/// `past_box`, before the card opens the overlay is moved up so its box ends just above the
-/// second row's rings, and its hint pill is given a 16 px outline: a draw margin past the box
-/// that only reaches those rings (the overlay's own invalidations, of its box, never meet them).
+/// The safety net (D-082's freeze rule, kept by D-083): plant_rows(), soil, with `memory` for
+/// the sprites (which sets the rate), and the sidebar's card moved over the top row before
+/// anything opens (test-only: nothing in normal operation puts the detail over the map). Plant 0
+/// is tapped at 1008 ms and its detail opens over the row, stays open until 3008 ms, then its
+/// back pill closes it; run to 3600 ms. The player pushes pieces alone (`batch_px` 0) or in
+/// batches. With `compare`, after every step the panel is compared with LVGL's own render of the
+/// whole screen (lvgl_render(), which disturbs nothing), once LVGL has drawn what it has pending.
+/// With `past_box`, the card is placed instead just right of the fourth plant's ring and its back
+/// pill given a 16 px outline: a draw margin past the card's box that only reaches that ring (the
+/// card's own invalidations, of its box, never meet it).
 CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
                         bool past_box = false) {
-  // A takeover config: its detail is a card floating over the map, for now (D-083).
-  Scenario s = plant_rows();
-  s.config.detail.presentation = DetailPresentation::Takeover;
+  const Scenario s = plant_rows();
   HeadlessDisplay display(1280, 800);
   SizedPhotos photos;
   ui::NoBusLock lock;
@@ -553,22 +553,20 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
   lv_display_add_event_cb(display.display(), count_invalidation, LV_EVENT_INVALIDATE_AREA, nullptr);
   lv_display_add_event_cb(display.display(), count_render, LV_EVENT_RENDER_START, nullptr);
   const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_update_layout(display.screen());
   if (past_box) {
-    lv_obj_update_layout(display.screen());
     lv_area_t ring;
-    lv_obj_get_coords(w.pin_pulse[8], &ring);  // the second row's first plant
-    lv_area_t box;
-    lv_obj_get_coords(w.scrim, &box);
-    const std::int32_t h = lv_area_get_height(&box);
-    lv_obj_set_y(w.scrim, lv_obj_get_y(w.scrim) + (ring.y1 - 8 - box.y2));
-    lv_obj_t* hint = lv_obj_get_child(w.scrim, 1);
-    lv_obj_set_style_outline_width(hint, 16, 0);
-    lv_obj_set_style_outline_opa(hint, LV_OPA_COVER, 0);
+    lv_obj_get_coords(w.pin_pulse[3], &ring);  // the top row's fourth plant
+    lv_obj_set_pos(w.detail, ring.x2 + 3, ring.y1 - 20);
+    lv_obj_set_style_outline_width(w.detail_close, 16, 0);
+    lv_obj_set_style_outline_opa(w.detail_close, LV_OPA_COVER, 0);
     lv_obj_update_layout(display.screen());
-    lv_obj_get_coords(w.scrim, &box);
-    REQUIRE(lv_area_get_height(&box) == h);
-    REQUIRE(box.y2 == ring.y1 - 8);
-    REQUIRE(lv_obj_get_ext_draw_size(hint) >= 16);
+    lv_area_t box;
+    lv_obj_get_coords(w.detail, &box);
+    REQUIRE(box.x1 == ring.x2 + 3);
+    REQUIRE(lv_obj_get_ext_draw_size(w.detail_close) >= 16);
+  } else {
+    lv_obj_set_pos(w.detail, 100, 100);  // over the top row
   }
   lv_area_t card_area{};
   bool closed = false;
@@ -579,14 +577,16 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
     if (t == 1008) {
       display.tap(180, 64 + 120);  // plant 0: its card opens over the top row
       app.process_events();
-      REQUIRE_FALSE(lv_obj_is_hidden(w.scrim));
-      lv_obj_update_layout(w.scrim);
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+      lv_obj_update_layout(w.detail);
       lv_obj_get_coords(w.overlay_card, &card_area);
     }
     if (t == 3008) {
-      display.tap(1270, 790);  // outside the card: it closes
+      lv_area_t back;
+      lv_obj_get_coords(w.detail_close, &back);
+      display.tap((back.x1 + back.x2) / 2, (back.y1 + back.y2) / 2);  // the back pill
       app.process_events();
-      REQUIRE(lv_obj_is_hidden(w.scrim));
+      REQUIRE(lv_obj_is_hidden(w.detail));
       closed = true;
     }
     Phase* ph = t >= 1008 && t < 1200   ? &r.opening
@@ -599,7 +599,7 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
     display.run_timers();
     app.screen().show_due_frames(presenter, &tally);
     player.tick(t);
-    const bool open = !lv_obj_is_hidden(w.scrim);
+    const bool open = !lv_obj_is_hidden(w.detail);
     if (ph != nullptr) {
       ++ph->steps;
       ph->renders += g_renders;
@@ -610,7 +610,7 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
       ph->fallbacks += tally.invalidated;
       ph->frozen += tally.frozen;
       for (const lv_area_t& a : presenter.landed) {
-        if (open && overlay_touches(w.scrim, a)) {
+        if (open && overlay_touches(w.detail, a)) {
           ++ph->touching_pushes;
         } else {
           ++ph->clear_pushes;
@@ -624,7 +624,7 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
         for (std::size_t slot = 0; slot < table.slots(); ++slot) {
           if (!table.published(slot)) continue;
           const ui::AnimPiece& p = table.piece(slot);
-          if (overlay_touches(w.scrim, lv_area_t{p.x, p.y, p.x + p.w - 1, p.y + p.h - 1})) {
+          if (overlay_touches(w.detail, lv_area_t{p.x, p.y, p.x + p.w - 1, p.y + p.h - 1})) {
             ++ph->touching_published;
           }
         }
@@ -646,9 +646,9 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
           ui::PlanRect f;
           if (table.frozen(slot) && table.watched(slot, &f)) {
             const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
-            ++(overlay_touches(w.scrim, fa) ? r.frozen_touching : r.frozen_clear);
+            ++(overlay_touches(w.detail, fa) ? r.frozen_touching : r.frozen_clear);
             lv_area_t box;
-            lv_obj_get_coords(w.scrim, &box);
+            lv_obj_get_coords(w.detail, &box);
             if (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1) {
               ++r.frozen_past_box;
             }
@@ -1110,6 +1110,223 @@ TEST_CASE(
       CHECK(r.steady.frozen == 0);
     }
   }
+}
+
+namespace {
+
+// ---- the takeover (D-083): the map is not on screen, so nothing about it may cost anything -----
+
+/// Checks every push against the clock: the frame pushed for a piece is the one frame_at() says
+/// for the tick's time (pushed alone, so a push is one piece).
+struct ClockPresenter final : ui::Presenter {
+  PanelPresenter* inner = nullptr;
+  const ui::PresentTable* table = nullptr;
+  std::uint32_t now_ms = 0;
+  std::uint32_t pushes = 0;
+  std::uint32_t on_clock = 0;
+  std::uint32_t off_clock = 0;
+  bool present(int x, int y, const ui::View565& tile) override {
+    ++pushes;
+    bool matched = false;
+    for (std::size_t k = 0; k < table->slots() && !matched; ++k) {
+      if (!table->published(k)) continue;
+      const ui::AnimPiece& p = table->piece(k);
+      if (p.x != x || p.y != y) continue;
+      matched = true;
+      const int f = ui::frame_at(p, now_ms);
+      const std::uint16_t* expect = p.px + static_cast<std::size_t>(f) * p.frame_px;
+      if (f >= 0 && tile.px == expect) {
+        ++on_clock;
+      } else {
+        ++off_clock;
+      }
+    }
+    if (!matched) ++off_clock;
+    return inner->present(x, y, tile);
+  }
+  std::size_t max_block_px() const override { return 0; }
+};
+
+struct TakeoverPhase {
+  std::uint32_t steps = 0;
+  std::uint32_t renders = 0;
+  std::uint64_t invalidated_px = 0;
+  std::uint32_t checks = 0;
+  std::uint32_t admitted = 0;
+  std::uint32_t restarts = 0;
+  std::uint32_t fallbacks = 0;
+  std::uint32_t frozen = 0;
+  std::uint32_t pushes = 0;
+  std::uint32_t player_ticks = 0;
+};
+
+struct TakeoverRun {
+  ui::PulseCounters pulses;
+  TakeoverPhase before;   ///< 400 ms to the opening
+  TakeoverPhase opening;  ///< 1008 ms (a HUD row tapped) to 1200 ms
+  TakeoverPhase steady;   ///< 1200 ms to 2400 ms, the takeover open
+  TakeoverPhase closing;  ///< 2400 ms (its close control) to 3200 ms
+  // At the start and end of steady: what the sprites hold and have done, and the memory port.
+  ui::PulseCounters steady_start;
+  ui::PulseCounters steady_end;
+  std::size_t bulk_start = 0;
+  std::size_t bulk_end = 0;
+  bool base_hidden = false;    ///< the map, top bar and HUD hidden while it was open
+  std::uint32_t on_clock = 0;  ///< pushes after the close of the clock's frame
+  std::uint32_t off_clock = 0;
+  std::size_t differing = 0;  ///< the panel against LVGL's render at the end
+};
+
+/// plant_rows() with a takeover config, soil, sprites at /1: the first thirsty-plant row is
+/// tapped at 1008 ms and the takeover covers the canvas; at 2400 ms its close control is tapped;
+/// run to 3200 ms. A reading changes under it at 1808 ms (a pin the map would redraw).
+TakeoverRun takeover_over_rings() {
+  Scenario s = plant_rows();
+  s.config.detail.presentation = DetailPresentation::Takeover;
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kFullRateMemory, nullptr,
+          &table);
+  REQUIRE(detail_placement(s.config) == DetailPlacement::Takeover);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  PanelPresenter panel;
+  panel.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  ClockPresenter presenter;
+  presenter.inner = &panel;
+  presenter.table = &table;
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  lv_display_add_event_cb(display.display(), count_invalidation, LV_EVENT_INVALIDATE_AREA, nullptr);
+  lv_display_add_event_cb(display.display(), count_render, LV_EVENT_RENDER_START, nullptr);
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  TakeoverRun r;
+  for (std::uint32_t t = 400; t <= 3200; t += kTickMs) {
+    display.set_time_ms(t);
+    g_invalidated_px = 0;
+    g_renders = 0;
+    if (t == 1008) {
+      lv_area_t row;
+      lv_obj_get_coords(w.hud_card[0], &row);
+      display.tap((row.x1 + row.x2) / 2, (row.y1 + row.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+      r.base_hidden = lv_obj_is_hidden(w.base);
+    }
+    if (t == 1200) {
+      r.steady_start = app.screen().pulse_counters();
+      r.bulk_start = ui::bulk_stats().in_use;
+    }
+    if (t == 1808) {
+      // A reading under it: another plant than the one shown, drier still (its ring, the heat
+      // image and the HUD's order would all be redrawn on the map; the takeover shows none of
+      // them). The host rebuilds its heat image at once.
+      Readings drier = s.readings;
+      drier.by_entity["sensor.example_rows_5"].value = 1.0;
+      app.set_readings(drier, s.now);
+    }
+    if (t == 2400) {
+      r.steady_end = app.screen().pulse_counters();
+      r.bulk_end = ui::bulk_stats().in_use;
+      lv_area_t close;
+      lv_obj_get_coords(w.detail_close, &close);
+      display.tap((close.x1 + close.x2) / 2, (close.y1 + close.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE(lv_obj_is_hidden(w.detail));
+      presenter.on_clock = 0;
+      presenter.off_clock = 0;
+    }
+    TakeoverPhase* ph = t < 1008   ? &r.before
+                        : t < 1200 ? &r.opening
+                        : t < 2400 ? &r.steady
+                                   : &r.closing;
+    ui::Screen::ShownFrames tally;
+    const std::uint32_t restarts_before = player.stats().restarts;
+    const std::uint32_t pushes_before = presenter.pushes;
+    const std::uint32_t ticks_before = player.stats().ticks;
+    display.run_timers();
+    app.screen().show_due_frames(presenter, &tally);
+    presenter.now_ms = t;
+    player.tick(t);
+    ++ph->steps;
+    ph->renders += g_renders;
+    ph->invalidated_px += g_invalidated_px;
+    ph->checks += tally.checks;
+    ph->admitted += tally.admitted;
+    ph->restarts += player.stats().restarts - restarts_before;
+    ph->fallbacks += tally.invalidated;
+    ph->frozen += tally.frozen;
+    ph->pushes += presenter.pushes - pushes_before;
+    ph->player_ticks += player.stats().ticks - ticks_before;
+  }
+  r.on_clock = presenter.on_clock;
+  r.off_clock = presenter.off_clock;
+  r.pulses = app.screen().pulse_counters();
+  const std::vector<std::uint16_t> shown = display.framebuffer();
+  lv_obj_invalidate(display.screen());
+  display.render();
+  const std::vector<std::uint16_t>& lvgl = display.framebuffer();
+  for (std::size_t i = 0; i < shown.size(); ++i) r.differing += shown[i] != lvgl[i] ? 1U : 0U;
+  lv_display_remove_event_cb_with_user_data(display.display(), count_invalidation, nullptr);
+  lv_display_remove_event_cb_with_user_data(display.display(), count_render, nullptr);
+  return r;
+}
+
+void print_takeover_phase(const char* name, const TakeoverPhase& p) {
+  std::printf(
+      "  %-8s %3u steps: %u refreshes, %.1f kpx invalidated, %u checks, %u admitted, %u "
+      "restarts, %u fallbacks, %u frozen, %u pushes in %u player ticks\n",
+      name, p.steps, p.renders, static_cast<double>(p.invalidated_px) / 1000.0, p.checks,
+      p.admitted, p.restarts, p.fallbacks, p.frozen, p.pushes, p.player_ticks);
+}
+
+}  // namespace
+
+TEST_CASE("takeover: while it covers the map the player is paused, and resumes by the clock") {
+  // D-083: a takeover hides the map. Nothing about the pulses may cost anything meanwhile: no
+  // push, no check, no admission, no invalidation, no refresh, no capture, no memory taken or
+  // given. Closed, every piece is checked again and pushed at the frame the clock says.
+  const TakeoverRun r = takeover_over_rings();
+  std::printf("takeover over rings at /%u [plant rows, soil, %zu rings]:\n", r.pulses.frame_divisor,
+              r.pulses.rings_shown);
+  print_takeover_phase("before", r.before);
+  print_takeover_phase("opening", r.opening);
+  print_takeover_phase("steady", r.steady);
+  print_takeover_phase("closing", r.closing);
+  // The premises: rings pushed before it opened, the player ticking all along.
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.pulses.rings_shown == 18);
+  REQUIRE(r.before.pushes > 100);
+  REQUIRE(r.steady.player_ticks == r.steady.steps);
+  CHECK(r.base_hidden);
+  // Opening: one refresh of the takeover; no check or admission.
+  CHECK(r.opening.renders <= 2);
+  CHECK(r.opening.checks == 0);
+  CHECK(r.opening.admitted == 0);
+  // Steady: nothing at all.
+  CHECK(r.steady.pushes == 0);
+  CHECK(r.steady.checks == 0);
+  CHECK(r.steady.admitted == 0);
+  CHECK(r.steady.restarts == 0);
+  CHECK(r.steady.fallbacks == 0);
+  CHECK(r.steady.frozen == 0);
+  CHECK(r.steady.renders == 0);
+  CHECK(r.steady.invalidated_px == 0);
+  CHECK(r.steady_end.frames == r.steady_start.frames);
+  CHECK(r.steady_end.captures == r.steady_start.captures);
+  CHECK(r.steady_end.sets_built == r.steady_start.sets_built);
+  CHECK(r.steady_end.tile_bytes == r.steady_start.tile_bytes);
+  CHECK(r.bulk_end == r.bulk_start);
+  // Closed: pushes again, each of them the clock's frame, and the panel is what LVGL draws.
+  CHECK(r.closing.pushes > 100);
+  CHECK(r.closing.checks > 0);
+  CHECK(r.on_clock > 100);
+  CHECK(r.off_clock == 0);
+  CHECK(r.differing == 0);
 }
 
 TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {

@@ -127,6 +127,9 @@ struct PulseCounters {
 /// Screen; valid until it is destroyed (tab pointers until the tab set changes).
 struct ScreenWidgets {
   lv_obj_t* root = nullptr;
+  /// Everything but the detail panel (top bar, map, HUD), under the root: hidden while a takeover
+  /// is open (D-083).
+  lv_obj_t* base = nullptr;
   lv_obj_t* clock = nullptr;
   lv_obj_t* summary = nullptr;
   std::vector<lv_obj_t*> tabs;        ///< One per ViewModel::tabs entry, same order.
