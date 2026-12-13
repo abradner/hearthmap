@@ -19,9 +19,11 @@
 // readings would otherwise leave an event with no new row.
 //
 // - seq: the number of the press since boot (1, 2, ...), counted for every press that reached
-//   "Noted". A press that is then undone has used its number (the next record skips it); the
-//   undo tap itself and a press the debounce swallowed take none. So gaps in seq are expected
-//   whoever reviews the records: they are undone presses, not lost records.
+//   "Noted". A press that never produces a record has still used its number (the next record
+//   skips it): one that is undone, one whose 5 s ended with Home Assistant disconnected, and one
+//   whose record could not be formed. The undo tap itself and a press the debounce swallowed take
+//   none. So a gap in seq is not always an undo: it is a press that sent nothing, for any of those
+//   reasons.
 // - at: the panel's local time of the press, to the second, "-" while its clock is not valid.
 // - boot: a random 32-bit id drawn at boot, in hex, so seqs from different boots cannot be
 //   confused.

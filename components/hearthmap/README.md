@@ -152,8 +152,9 @@ config is proven to be refused, and the example proven to load.
   (`feedback_record.h`: pin, press number, local time, boot id, rule version, verdict, E, live,
   plateau, thresholds, watered today; under 255 characters) and the event fires with the pin's id,
   and the button says "Saved". The press number counts presses that reached "Noted" since boot:
-  an undone press uses its number, the undo tap and a debounced press use none, so gaps in
-  `seq` are expected;
+  a press that sends nothing keeps its number (undone, Home Assistant disconnected when the 5 s
+  ended, or its record could not be formed); the undo tap and a debounced press use none, so a
+  gap in `seq` is not always an undo;
   otherwise it says "Not saved" and nothing is sent. A second saved press for the same plant
   within 5 minutes is not sent again (the debounce remembers the last 16 plants saved; past that,
   the oldest is forgotten and could be sent again sooner). The event is the button's product event: one per press

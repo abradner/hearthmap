@@ -301,8 +301,11 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 
 /// Heat samples for `layer`, written into `out` (cleared first, storage reused): one per
 /// binding that feeds `layer` (feeds_layer()) and is Fresh, at the pin's position and room,
-/// with the assessed value as float (thirst for the soil layer; with config.soil.rule Plateau,
-/// the thirst of the effective moisture, from `history` as in build_view_model()). Empty when
+/// except a pot whose moisture verdict is held (SoilRuleResult::held: a dry verdict waiting for
+/// its history under the plateau rule), which contributes no sample, whether its judgement is
+/// reused from `judged` or made here. The value is the assessed value as float (thirst for the
+/// soil layer; with config.soil.rule Plateau, the thirst of the effective moisture, from
+/// `history` as in build_view_model()). Empty when
 /// `layer` is disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so
 /// the outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate() makes
 /// that impossible in a usable config). `judged`: the view model build_view_model() has just
