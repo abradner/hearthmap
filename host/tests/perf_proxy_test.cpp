@@ -487,6 +487,8 @@ TEST_CASE("perf proxy: what a tap costs to answer (informative)") {
       static_cast<double>(open) / 1000.0, static_cast<double>(largest) / 1000.0, ms);
   display.tap(20, 780);  // the map, no pin near: the sidebar closes (D-083)
   REQUIRE(app.process_events() == 1);
+  REQUIRE_FALSE(app.ui_state().selected_pin.has_value());  // a close, not a switch
+  REQUIRE(lv_obj_is_hidden(app.screen().widgets().detail));
   const std::uint64_t close = answer_px(display, t, largest, ms);
   std::printf(
       "perf proxy [tap answers]: close overlay %.0f kpx (largest refresh %.0f kpx, "

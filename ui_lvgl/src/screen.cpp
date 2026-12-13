@@ -168,9 +168,18 @@ void badge_draw_cb(lv_event_t* e) {
   lv_draw_triangle(layer, &d);
 }
 
-// The detail's two icons, drawn rather than taken from a font: the panel's fonts are made by
-// ESPHome from the glyphs a build asks for and the host's are LVGL's Montserrat, so a "‹" or "×"
-// glyph would exist on one and not the other. Drawn, both draw the same lines (D-083).
+// The detail's two icons, drawn rather than taken from a font: the built-in Montserrat's glyph
+// set is ASCII plus the degree sign, so it has neither "‹" nor "×". Drawn, the panel and the host
+// draw the same lines (D-083).
+// A point from integers: lv_point_precise_t's fields are int32_t, or float with LV_USE_FLOAT=1,
+// where a braced {int, int} is a narrowing error.
+lv_point_precise_t precise_point(std::int32_t x, std::int32_t y) {
+  lv_point_precise_t p;
+  p.x = static_cast<lv_value_precise_t>(x);
+  p.y = static_cast<lv_value_precise_t>(y);
+  return p;
+}
+
 // The back chevron: an open "<" in the object's area, its stroke kTextPrimary.
 void chevron_draw_cb(lv_event_t* e) {
   lv_obj_t* obj = lv_event_get_current_target_obj(e);
@@ -185,10 +194,10 @@ void chevron_draw_cb(lv_event_t* e) {
   d.round_end = 1;
   const std::int32_t mid = (a.y1 + a.y2) / 2;
   const std::int32_t half = (a.y2 - a.y1) / 2;
-  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x1 + 2, mid};
+  d.p1 = precise_point(a.x1 + 2 + half, a.y1 + 2);
+  d.p2 = precise_point(a.x1 + 2, mid);
   lv_draw_line(lv_event_get_layer(e), &d);
-  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y2 - 2};
+  d.p1 = precise_point(a.x1 + 2 + half, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
 }
 
@@ -204,11 +213,11 @@ void cross_draw_cb(lv_event_t* e) {
   d.width = 4;
   d.round_start = 1;
   d.round_end = 1;
-  d.p1 = lv_point_precise_t{a.x1 + 2, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x2 - 2, a.y2 - 2};
+  d.p1 = precise_point(a.x1 + 2, a.y1 + 2);
+  d.p2 = precise_point(a.x2 - 2, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
-  d.p1 = lv_point_precise_t{a.x2 - 2, a.y1 + 2};
-  d.p2 = lv_point_precise_t{a.x1 + 2, a.y2 - 2};
+  d.p1 = precise_point(a.x2 - 2, a.y1 + 2);
+  d.p2 = precise_point(a.x1 + 2, a.y2 - 2);
   lv_draw_line(lv_event_get_layer(e), &d);
 }
 
@@ -359,14 +368,17 @@ struct Screen::Impl {
   /// A takeover covers the whole canvas while it is open, so nothing under it is drawn, checked,
   /// pushed, built or invalidated (D-083): everything but the card is hidden (LVGL then
   /// invalidates and draws none of it, whatever changes there), and the pulse layer is suspended
-  /// (no frame chosen, nothing captured, composed or adopted). The present table needs no step
-  /// of its own: the card, shown just before, invalidates the whole canvas, and that
-  /// invalidation revokes every piece (on_invalidate(), D-082), so the player pushes nothing.
-  /// Closing shows the rest again and resumes the pulses at the frame the clock says; each piece
-  /// is checked and admitted afresh.
+  /// (no frame chosen, nothing captured, composed or adopted, a job out on the worker asked to
+  /// stop). The present table is revoked here, so the player pushes nothing from the moment the
+  /// takeover opens. This is the takeover's own guarantee: the card's invalidation also revokes
+  /// (D-082's display callbacks), but only if LVGL sends an event for it, which depends on the
+  /// render mode and on invalidation being enabled (an earlier version relied on it and was
+  /// wrong in FULL mode until on_refr_request()). Closing shows the rest again and resumes the
+  /// pulses at the frame the clock says; each piece is checked and admitted afresh.
   void set_map_suspended(bool suspend) {
     if (suspend == map_suspended) return;
     map_suspended = suspend;
+    if (suspend && deps.present_table != nullptr) deps.present_table->revoke_all();
     if (pulses) pulses->set_suspended(suspend);
     lv_obj_set_hidden(w.base, suspend);
     count();
@@ -622,6 +634,23 @@ struct Screen::Impl {
     }
   }
 
+  // In LVGL's FULL render mode (ESPHome's `lvgl: full_refresh: true`) lv_inv_area() sends no
+  // LV_EVENT_INVALIDATE_AREA: it queues the whole screen and sends LV_EVENT_REFR_REQUEST. There
+  // every invalidation repaints everything, so it is taken as an invalidation of the whole
+  // screen, and every rule on_invalidate() carries holds in both modes: revocation at the
+  // invalidation (not only at the render), refusals cleared, frozen pieces thawed. LVGL also
+  // sends REFR_REQUEST when a layout is marked dirty, with nothing invalidated; revoking then
+  // too only costs checks, never a push over something new. In PARTIAL and DIRECT modes
+  // on_invalidate() has the area, and this does nothing.
+  static void on_refr_request(lv_event_t* e) {
+    auto* s = static_cast<Impl*>(lv_event_get_user_data(e));
+    lv_display_t* d = s->table_display;
+    if (s->own_invalidation || s->deps.present_table == nullptr || d == nullptr) return;
+    if (d->render_mode != LV_DISPLAY_RENDER_MODE_FULL) return;
+    s->deps.present_table->revoke_area(0, 0, lv_display_get_horizontal_resolution(d) - 1,
+                                       lv_display_get_vertical_resolution(d) - 1, 0);
+  }
+
   // LVGL joins neighbouring invalidated areas before it renders, so a refresh can repaint an
   // admitted piece that no single invalidation touched, from LVGL's own frame; and a push landing
   // between that render and its flush would be overwritten by it. So every area the refresh is
@@ -637,8 +666,8 @@ struct Screen::Impl {
     }
   }
 
-  // The table, the planner's buffers and the two display callbacks that revoke pieces, all or
-  // nothing: without either callback a piece could stay admitted under a repaint (D-082).
+  // The table, the planner's buffers and the three display callbacks that revoke pieces, all or
+  // nothing: without any one a piece could stay admitted under a repaint (D-082).
   void start_table() {
     PresentTable* table = deps.present_table;
     if (table == nullptr || !pulses) return;
@@ -651,9 +680,12 @@ struct Screen::Impl {
       ok = lv_display_add_event_cb(disp, on_invalidate, LV_EVENT_INVALIDATE_AREA, this) != nullptr;
       ok = ok &&
            lv_display_add_event_cb(disp, on_render_start, LV_EVENT_RENDER_START, this) != nullptr;
+      ok = ok &&
+           lv_display_add_event_cb(disp, on_refr_request, LV_EVENT_REFR_REQUEST, this) != nullptr;
       if (!ok) {
         lv_display_remove_event_cb_with_user_data(disp, on_invalidate, this);
         lv_display_remove_event_cb_with_user_data(disp, on_render_start, this);
+        lv_display_remove_event_cb_with_user_data(disp, on_refr_request, this);
       }
     }
     if (!ok) {
@@ -677,6 +709,7 @@ struct Screen::Impl {
     if (table_display == nullptr) return;
     lv_display_remove_event_cb_with_user_data(table_display, on_invalidate, this);
     lv_display_remove_event_cb_with_user_data(table_display, on_render_start, this);
+    lv_display_remove_event_cb_with_user_data(table_display, on_refr_request, this);
     table_display = nullptr;
   }
 
@@ -2304,6 +2337,16 @@ struct Screen::Impl {
           if (pin.kind == PinKind::Plant) {
             const lv_image_dsc_t* photo = photo_for(pin, 2 * kOverlayDiscRadius);
             const lv_image_dsc_t* round = rounded_overlay_photo(pin, photo, layout.disc.w);
+            // Without the round copy (no memory for it) the photo shows as it is if it is the
+            // disc's size; an RGB565 photo of another size (the 128 px one in the sidebar's
+            // 96 px disc) would need scaling, which the panel cannot do (D-039: it would draw
+            // nothing), so the leaf shows instead.
+            if (round == nullptr && photo != nullptr &&
+                photo->header.cf == LV_COLOR_FORMAT_RGB565 &&
+                (static_cast<int>(photo->header.w) != layout.disc.w ||
+                 static_cast<int>(photo->header.h) != layout.disc.h)) {
+              photo = nullptr;
+            }
             set_disc_image(overlay_disc, round != nullptr ? round : photo,
                            o.stale ? &overlay_leaf_stale : &overlay_leaf);
             // A photo already cut round over the card needs no clipping mask (D-056).

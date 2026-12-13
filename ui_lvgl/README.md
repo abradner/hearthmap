@@ -57,7 +57,7 @@ and passes a `SourceStatus` (D-046, D-047).
   a back pill "‹ Thirsty plants" with the HUD's count; photo disc, name, room, seen time; the
   moisture bar and verdict ("Soil moisture" shortens to "Moisture" beside a verdict too long to
   share its line); one reading a row; then the graphs. The "‹" and "×" are drawn, not font
-  glyphs (the panel's ESPHome fonts and the host's Montserrat would not agree). Rows move only
+  glyphs (the built-in Montserrat's glyph set is ASCII plus the degree sign, with neither). Rows move only
   when the pin's shape (moisture block, readings, second graph) changes.
 - **Heat image.** Colour is resolved per heat cell through core's `ColourLut`, never per pixel.
   The rasterizer blends neighbouring cells of the pixel's own room in integer arithmetic (so the

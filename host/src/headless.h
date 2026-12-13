@@ -40,6 +40,11 @@ class HeadlessDisplay {
   /// Render the whole screen now into framebuffer().
   void render();
 
+  /// Switch LVGL to its FULL render mode over the same buffer (ESPHome's `lvgl: full_refresh:
+  /// true`): every invalidation then repaints the whole screen, and LVGL sends no
+  /// LV_EVENT_INVALIDATE_AREA, only LV_EVENT_REFR_REQUEST (LVGL 9.6's lv_inv_area()).
+  void use_full_refresh();
+
   std::int32_t width() const { return width_; }
   std::int32_t height() const { return height_; }
   /// RGB565, row-major, stride width().

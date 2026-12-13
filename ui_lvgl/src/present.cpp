@@ -26,24 +26,37 @@ bool transformed_style(const lv_obj_t* o) {
          lv_obj_get_style_transform_skew_y(o, LV_PART_MAIN) != 0;
 }
 
-// Whether `o` itself puts pixels on the screen (a background, border, outline, shadow or
-// background image), for the layer objects, which are transparent only by default.
-bool draws_itself(const lv_obj_t* o) {
-  return lv_obj_get_style_bg_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP ||
-         lv_obj_get_style_bg_image_src(o, LV_PART_MAIN) != nullptr ||
-         (lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_border_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP) ||
-         (lv_obj_get_style_outline_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_outline_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP) ||
-         (lv_obj_get_style_shadow_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_shadow_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP);
+// Whether `o`'s `part` puts pixels on the screen (a background, border, outline, shadow or
+// background image): LV_PART_MAIN for the layer objects, which are transparent only by default,
+// and LV_PART_SCROLLBAR for a scrollable container.
+bool draws_itself(const lv_obj_t* o, lv_part_t part = LV_PART_MAIN) {
+  return lv_obj_get_style_bg_opa(o, part) > LV_OPA_TRANSP ||
+         lv_obj_get_style_bg_image_src(o, part) != nullptr ||
+         (lv_obj_get_style_border_width(o, part) > 0 &&
+          lv_obj_get_style_border_opa(o, part) > LV_OPA_TRANSP) ||
+         (lv_obj_get_style_outline_width(o, part) > 0 &&
+          lv_obj_get_style_outline_opa(o, part) > LV_OPA_TRANSP) ||
+         (lv_obj_get_style_shadow_width(o, part) > 0 &&
+          lv_obj_get_style_shadow_opa(o, part) > LV_OPA_TRANSP);
+}
+
+// Whether `o` can draw a scrollbar: LVGL draws it in the base class's post-draw, after the
+// object's children, from the LV_PART_SCROLLBAR styles, whenever the object is scrollable and
+// its scrollbar mode is not OFF (whether it overflows right now is not asked: that can change
+// without anything over the tile moving).
+bool may_draw_scrollbar(lv_obj_t* o) {
+  return lv_obj_is_scrollable(o) && lv_obj_get_scrollbar_mode(o) != LV_SCROLLBAR_MODE_OFF &&
+         draws_itself(o, LV_PART_SCROLLBAR);
 }
 
 // A plain container that puts no pixels of its own on the screen: the base class (which draws
-// only its style), no style part that draws, and no event callback that could draw. Its children
+// only its style), no style part that draws, no scrollbar it could draw, and no event callback
+// that could draw. Its children
 // are what count (the Screen's `base`, the container of the top bar, map and HUD, draws nothing).
 bool draws_nothing(lv_obj_t* o) {
-  if (lv_obj_get_class(o) != &lv_obj_class || draws_itself(o)) return false;
+  if (lv_obj_get_class(o) != &lv_obj_class || draws_itself(o) || may_draw_scrollbar(o)) {
+    return false;
+  }
   const std::uint32_t n = lv_obj_get_event_count(o);
   for (std::uint32_t i = 0; i < n; ++i) {
     const lv_event_dsc_t* d = lv_obj_get_event_dsc(o, i);

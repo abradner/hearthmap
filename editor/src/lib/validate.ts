@@ -9,7 +9,7 @@
 
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
 import schema from "../../../schema/hearthmap.schema.json";
-import { DEFAULT_BANDS, DEFAULT_LAYER, DETAIL_SIDEBAR_WIDTH, MAX_PINS, MAX_ROOMS, allowsMoisture, defaultMapArea, needsCalibration } from "./defaults";
+import { DEFAULT_BANDS, DEFAULT_LAYER, DETAIL_SIDEBAR_MIN_HEIGHT, DETAIL_SIDEBAR_WIDTH, MAX_PINS, MAX_ROOMS, allowsMoisture, defaultMapArea, needsCalibration } from "./defaults";
 import { findDuplicateBindings } from "./entities";
 import { isSimplePolygon, pointInPolygon } from "./geometry";
 import { BAND_FIELDS, LAYERS, type BandField, type Config, type Kind, type LayerName, type Role } from "./types";
@@ -134,6 +134,8 @@ export function editorIssues(config: Config, photoIds: ReadonlySet<string> = new
   // Politeness copy of core's validate() (config.h sidebar_fits(), D-040, D-083).
   if (config.detail?.presentation === "sidebar" && c.width - (ma.x + ma.width) < DETAIL_SIDEBAR_WIDTH) {
     err("/detail/presentation", `sidebar needs a ${DETAIL_SIDEBAR_WIDTH} px column right of the map area; use auto or takeover`);
+  } else if (config.detail?.presentation === "sidebar" && c.height < DETAIL_SIDEBAR_MIN_HEIGHT) {
+    err("/detail/presentation", `sidebar needs a canvas at least ${DETAIL_SIDEBAR_MIN_HEIGHT} px tall; use auto or takeover`);
   }
 
   if (config.rooms.length === 0) err("/rooms", "draw at least one room");

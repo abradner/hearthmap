@@ -70,6 +70,8 @@ export const PANEL_MAP_AREA: Readonly<CanvasRect> = { x: 0, y: 64, width: 920, h
 export const DEFAULT_DETAIL_PRESENTATION = "auto" as const;
 /** The sidebar's column, px: core's kDetailSidebarWidth (config.h), pinned by test/defaults.test.ts. */
 export const DETAIL_SIDEBAR_WIDTH = 360;
+/** The shortest canvas the sidebar's card fits, px: core's kDetailSidebarMinHeight (config.h), pinned by test/defaults.test.ts. */
+export const DETAIL_SIDEBAR_MIN_HEIGHT = 692;
 
 /** Schema maxItems (ruling R3). */
 export const MAX_ROOMS = 64;

@@ -887,7 +887,8 @@ struct SidebarRun {
 /// Screen is updated with the view model alone, as the panel's view path does, without the heat
 /// rebuild the host App starts on any new readings, which the panel throttles separately,
 /// D-047); at 3008 ms the back pill is tapped; run to 3600 ms.
-SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool compare) {
+SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool compare,
+                                bool real_press = false) {
   const Scenario s = plant_rows();
   HeadlessDisplay display(1280, 800);
   SizedPhotos photos;
@@ -930,9 +931,22 @@ SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool c
       lv_obj_get_coords(w.overlay_card, &r.card);
       r.hud_hidden_while_open = lv_obj_is_hidden(w.hud_card[0]);
     }
+    const CanvasPoint other_pin{180.0 + 64.0 * 3, 64.0 + 120.0 + 152.0};
     if (t == 2000) {
       // The second row's fourth plant: another pin, on the map.
-      app.on_ui_event(UiEvent::tap_map(CanvasPoint{180.0 + 64.0 * 3, 64.0 + 120.0 + 152.0}));
+      if (real_press) {
+        // A finger: the press draws D-056's ring on the pin at once, the release hides it and
+        // the click sends the tap.
+        display.press(static_cast<std::int32_t>(other_pin.x),
+                      static_cast<std::int32_t>(other_pin.y));
+      } else {
+        app.on_ui_event(UiEvent::tap_map(other_pin));
+        REQUIRE(app.process_events() == 1);
+        r.switched_to = app.ui_state().selected_pin.value_or("");
+      }
+    }
+    if (real_press && t == 2000 + 4 * kTickMs) {
+      display.release();
       REQUIRE(app.process_events() == 1);
       r.switched_to = app.ui_state().selected_pin.value_or("");
     }
@@ -1097,6 +1111,41 @@ TEST_CASE("sidebar: open beside pulsing rings, the map costs nothing per frame, 
     CHECK(p->outside_slot_px == 0);
     CHECK(p->rendered_px <= 360U * 736U);
   }
+}
+
+TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") {
+  // D-083: with the sidebar open a tap on another pin switches the detail, and the press ring
+  // (D-056) a finger draws on that pin is part of the cost (the test above injects the tap and
+  // does not see it). Same run, the tap delivered as a press and a release.
+  const SidebarRun r = sidebar_beside_rings(kFullRateMemory, 0, false, true);
+  const SidebarRun injected = sidebar_beside_rings(kFullRateMemory, 0, false, false);
+  print_sidebar_phase("switching", r.switching);
+  print_sidebar_phase("injected", injected.switching);
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.pulses.rings_shown == 18);
+  REQUIRE(r.switched_to == "pin_11");
+  // The ring's own box is a plant's radius plus 6 (56 px square, 3.1 kpx), drawn at the press
+  // and cleared at the release; every piece it touches is revoked by that invalidation and
+  // checked and admitted again. Measured (soil, /1, 18 rings in 90 pieces): 79.1 kpx of the map
+  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen, the
+  // same in five runs (the run is deterministic). The bounds are those numbers plus a fixed
+  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring.
+  // The injected run is the control: the same switch with no press draws nothing on the map.
+  CHECK(injected.switching.map_invalidated == 0);
+  CHECK(r.switching.map_invalidated > 0);  // positive control: the ring is on the map
+  CHECK(r.switching.map_invalidated <= 80200U);
+  CHECK(r.switching.renders <= 4);
+  CHECK(r.switching.checks <= 11);
+  CHECK(r.switching.admitted <= 9);
+  CHECK(r.switching.fallbacks <= 5);
+  CHECK(r.switching.restarts == 0);
+  CHECK(r.switching.frozen == 0);
+  CHECK(r.steady.map_invalidated == 0);
+  // The pulses resume pushing at their rate afterwards.
+  CHECK(r.steady2.pushes > 0);
+  CHECK(r.steady2.pushes + r.steady2.pushes / 10 >= injected.steady2.pushes);
+  CHECK(r.steady2.checks == 0);
+  CHECK(r.steady2.map_invalidated == 0);
 }
 
 TEST_CASE(

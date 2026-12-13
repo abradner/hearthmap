@@ -71,6 +71,28 @@ bool hidden_or_ancestor(lv_obj_t* o) {
   }
   return false;
 }
+/// Images under `o` showing an RGB565 picture at a size other than its own: the panel cannot
+/// scale or rotate RGB565 (no RGB565A8, AGENTS.md §6.1, D-039), so such an image draws nothing.
+int rgb565_needing_transform(lv_obj_t* o) {
+  if (hidden(o)) return 0;
+  int n = 0;
+  if (lv_obj_check_type(o, &lv_image_class)) {
+    const void* src = lv_image_get_src(o);
+    if (src != nullptr && lv_image_src_get_type(src) == LV_IMAGE_SRC_VARIABLE) {
+      const auto* dsc = static_cast<const lv_image_dsc_t*>(src);
+      lv_obj_update_layout(o);
+      n += dsc->header.cf == LV_COLOR_FORMAT_RGB565 &&
+           (static_cast<std::int32_t>(dsc->header.w) != lv_obj_get_width(o) ||
+            static_cast<std::int32_t>(dsc->header.h) != lv_obj_get_height(o)) &&
+           lv_image_get_inner_align(o) != LV_IMAGE_ALIGN_CENTER;
+    }
+  }
+  const std::uint32_t count = lv_obj_get_child_count(o);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    n += rgb565_needing_transform(lv_obj_get_child(o, static_cast<std::int32_t>(i)));
+  }
+  return n;
+}
 std::uint32_t text_rgb(lv_obj_t* l) {
   return lv_color_to_u32(lv_obj_get_style_text_color(l, LV_PART_MAIN)) & 0xFFFFFFU;
 }
@@ -638,9 +660,36 @@ TEST_CASE("a takeover covers the whole canvas; only its close control answers") 
   CHECK(rig.sink.events[1].type == UiEvent::Type::TapMap);
 }
 
+TEST_CASE("a takeover runs no map bake step while it is open; the bake resumes on close") {
+  // Screen::prepare_step()'s gate (D-083): the bake renders the hidden map, so a step under an
+  // open takeover would spend the main loop's time and memory for nothing.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  ViewModel vm = test::temperature_vm(rig.config);
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 900));
+  vm.overlay = ov;
+  // Positive control: with the detail closed the bake has work, and a step does it.
+  ViewModel closed = test::temperature_vm(rig.config);
+  rig.screen->update(closed, rig.header, 1000);
+  REQUIRE_FALSE(rig.screen->bake_ready());
+  rig.screen->update(vm, rig.header, 1000);  // open: the bake still has work
+  REQUIRE_FALSE(rig.screen->bake_ready());
+  for (int i = 0; i < 50; ++i) CHECK_FALSE(rig.screen->prepare_step());
+  CHECK_FALSE(rig.screen->bake_ready());  // not one step ran
+  rig.screen->update(closed, rig.header, 1000);
+  CHECK(rig.screen->prepare_step());  // closed: the same call now works
+  for (int i = 0; i < 1000 && !rig.screen->bake_ready(); ++i) (void)rig.screen->prepare_step();
+  CHECK(rig.screen->bake_ready());
+}
+
 TEST_CASE("the takeover's close cross and the sidebar's chevron are drawn, the same on any font") {
-  // No font has "‹" and "×" on both the host (Montserrat) and the panel (ESPHome's own): the
-  // icons are lines. Their pixels are there whatever the fonts hold.
+  // The host and the panel use the same built-in Montserrat set (builtin_fonts(), D-083), whose
+  // glyphs are ASCII plus the degree sign: it has neither "‹" nor "×", so the icons are drawn
+  // as lines. Their pixels are there whatever the fonts hold.
   auto lit = [](Rig& rig, lv_obj_t* o) {
     rig.display.render();
     lv_area_t a;
@@ -1204,6 +1253,43 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   CHECK(seen.size() >= 4);                // the ring sweeps over the probe, in several shades
   CHECK(pointers.size() >= 48 * 3 / r3);  // every frame of the cycle was shown
   CHECK(after.tile_bytes > 0);
+}
+
+TEST_CASE("a long takeover does not count its suspension as dropped ring frames") {
+  // D-083: while a takeover covers the map the pulse layer ticks nothing. Resumed an hour later,
+  // the frame boundaries of the hour are not "dropped frames": the accounting restarts from now.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  std::uint32_t t = 0;
+  auto run = [&](std::uint32_t until) {
+    for (; t <= until; t += 16) {
+      rig.display.set_time_ms(t);
+      rig.display.run_timers();
+    }
+  };
+  run(2000);
+  const PulseCounters before = rig.screen->pulse_counters();
+  REQUIRE(before.frames > 0);
+  ViewModel open = vm;
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 900));
+  open.overlay = ov;
+  rig.screen->update(open, rig.header, 1000);
+  run(2100);
+  t = 3600U * 1000U;  // an hour under the takeover
+  run(t + 100);
+  rig.screen->update(vm, rig.header, 1000);  // closed
+  run(t + 2000);
+  const PulseCounters after = rig.screen->pulse_counters();
+  CHECK(after.frames > before.frames);  // the rings run again
+  CHECK(after.dropped - before.dropped <= 1);
 }
 
 TEST_CASE("bisect modes: still pulses keep one frame; off pulses capture and compose nothing") {
@@ -1998,6 +2084,47 @@ TEST_CASE("a set whose tile changes while it is out is discarded, never adopted"
   CHECK(ok);
 }
 
+TEST_CASE("a sprite job out on the worker when a takeover opens is cancelled, not finished") {
+  // D-083: nothing is composed under a takeover. A job already handed to the worker is asked to
+  // stop when the takeover opens (as a pause does), comes back unfinished after the close, is
+  // discarded, and the tile is built again from fresh captures.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  ManualWorker worker;
+  Rig rig(c, 64U * 1024U * 1024U, 1, &worker);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  for (int i = 0; i < 1000 && !rig.screen->bake_ready(); ++i) (void)rig.screen->prepare_step();
+  REQUIRE(rig.screen->bake_ready());
+  rig.screen->update(vm, rig.header, 1000);
+  for (int i = 0; i < 4 && !worker.busy(WorkLane::Sprites); ++i) (void)rig.screen->prepare_step();
+  REQUIRE(worker.busy(WorkLane::Sprites));  // out: the worker has it
+  ViewModel open = vm;
+  OverlayView ov;
+  ov.pin_index = 1;
+  open.overlay = ov;
+  rig.screen->update(open, rig.header, 1000);
+  const Worker::Stats before = worker.stats();
+  worker.run_all();  // the worker's turn, under the takeover
+  CHECK(worker.stats().cancelled == before.cancelled + 1);
+  CHECK(worker.stats().completed == before.completed);
+  rig.screen->update(vm, rig.header, 1000);  // closed
+  PulseCounters p = rig.screen->pulse_counters();
+  for (int i = 0; i < 400 && p.rings_shown == 0; ++i) {
+    (void)rig.screen->prepare_step();
+    worker.run_all();
+    p = rig.screen->pulse_counters();
+  }
+  CHECK(p.sets_discarded == 1);
+  CHECK(p.sets_built == 1);
+  CHECK(p.rings_shown == 1);
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
 TEST_CASE("pulse sprites stay inside their memory budget while frames are recomposed") {
   // The old set keeps playing while its replacement is composed: both must fit, at every budget.
   for (std::size_t budget : {256U * 1024U, 400U * 1024U, 700U * 1024U, 1200U * 1024U}) {
@@ -2229,6 +2356,91 @@ TEST_CASE("a piece refused as partly covered is not checked again until somethin
   INFO(std::string(why));
   CHECK(ok);
   lv_obj_delete(card);
+}
+
+TEST_CASE("in LVGL's full-refresh mode an invalidation still revokes, and clears refusals") {
+  // ESPHome's `full_refresh: true` puts LVGL in FULL render mode, where lv_inv_area() sends no
+  // LV_EVENT_INVALIDATE_AREA (it queues the whole screen and sends LV_EVENT_REFR_REQUEST). Every
+  // rule D-082 hangs on an invalidation must still hold there: a refused piece is checked again
+  // once what covered it goes (here a box hidden, as the press marker is on release), and an
+  // admitted piece is revoked at the invalidation, not only when the refresh starts.
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(test::small_config(), 0, 1, nullptr, &table);
+  rig.display.use_full_refresh();
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  rig.screen->set_frames_deferred(true);
+  lv_obj_update_layout(rig.w().root);
+  lv_area_t ring;
+  lv_obj_get_coords(rig.w().pin_pulse[0], &ring);
+  lv_obj_t* card = lv_obj_create(rig.w().root);  // after the map: drawn over the ring
+  lv_obj_remove_style_all(card);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_pos(card, ring.x1 + 20, ring.y1 + 20);
+  lv_obj_set_size(card, 300, 300);
+  rig.display.render();
+  RefusingPresenter refusing;
+  Screen::ShownFrames tally;
+  std::uint32_t t = 0;
+  for (; t <= 800; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(refusing, &tally);
+  }
+  REQUIRE(tally.checks >= 1);
+  REQUIRE(tally.checks <= 2);  // refused once, not checked frame after frame
+  const std::uint32_t checks = tally.checks;
+  lv_obj_set_hidden(card, true);  // what covered it goes: an invalidation, in FULL mode
+  CountingPresenter counting;
+  for (const std::uint32_t end = t + 400; t <= end; t += 16) {
+    rig.display.set_time_ms(t);
+    rig.display.run_timers();
+    rig.screen->show_due_frames(counting, &tally);
+  }
+  CHECK(tally.checks > checks);  // checked again, and now admitted
+  std::size_t admitted = table.slots();
+  for (std::size_t s = 0; s < table.slots(); ++s) {
+    if (table.published(s)) {
+      admitted = s;
+      break;
+    }
+  }
+  REQUIRE(admitted < table.slots());
+  // An invalidation anywhere repaints the whole screen in FULL mode: it revokes at once.
+  const lv_area_t far{1200, 760, 1279, 799};
+  lv_inv_area(rig.display.display(), &far);
+  CHECK_FALSE(table.published(admitted));
+  lv_obj_delete(card);
+}
+
+TEST_CASE("opening a takeover revokes every admitted piece itself, without LVGL's events") {
+  // D-083: the player pushes nothing while a takeover is open. The Screen revokes the table when
+  // the takeover opens, not by way of the card's invalidation: LVGL sends no invalidation event
+  // in some modes (FULL) or at all (invalidation disabled, as here, which isolates this path from
+  // both display callbacks).
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(c, 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  ViewModel open = test::temperature_vm(rig.config);
+  open.pins[0].active_value = 33.0;
+  open.pins[0].active_severity = Severity::Danger;
+  OverlayView ov;
+  ov.pin_index = 1;
+  open.overlay = ov;
+  lv_display_t* disp = rig.display.display();
+  lv_display_enable_invalidation(disp, false);
+  rig.screen->update(open, rig.header, 1000);
+  for (std::size_t s = 0; s < table.slots(); ++s) CHECK_FALSE(table.published(s));
+  lv_display_enable_invalidation(disp, true);
 }
 
 TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
@@ -2698,7 +2910,16 @@ TEST_CASE("a plant overlay opened with the port refusing small blocks falls back
     rig.show(vm, 1000);  // aborted in make_bulk before the holder could fail softly
     CHECK(mem.refused > 0);
     CHECK(text(rig.w().overlay_title) == "Fern");
+    // Without the 96 px round copy the 128 px photo would need scaling, which the panel cannot
+    // do for RGB565: the disc shows the leaf rather than nothing.
+    CHECK(rgb565_needing_transform(rig.w().overlay_card) == 0);
     mem.refuse_small = false;
+    // The positive control: allowed, the round copy is made and shown at its own size.
+    vm.overlay.reset();
+    rig.show(vm, 1000);
+    vm.overlay = ov;
+    rig.show(vm, 1000);
+    CHECK(rgb565_needing_transform(rig.w().overlay_card) == 0);
   }
   CHECK(bulk_stats().in_use == 0);
   REQUIRE(set_bulk_memory(nullptr));

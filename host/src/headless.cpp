@@ -98,4 +98,10 @@ void HeadlessDisplay::render() {
   lv_refr_now(display_);
 }
 
+void HeadlessDisplay::use_full_refresh() {
+  lv_display_set_buffers(display_, framebuffer_.data(), nullptr,
+                         static_cast<std::uint32_t>(draw_buffer_bytes()),
+                         LV_DISPLAY_RENDER_MODE_FULL);
+}
+
 }  // namespace hearthmap::host

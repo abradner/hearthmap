@@ -2081,6 +2081,19 @@ back pill's outline, the card forced just right of the fourth plant's ring). Tha
 normal triggers it is asserted: `frozen` is 0 in every phase of "sidebar: open beside pulsing
 rings..." and of "takeover: while it covers the map...". On the panel, `frozen` on the
 `perf present:` line should now read 0 always; anything else is a bug.
+**Amended (review of issue 49's PR): LVGL's FULL render mode.** With ESPHome's `lvgl:
+full_refresh: true` LVGL 9.6 runs in `LV_DISPLAY_RENDER_MODE_FULL`, where `lv_inv_area()` sends
+no `LV_EVENT_INVALIDATE_AREA` at all: it queues the whole screen and sends only
+`LV_EVENT_REFR_REQUEST` (`lv_refr.c`). Every rule above that hangs on an invalidation then did
+nothing: an admitted piece stayed admitted until `LV_EVENT_RENDER_START` (correct on the panel,
+since the render revokes before it draws, but later than stated), and a refused piece was never
+checked again, so with the press marker gone it stayed refused and repainted the whole screen
+with each frame. The Screen now also listens for `LV_EVENT_REFR_REQUEST` and, in FULL mode
+only, takes it as an invalidation of the whole screen (which it is there). LVGL also sends it
+when a layout is marked dirty with nothing invalidated; revoking then costs checks only. The
+example does not set `full_refresh` (PARTIAL mode). **Guard:** `screen_test.cpp` "in LVGL's
+full-refresh mode an invalidation still revokes, and clears refusals" (the host display switched
+to FULL; red without the listener: the piece is never checked again).
 
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),
@@ -2117,7 +2130,8 @@ is never covered. (1) **Config:** `detail.presentation` (`auto`, `sidebar` or `t
 `auto`; schema, `config.h` `DetailConfig`). `sidebar` puts the panel in the HUD column, the
 rightmost 360 px of the canvas below the top bar, in place of the thirsty-plant list while it is
 open; `takeover` gives it the whole canvas. `auto` resolves to `sidebar` when the column fits
-(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`), else
+(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`, and a
+canvas at least `kDetailSidebarMinHeight`, 692 px, tall: see the height rule below), else
 `takeover` (`detail_placement()`). The number is the mock-up's: a 344 px card 8 px inside a 360
 px slot, every row of its layout drawn for that width. The UI spec's map region (ending at x 920
 on the 1280 px panel, the editor's default for a new project) leaves exactly 360; the example's
@@ -2134,8 +2148,9 @@ no gain). Takeover: modal; only its close control answers (the map, tabs and HUD
 under it). Every branch is a test in `core/tests/detail_routing_test.cpp`. **Rejected:** a
 floating card with less freezing (D-082's ladder already showed that anything over the map costs
 refreshes or stills); a sidebar that narrows the map (the map area is the config's, D-001, and a
-heat image of another width is another bake, D-055); `auto` judged on height too (the sidebar's
-layout fits any landscape canvas wide enough). **Would change if:** the panel gains a portrait
+heat image of another width is another bake, D-055); `auto` judged on height too (on width alone; the
+first version judged width only and its card overflowed canvases 600 to 680 px tall, so height is
+judged too, below). **Would change if:** the panel gains a portrait
 layout with a HUD row below the map (then `auto` needs a second rule), or the owner wants the
 detail and the thirsty list side by side.
 **The panel (issue 49, step 2).** One content builder in the Screen, laid out by
@@ -2153,11 +2168,20 @@ corner); "Soil moisture" shortens to "Moisture" when the verdict beside it is lo
 soon" and the label do not both fit 312 px at the approved sizes); a range sharing its title's
 line shortens to "19.6° to 22.8°" when both would not fit ("Temperature" with "low 19.6°   high
 22.8°" in 312 px). **Icons:** "‹" and "×" are drawn lines (a draw callback), not glyphs: the
-panel's fonts are made by ESPHome from the glyphs a build names and the host's are Montserrat, so
-a glyph would show on one and not the other; drawn, both draw the same pixels, which the goldens
-compare. **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
+component uses `builtin_fonts()`, the same Montserrat as the host's, and its glyph set is ASCII
+plus the degree sign (`ui_lvgl/README.md`), which has neither character, so a glyph would draw a
+missing-character box on both; drawn, both draw the same pixels, which the goldens compare. (An
+earlier version of this entry said the panel's fonts are made by ESPHome from named glyphs:
+wrong, the component takes no ESPHome fonts.) **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
 already generates, cut round once per photo (the panel cannot scale RGB565, D-039), so the
-codegen's photo sizes are unchanged. **Graph columns:** `Screen::history_columns()` (an instance
+codegen's photo sizes are unchanged. **Graph buffers:** each graph's image buffer is as large as the tallest shape needs: the
+sidebar's 328 x (392 + 128) x 2 = 341,120 B (the main graph's 392 is a one-reading pin on 1280 x
+800, the second graph's 128 its cap); the wide takeover's (504 + 136) x 744 x 2 = 952,320 B
+(computed from `layout_detail()` at 1280 x 800, every shape). Both are PSRAM bulk memory
+(`BulkBuffer`, `ui/memory.h`), allocated when a graph is first drawn, kept for the Screen's
+lifetime (a redraw reuses it), and released only when an allocation for a graph fails (the
+graph then reads "History not shown: out of memory"). A smaller canvas needs less.
+**Graph columns:** `Screen::history_columns()` (an instance
 method now: it depends on the placement) is the plot's width capped at a week's 336 buckets; a
 wider plot (the takeover's) spreads the 336 columns and joins them straight (`graph_column_x()`),
 where asking core for 728 columns would repeat buckets into stairs. **Measured on the host**
@@ -2167,6 +2191,29 @@ invalidated, 0 checks, 0 admissions, 0 restarts, 0 frozen, pushes at the rate du
 1,642 a second for 1,636 frames due); opening it from a HUD row 1 refresh of 248 kpx, switching
 pins 1 refresh of 103 kpx, a reading for the selected plant 1 refresh of 6.7 kpx, closing 1 of
 260 kpx, none of it on the map, no check or admission in any of them. Not measured on the panel.
+**The sidebar's minimum height (review fix).** `sidebar_fits()` also requires the canvas to be
+`kDetailSidebarMinHeight` = 692 px tall, so `auto` falls back to the takeover and an explicit
+`sidebar` is refused by `validate()` (the editor and `schema/README.md` repeat it). Derivation, the
+layout's worst case: the card is canvas height - 80 tall; a climate pin with six readings and a
+second graph reaches the divider at y 382, the main graph's title and range lines put its image at
+y 440, and both images at their 48 px minimum (`kDetailMinGraphH`) with the axis and the second
+title between them end at y 600; the layout keeps a 12 px margin: 80 + 600 + 12 = 692. A plant
+(moisture block, three readings, one graph) needs 616. The first version's claim that the layout
+"fits any landscape canvas wide enough" was false: 1280 x 640 ran a second graph to y 600 on a 560
+px card, 1280 x 600 ended a plant's axis at 524 on a 520 px card. Held by
+`detail_layout_test.cpp` (every height from the minimum to 900, every shape, every box inside the
+card and above the margin; one pixel less overflows) and `detail_routing_test.cpp`.
+**What a finger's tap on another pin costs (review fix).** The figures above inject the tap, so
+they leave out D-056's press ring, which a real press on a pin draws on the map at once and the
+release clears: with the sidebar open that now happens on every switch or close tap on a pin. It
+is not free, and it is not one ring box: the ring's own box is 3.1 kpx (56 px square), but every
+pulse piece under it is revoked by the invalidation and checked and admitted again. Measured
+(`present_table_test.cpp` "sidebar: a real press and release on another pin is bounded", soil,
+/1, 18 rings in 90 pieces, the press held for four ticks): 79.1 kpx of the map invalidated, 3
+refreshes, 10 checks, 8 admissions, 4 fallbacks, no restart, nothing frozen, and the pulses push
+at their rate again afterwards (the next 600 ms: no check, no map invalidation, pushes within
+10% of the injected run's). The run is deterministic (five runs alike); the test holds those numbers plus 1 kpx and one of each count, with the injected run's 0 px on the map as its control. The press ring's
+behaviour is unchanged; the cost is accepted, one burst per tap. Not measured on the panel.
 **The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
 function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs
 from x 496 with their scale values in a gutter, a 64 px round close control top right), one
@@ -2176,11 +2223,20 @@ wider than a week's 336 buckets (728 px here) is given 336 columns, spread and j
 **While it is open the map is not visible, so nothing about it may cost anything:** the
 Screen's top bar, map and HUD are one container (`ScreenWidgets::base`), hidden while the
 takeover is open, so LVGL invalidates and draws none of it whatever changes there (a reading, a
-heat rebuild); every piece in the present table is revoked by the card's own opening, which
-invalidates the whole canvas (D-082's `on_invalidate()`, the one place that enforces it), so the
-player pushes nothing; the pulse
+heat rebuild); every piece in the present table is revoked when the takeover opens
+(`set_map_suspended()` calls `PresentTable::revoke_all()`), so the player pushes nothing from
+that moment. (An earlier version left this to the card's invalidation through D-082's
+`on_invalidate()`; LVGL sends no invalidation event in its FULL render mode, ESPHome's
+`full_refresh: true`, so there the player could push until the next render started. The
+explicit revocation holds whatever events LVGL sends: screen test "opening a takeover revokes
+every admitted piece itself, without LVGL's events", red without it. The card's invalidation
+revokes too, in every mode since D-082's FULL-mode amendment; the takeover does not rely on
+it.) The pulse
 layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
-or adopted, frames already listed dropped); `Screen::prepare_step()` and `show_due_frames()`
+or adopted, frames already listed dropped; a set already out on the worker is asked to stop, as
+a pause does, and is discarded after the close: screen test "a sprite job out on the worker when
+a takeover opens is cancelled, not finished", red without it, when the job ran to its end under
+the takeover); `Screen::prepare_step()` and `show_due_frames()`
 return at once. Closing shows the container again and resumes the pulses at the frame the clock
 says; each piece is checked and admitted afresh (one round of checks, as after any full
 repaint). **Measured on the host** (`present_table_test.cpp` "takeover: while it covers the map

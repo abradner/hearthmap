@@ -9,6 +9,7 @@ import {
   DEFAULT_HUD_MAX_ITEMS,
   DEFAULT_LAYER,
   DEFAULT_STALE_AFTER_S,
+  DETAIL_SIDEBAR_MIN_HEIGHT,
   DETAIL_SIDEBAR_WIDTH,
   PANEL_MAP_AREA,
 } from "../src/lib/defaults";
@@ -89,6 +90,13 @@ describe("new projects' map area is the UI's map region (ui_lvgl/include/hearthm
     expect(m).not.toBeNull();
     expect(DETAIL_SIDEBAR_WIDTH).toBe(Number(m![1]));
     expect(constant("kScreenWidth") - (region.x + region.width)).toBeGreaterThanOrEqual(DETAIL_SIDEBAR_WIDTH);
+  });
+
+  it("pins the sidebar's minimum canvas height to core's config.h", () => {
+    const m = /inline constexpr std::int32_t kDetailSidebarMinHeight = (\d+);/.exec(repoText("core/include/hearthmap/config.h"));
+    expect(m).not.toBeNull();
+    expect(DETAIL_SIDEBAR_MIN_HEIGHT).toBe(Number(m![1]));
+    expect(constant("kScreenHeight")).toBeGreaterThanOrEqual(DETAIL_SIDEBAR_MIN_HEIGHT);
   });
 
   it("clears the top bar and the HUD column, and stays on the screen", () => {

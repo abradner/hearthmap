@@ -304,6 +304,18 @@ TEST_CASE("present: an empty box over the tile draws nothing and blocks nothing;
   lv_obj_set_pos(child, 15, 15);  // over the tile now
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
   lv_obj_set_pos(child, 50, 50);
+  // A scrollable box whose scrollbar is styled to draw can put a scrollbar over the tile (LVGL
+  // draws it after the box's children), whatever its main style; not scrollable, it cannot.
+  lv_obj_set_style_bg_opa(empty, LV_OPA_COVER, LV_PART_SCROLLBAR);
+  lv_obj_set_style_width(empty, 6, LV_PART_SCROLLBAR);
+  lv_obj_set_scrollbar_mode(empty, LV_SCROLLBAR_MODE_ON);
+  REQUIRE(lv_obj_is_scrollable(empty));
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  lv_obj_set_scrollable(empty, false);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_set_scrollable(empty, true);
+  lv_obj_set_scrollbar_mode(empty, LV_SCROLLBAR_MODE_OFF);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
   // A box that draws through a callback of its own counts as drawing, whatever its style.
   lv_obj_add_event_cb(empty, [](lv_event_t*) {}, LV_EVENT_DRAW_MAIN, nullptr);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);

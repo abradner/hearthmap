@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "../src/lib/types";
 import { editorIssues, issueTarget, schemaIssues, validateConfig, hasErrors, effectiveBand } from "../src/lib/validate";
+import { DETAIL_SIDEBAR_MIN_HEIGHT } from "../src/lib/defaults";
 import { clone, example, examplePhotoIds } from "./helpers";
 
 const paths = (c: unknown, photos = examplePhotoIds()) => validateConfig(c, photos).map((i) => `${i.severity} ${i.path}`);
@@ -132,6 +133,19 @@ describe("editor checks", () => {
     expect(paths(wide("sidebar"))).toContain("error /detail/presentation");
     expect(paths(wide("auto"))).not.toContain("error /detail/presentation");
     expect(paths(wide("takeover"))).not.toContain("error /detail/presentation");
+  });
+
+  it("finds a sidebar on a canvas too short for its card (core's sidebar_fits(), D-083)", () => {
+    const short = (p: "sidebar" | "takeover" | "auto", height: number) =>
+      mutate((x) => {
+        x.canvas.height = height;
+        x.canvas.map_area = { x: 40, y: 76, width: 864, height: Math.min(720, height - 80) };
+        x.detail = { presentation: p };
+      });
+    expect(paths(short("sidebar", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).toContain("error /detail/presentation");
+    expect(paths(short("sidebar", DETAIL_SIDEBAR_MIN_HEIGHT))).not.toContain("error /detail/presentation");
+    expect(paths(short("auto", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).not.toContain("error /detail/presentation");
+    expect(paths(short("takeover", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).not.toContain("error /detail/presentation");
   });
 
   it("finds a disabled default layer", () => {
