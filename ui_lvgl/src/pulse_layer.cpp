@@ -527,10 +527,10 @@ void PulseLayer::cut_ring_pieces(std::size_t layer, BulkVector<CutPiece>& out) c
       return a.a.x1 < b.a.x1;
     });
     bool merged = false;
-    std::size_t out = 0;
+    std::size_t kept = 0;
     for (std::size_t k = 0; k < cut.size(); ++k) {
-      if (out > 0) {
-        Cut& last = cut[out - 1];
+      if (kept > 0) {
+        Cut& last = cut[kept - 1];
         const Cut& c = cut[k];
         const bool joins =
             last.cover == c.cover &&
@@ -542,10 +542,10 @@ void PulseLayer::cut_ring_pieces(std::size_t layer, BulkVector<CutPiece>& out) c
           continue;
         }
       }
-      if (out != k) cut[out] = std::move(cut[k]);
-      ++out;
+      if (kept != k) cut[kept] = std::move(cut[k]);
+      ++kept;
     }
-    cut.resize(out);
+    cut.resize(kept);
     return merged;
   };
   bool merged = true;
