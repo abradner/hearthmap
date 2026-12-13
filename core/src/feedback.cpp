@@ -66,6 +66,12 @@ std::optional<FeedbackCommit> FeedbackButton::press(std::size_t pin, std::uint32
 }
 
 std::optional<FeedbackCommit> FeedbackButton::tick(std::uint32_t now_ms, bool can_record) {
+  // Forget what has expired, while its age still reads truly: left in place, an entry's modular
+  // age comes round again after 2^32 ms, and a save 49.7 days old would look seconds old.
+  for (Saved& s : saved_) {
+    if (s.used && since(now_ms, s.at) >= kFeedbackDebounceMs) s.used = false;
+  }
+  if (shown_ && since(now_ms, shown_->at) >= kFeedbackResultMs) shown_.reset();
   if (!pending_ || since(now_ms, pending_->at) < kFeedbackUndoMs) return std::nullopt;
   const std::size_t pin = pending_->pin;
   pending_.reset();

@@ -138,6 +138,24 @@ TEST_CASE("feedback: the counter wrapping changes nothing") {
   CHECK(b.phase(kBasil, near_wrap + kFeedbackUndoMs + 1000U) == FeedbackPhase::Saved);
 }
 
+TEST_CASE("feedback: a save a whole counter period ago is forgotten, not seen as recent") {
+  // Saved at 5000; the embedder ticks every pass (here every 10 minutes) for 49.7 days; a press
+  // at 2^32 + 6000 has a modular age of 1000 ms against that save, which must not debounce it.
+  FeedbackButton b;
+  b.press(kBasil, 0, true);
+  REQUIRE(b.tick(kFeedbackUndoMs, true));
+  const std::uint64_t period = std::uint64_t{1} << 32U;
+  for (std::uint64_t t = kFeedbackUndoMs; t < period; t += 10U * 60U * 1000U) {
+    b.tick(static_cast<std::uint32_t>(t), true);
+  }
+  const auto wrapped = [&](std::uint32_t ms) { return static_cast<std::uint32_t>(period + ms); };
+  // The old "Saved" does not reappear either.
+  CHECK(b.phase(kBasil, wrapped(kFeedbackUndoMs + 1000U)) == FeedbackPhase::Idle);
+  CHECK_FALSE(b.press(kBasil, wrapped(kFeedbackUndoMs + 1000U), true));
+  CHECK(b.phase(kBasil, wrapped(kFeedbackUndoMs + 1000U)) == FeedbackPhase::Noted);
+  CHECK(b.tick(wrapped(2U * kFeedbackUndoMs + 1000U), true));  // recorded
+}
+
 TEST_CASE("feedback: the debounce remembers the last 16 plants saved") {
   FeedbackButton b;
   std::uint32_t t = kT;

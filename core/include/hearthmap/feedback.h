@@ -8,7 +8,9 @@
 // press was under kFeedbackDebounceMs ago is not recorded again: the button says "Saved" again.
 //
 // Pure: time is a millisecond counter the embedder passes in (millis() on the panel), compared
-// with unsigned wrap-around arithmetic, so a counter wrapping (every 49.7 days) changes nothing.
+// with unsigned wrap-around arithmetic, so a counter wrapping (every 49.7 days) changes nothing,
+// provided tick() runs more often than that: it forgets expired saves and results, whose modular
+// age would otherwise come round again.
 // No allocation.
 #pragma once
 
@@ -54,7 +56,8 @@ class FeedbackButton {
   std::optional<FeedbackCommit> press(std::size_t pin, std::uint32_t now_ms, bool can_record);
 
   /// The commit due at `now_ms`, if the Noted press's undo window has passed (at kFeedbackUndoMs
-  /// exactly it has). Call it every pass; it returns each commit once.
+  /// exactly it has). Call it every pass; it returns each commit once. It also forgets saves
+  /// past kFeedbackDebounceMs and results past kFeedbackResultMs (see the file comment).
   std::optional<FeedbackCommit> tick(std::uint32_t now_ms, bool can_record);
 
   /// The embedder could not send the commit it was asked to record for `pin` (the record did not
