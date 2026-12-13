@@ -2545,7 +2545,14 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   piece showed the new one, and their descriptors no longer matched the panel (review). Guard:
   `present_table_test.cpp` "a piece thawed alone in a still ring freezes again at the ring's
   moment" (the panel against LVGL's render, and every piece's descriptor where it was; red
-  before, 123,486 pixels differing over ten steps). Pieces
+  before, 123,486 pixels differing over ten steps). **Not covered:** `freeze_group()` takes the
+  first frozen member's moment, so two groups frozen apart (at different moments) that a ring
+  starting between them joins keep their two moments: the joining pieces stop at the first
+  one's, the other group's frozen pieces stay at theirs. Redrawing those at one moment would
+  need a change to the Screen's freeze path (it never redraws a frozen piece) and a test of its
+  own; left, since it takes the detail open over two rings' pieces while a third starts between
+  them, and since D-083 nothing puts the detail over the map in normal operation (review of
+  PR 55, round 3). Pieces
   refused as partly covered are not stopped: LVGL draws each of their frames, so they animate
   with their ring. Guard: `present_table_test.cpp`'s safety-net cases count frozen pieces of the
   rings the card reaches (`frozen_with_ring` > 0) and admitted pieces in a ring with a frozen

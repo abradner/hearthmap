@@ -2518,7 +2518,8 @@ const BulkVector<PulseLayer::Still>& PulseLayer::freeze_group(std::size_t slot,
   // A group with a piece already frozen is still at that piece's moment: the rest join it there
   // (a piece thawed by a change over it alone, its next frame due). A frozen piece's descriptor
   // is what the panel shows and nothing redraws it, so the group's moment is never moved
-  // (D-082's freeze invariant; D-085: one moment per ring).
+  // (D-082's freeze invariant; D-085: one moment per ring). The first frozen member's: two groups
+  // frozen apart that a starting ring joins keep their two moments (D-085, "Not covered").
   auto frozen = [this](std::size_t n) { return table_ != nullptr && table_->frozen(n); };
   for (const Still& s : still_) {
     const Tile& t = pieces_[s.slot].t;
