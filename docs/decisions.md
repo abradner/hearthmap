@@ -2426,7 +2426,9 @@ caller would need one), or a second "effective" field the UI would have to choos
 claim made twice can disagree). (4) **The detail** (`detail_layout.h`, `DetailShape::soil_note`):
 with the rule on, a pot's moisture block gets a line under its legend: "now 18%, last night 55%"
 when E came from the plateau, "watered today" after a watering, both "now N%, night M%,
-watered" (to fit 312 px); the main value and verdict are E's. (5) **The button**
+watered" (to fit 312 px), "history loading" while a dry verdict is held after a boot; the main
+value and verdict are E's (formatted into a fixed buffer, `SoilNote`, no allocation per update).
+(5) **The button**
 (`core/include/hearthmap/feedback.h`, `FeedbackButton`, pure, an injected millisecond clock):
 "Wrong?"; a press shows "Noted, undo" for 5 s, a second tap undoes it; then the press is
 committed: recorded and "Saved" when the embedder can record (Home Assistant connected), "Not

@@ -2,9 +2,10 @@
 //
 // Probes in pots that get sun read low in the afternoon, when the topsoil round the probe dries,
 // and recover overnight with no water. Judged on the instantaneous reading those pots are called
-// thirsty every sunny afternoon. The pilot judges a pot on the higher of its current reading and
-// last night's plateau, P: the median of the buckets from 03:00 to 06:30 local time, which the
-// panel already holds (history.h). An offline study over real history chose the rule and
+// thirsty every sunny afternoon. The pilot judges a pot whose reading is on the dry side on the
+// higher of its current reading and last night's plateau, P: the median of the buckets from 03:00
+// to 06:30 local time, which the panel already holds (history.h); the wet side stays the live
+// reading's (judge_on_effective()). An offline study over real history chose the rule and
 // recommended its constants; it found far fewer afternoon false-dry flags, at the cost of
 // noticing a real dry-out up to a day late.
 //
