@@ -81,9 +81,10 @@ struct SoilRuleResult {
   /// E came from P (P > live, and P was usable): the detail shows both.
   bool from_plateau = false;
   /// Set by the view model, not by plateau_rule(): the pot's history is still arriving
-  /// (HistorySeries::pending) and its live reading alone would have called it dry, so that
-  /// verdict is held (severity Ok, no pulse, no HUD row) until the history arrives or the wait
-  /// for it ends. The reading itself is still shown.
+  /// (HistorySeries::pending) and its live reading alone would have called it dry (by its band,
+  /// as the HUD classifies it, so also with the soil layer disabled), so that verdict is held
+  /// (severity Ok, no pulse, no HUD row) until the history arrives or the wait for it ends. The
+  /// reading itself is still shown.
   bool held = false;
 };
 

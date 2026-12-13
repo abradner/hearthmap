@@ -80,9 +80,11 @@ std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t i
   }
   // A pot whose history is still arriving (after a reboot, before its seed) is not called dry on
   // its live reading alone: the verdict is held until the history arrives or the wait ends.
+  // "Dry" is the band's own classification, as hud_candidate() makes it, not `a.severity`: on
+  // a disabled soil layer assess() leaves that Ok, yet the HUD still lists the plant.
   if (!r.from_plateau && a.freshness == Freshness::Fresh && a.value && a.band &&
-      *a.value > a.band->comfort_max && a.severity != Severity::Ok && source.history != nullptr &&
-      source.history->pending(index, Role::Moisture)) {
+      *a.value > a.band->comfort_max && classify(*a.band, *a.value) != Severity::Ok &&
+      source.history != nullptr && source.history->pending(index, Role::Moisture)) {
     a.severity = Severity::Ok;
     r.held = true;
   }

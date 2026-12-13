@@ -946,6 +946,18 @@ TEST_CASE("after a reboot, a pot whose history is still arriving raises no dry f
     CHECK(listed(vm));
     CHECK(vm.rooms[kitchen].pulse == Severity::Warn);
   }
+  SUBCASE("soil layer disabled: still held, since the HUD lists plants whatever the layer") {
+    // assess() judges nothing on a disabled layer (severity Ok), but the HUD classifies thirst
+    // from the band itself (hud_candidate()), so the hold must not hang from that severity.
+    f.c.layers[index_of(Layer::Soil)].enabled = false;
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    REQUIRE(vm.pins[f.basil].soil);
+    CHECK(vm.pins[f.basil].soil->held);
+    CHECK_FALSE(listed(vm));
+    // Positive control: once the hold ends, the disabled layer's HUD lists basil.
+    series->pending = false;
+    CHECK(listed(f.build(SoilRule::Plateau)));
+  }
   SUBCASE("pending but too wet: the wet side is never held") {
     f.c.pins[f.basil].calibration->happy_max = 90.0;
     f.readings.by_entity["sensor.example_basil_moisture"] = value_reading(97.0, f.now, "%");
