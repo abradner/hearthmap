@@ -39,8 +39,14 @@ struct DetailShape {
   bool pot = false;     ///< a plant or soil pin: the moisture block
   int stats = 0;        ///< reading rows, 0..6
   bool second = false;  ///< a second, smaller graph (a climate pin keeping both series)
+  /// With the plateau soil rule (D-086), a pot's moisture block gets a line under its legend:
+  /// the live reading beside last night's when they differ, and a watering today.
+  bool soil_note = false;
+  /// The feedback button (D-086), offered by the embedder for pots.
+  bool feedback = false;
   bool operator==(const DetailShape& o) const {
-    return pot == o.pot && stats == o.stats && second == o.second;
+    return pot == o.pot && stats == o.stats && second == o.second && soil_note == o.soil_note &&
+           feedback == o.feedback;
   }
   bool operator!=(const DetailShape& o) const { return !(*this == o); }
 };
@@ -57,6 +63,14 @@ inline constexpr int kDetailThirstH = 82;
 inline constexpr int kDetailThirstBarY = 34;
 inline constexpr int kDetailThirstBarH = 18;
 inline constexpr int kDetailThirstLegendY = 58;
+/// The soil rule's note (DetailShape::soil_note), a line under the legend: the block grows by
+/// kDetailThirstNoteH.
+inline constexpr int kDetailThirstNoteY = kDetailThirstH + 2;
+inline constexpr int kDetailThirstNoteH = kDetailLineH + 2;
+/// The feedback button's height (a finger's target, as the back pill's) and its widths.
+inline constexpr int kDetailFeedbackH = 48;
+inline constexpr int kDetailFeedbackW = 148;
+inline constexpr int kDetailFeedbackWideW = 160;
 /// The time axis under the main graph (its labels' line and the gap above it).
 inline constexpr int kDetailAxisH = 28;
 /// The shortest a graph image is ever made.
@@ -69,14 +83,19 @@ struct DetailLayout {
   DetailForm form = DetailForm::Sidebar;
   DetailBox card;   ///< canvas coordinates: the panel's opaque card
   DetailBox close;  ///< the back pill (sidebar) or the round close control (takeover)
-  DetailBox disc;   ///< the photo disc (a plain sensor's dot face), square
+  /// The feedback button (DetailShape::feedback): beside the back pill in the sidebar (the
+  /// pill gives up the width), left of the close control in a takeover (the title, and in the
+  /// compact form the room line, give it up). Not shown without shape.feedback.
+  DetailBox feedback;
+  DetailBox disc;  ///< the photo disc (a plain sensor's dot face), square
   DetailBox title;
   /// The sidebar gives the room and the seen time a line each; the takeovers put both on `room`
   /// ("Kitchen   seen 5 min ago"), and `seen` is not shown.
   DetailBox room;
   DetailBox seen;
   int title_px = 30;     ///< the title's font size
-  DetailBox thirst;      ///< the moisture block; not shown unless shape.pot
+  DetailBox thirst;      ///< the moisture block; not shown unless shape.pot (taller by
+                         ///< kDetailThirstNoteH with shape.soil_note)
   DetailBox stats;       ///< every reading row
   int stat_columns = 1;  ///< 1: label left, value right on each row; 3: label over value
   int stat_row_h = 30;

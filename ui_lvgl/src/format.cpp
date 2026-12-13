@@ -108,6 +108,37 @@ std::string thirst_verdict(const Assessment& moisture) {
   return pct;
 }
 
+std::string soil_note(const SoilRuleResult& soil) {
+  if (!soil.effective || !soil.live) return "";
+  const std::string now = std::to_string(moisture_percent(1.0 - *soil.live)) + "%";
+  if (soil.from_plateau && soil.plateau) {
+    const std::string night = std::to_string(moisture_percent(1.0 - *soil.plateau)) + "%";
+    if (soil.watered_today) return "now " + now + ", night " + night + ", watered";
+    return "now " + now + ", last night " + night;
+  }
+  return soil.watered_today ? "watered today" : "";
+}
+
+const char* feedback_label(FeedbackPhase phase) {
+  switch (phase) {
+    case FeedbackPhase::Idle: return "Wrong?";
+    case FeedbackPhase::Noted: return "Noted, undo";
+    case FeedbackPhase::Saved: return "Saved";
+    case FeedbackPhase::NotSaved: return "Not saved";
+  }
+  return "Wrong?";
+}
+
+std::uint32_t feedback_colour(FeedbackPhase phase) {
+  switch (phase) {
+    case FeedbackPhase::Idle: return theme::current().text_secondary;
+    case FeedbackPhase::Noted: return theme::current().text_primary;
+    case FeedbackPhase::Saved: return theme::current().ok;
+    case FeedbackPhase::NotSaved: return theme::current().danger;
+  }
+  return theme::current().text_secondary;
+}
+
 std::string summary_text(const HouseSummary& summary) {
   std::string out = "House";
   char buf[64];

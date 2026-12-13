@@ -160,6 +160,11 @@ struct ScreenWidgets {
   /// plants" and the count) or the takeover's round cross, top right.
   lv_obj_t* detail_close = nullptr;
   lv_obj_t* detail_count = nullptr;  ///< the back pill's count; empty when nothing is thirsty
+  /// The feedback button (D-086), sending Touch::detail_feedback(), and its label: shown when the
+  /// view model offers it (ViewModel::detail_feedback), beside the back pill or left of the
+  /// takeover's close control.
+  lv_obj_t* detail_feedback = nullptr;
+  lv_obj_t* detail_feedback_label = nullptr;
   lv_obj_t* overlay_title = nullptr;
   /// The room; in a takeover form the room and the seen time ("Kitchen   seen 5 min ago").
   lv_obj_t* overlay_subtitle = nullptr;
@@ -167,6 +172,8 @@ struct ScreenWidgets {
   lv_obj_t* overlay_thirst = nullptr;  ///< Thirst row container (plant and soil pins only).
   lv_obj_t* overlay_verdict = nullptr;
   lv_obj_t* overlay_happy = nullptr;
+  /// The plateau soil rule's note under the moisture block (D-086): "now 14%, last night 31%".
+  lv_obj_t* overlay_soil_note = nullptr;
   std::vector<lv_obj_t*> overlay_stat_label;
   std::vector<lv_obj_t*> overlay_stat_value;
   /// The main history graph (D-081): its title ("Soil moisture, 7 days"), the window's low and

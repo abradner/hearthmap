@@ -57,6 +57,13 @@ endforeach()
 string(JSON _takeover SET "${_flat_json}" detail presentation "\"takeover\"")
 file(WRITE "${_rotated_dir}/flat-takeover.json" "${_takeover}\n")
 
+# The example under the plateau soil rule (D-086), in the sidebar and as a takeover: only
+# soil.rule (and for the second detail.presentation) changes.
+string(JSON _plateau SET "${_flat_json}" soil rule "\"plateau\"")
+file(WRITE "${_rotated_dir}/flat-plateau.json" "${_plateau}\n")
+string(JSON _plateau_takeover SET "${_plateau}" detail presentation "\"takeover\"")
+file(WRITE "${_rotated_dir}/flat-plateau-takeover.json" "${_plateau_takeover}\n")
+
 # Each case: name|fixture|extra arguments[|config]; config defaults to the example's.
 set(HEARTHMAP_GOLDEN_CASES
   "all-ok|all-ok|"
@@ -103,6 +110,17 @@ set(HEARTHMAP_GOLDEN_CASES
   "light-thirsty-many|thirsty-many|--layer soil --theme light"
   "light-history-week|history-week|--layer soil --tap 580,119 --theme light"
   "light-takeover-plant|history-week|--layer soil --tap 580,119 --theme light|${_rotated_dir}/flat-takeover.json"
+  # The plateau soil rule (D-086): basil at 15:00 in a sunny window, its afternoon dip at 18 %
+  # and last night at 55 %. Under the raw rule it is thirsty; under the plateau rule it is
+  # judged on last night (happy, its room no longer pulsing) and its detail says both, with
+  # the feedback button offered. Then the button's states: Noted (tapped, 1188,106), Not saved
+  # (5 s later, no Home Assistant) and Saved (5 s later, connected).
+  "plateau-raw|plateau-afternoon|--layer soil --tap 580,119"
+  "plateau-plant|plateau-afternoon|--layer soil --tap 580,119 --feedback|${_rotated_dir}/flat-plateau.json"
+  "plateau-takeover|plateau-afternoon|--layer soil --tap 580,119 --feedback|${_rotated_dir}/flat-plateau-takeover.json"
+  "feedback-noted|plateau-afternoon|--layer soil --tap 580,119 --feedback --tap 1188,106|${_rotated_dir}/flat-plateau.json"
+  "feedback-not-saved|plateau-afternoon|--layer soil --tap 580,119 --feedback --tap 1188,106 --feedback-wait-ms 5000|${_rotated_dir}/flat-plateau.json"
+  "feedback-saved|plateau-afternoon|--layer soil --tap 580,119 --feedback --feedback-connected --tap 1188,106 --feedback-wait-ms 5000|${_rotated_dir}/flat-plateau.json"
 )
 
 set(_update_commands)
