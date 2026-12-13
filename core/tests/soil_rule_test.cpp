@@ -451,6 +451,39 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("the plateau is the median: the middle of an odd count, the mean of the middle two") {
+  // Day 3's window keeps the listed buckets at the listed values; every other night is 40 %.
+  auto night = [](std::vector<std::pair<double, double>> kept) {
+    return [kept](Timestamp t) -> std::optional<double> {
+      if (t >= at(3, 3) && t < at(3, 6.5)) {
+        for (const auto& [h, v] : kept) {
+          if (t == at(3, h)) return v;
+        }
+        return std::nullopt;
+      }
+      return 0.40;
+    };
+  };
+  SUBCASE("odd: 5 buckets, skewed: the middle one, not the mean (0.56)") {
+    Pot pot;
+    pot.fill(at(0, 0), at(3, 15),
+             night({{3.0, 0.30}, {3.5, 0.40}, {4.0, 0.50}, {4.5, 0.90}, {5.0, 0.90}}));
+    const SoilRuleResult r = judge(pot, at(3, 15), 0.2);
+    REQUIRE(r.plateau);
+    CHECK(r.plateau_from == at(3, 6.5));
+    CHECK(*r.plateau == doctest::Approx(0.50));
+  }
+  SUBCASE("even: 6 buckets: the mean of the middle two (0.45), not the upper (0.50) or the mean") {
+    Pot pot;
+    pot.fill(at(0, 0), at(3, 15),
+             night({{3.0, 0.90}, {3.5, 0.30}, {4.0, 0.50}, {4.5, 0.30}, {5.0, 0.90}, {5.5, 0.40}}));
+    const SoilRuleResult r = judge(pot, at(3, 15), 0.2);
+    REQUIRE(r.plateau);
+    CHECK(r.plateau_from == at(3, 6.5));
+    CHECK(*r.plateau == doctest::Approx(0.45));
+  }
+}
+
 TEST_CASE("a window ending inside a bucket counts only completed buckets") {
   // At UTC+5:45 the night's window is 21:15 to 00:45 UTC, so its last bucket (00:30 to 01:00) is
   // still in progress at 00:48. Three completed buckets and that one hold values: no plateau yet.
