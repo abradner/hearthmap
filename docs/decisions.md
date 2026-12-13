@@ -2439,7 +2439,21 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   before. D-071's keep is unchanged and per piece.
 - **A ring appears whole**: it shows once every piece of its tile plays a set built or kept while
   it pulsed (`ring_ready()`); a piece shows while a shown ring's tile holds it. Outline cells
-  are cut against the shown rings' tiles, which their pieces fill exactly, as before.
+  are cut against the shown rings' tiles, which their pieces fill exactly, as before. **Its arc
+  too (review of PR 55):** a piece another ring already shows that the starting ring reaches is
+  on screen, so rebuilding it first drew part of the new arc before the ring's own pieces had
+  frames, and left it there if one of them was refused. Such a piece's rebuild now waits
+  (`waits_for_ring()`) until every piece of the starting ring that nothing shows plays a set
+  built while it pulsed; it keeps its old set meanwhile. With one such shared piece (two rings
+  side by side, the review's case) the arc appears in it with the ring, in the same adoption.
+  **Not covered:** where two or more of the ring's pieces are already shown (the middle of a
+  dense row, every piece of whose tile a neighbour shows), its arc appears in them one rebuild
+  apart, as the per-tile layer showed it in its neighbours' tiles; adopting them together would
+  hold a second set for each until the last is built, which `need_at()` does not count (an issue
+  to file). Guard: `pulse_pieces_test.cpp` "a starting ring's arc shows nowhere on screen before
+  the ring does" (the whole screen at a still clock against the screen before it started, every
+  unit step until its marker shows, then the per-tile composition; and with its own piece
+  refused, never: red without the wait, 52 steps differing).
 - **Undeferred, a ring moves whole** (`tick()`, `find_groups()`): without a presenter (the
   host's default, and the panel's fallback with no frame player) the layer invalidates what it
   shows, at most `PulseBudget::max_invalidations` (20) areas a tick, as before. Per piece that cap

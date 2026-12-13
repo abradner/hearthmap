@@ -1072,6 +1072,82 @@ TEST_CASE("ring pieces: a refused first build of a piece hides only the rings th
   CHECK(port.restore());
 }
 
+TEST_CASE("ring pieces: a starting ring's arc shows nowhere on screen before the ring does") {
+  // Ring 1 starts 64 px right of ring 0, which shows. The piece both tiles hold is on screen (ring
+  // 0 shows it) and ring 1's arc reaches it; the pieces only ring 1's tile holds are not. Stepped
+  // one unit at a time with the clock still: until ring 1's marker shows, every pixel of the
+  // screen is what it was before ring 1 started (no part of its arc in the shared piece ahead of
+  // its own pieces); once it shows, every pixel of both tiles is the per-tile composition. Then
+  // again with ring 1's own piece refused its first set: ring 1 never shows, and nor does its arc.
+  Scene s;
+  s.pins = {{200, 200}, {264, 200}};
+  s.rings_on = {0, 1};
+  Scene first = s;
+  first.rings_on = {0};
+  for (const bool refuse : {false, true}) {
+    CAPTURE(refuse);
+    RefuseSize mem;
+    InstalledPort port(&mem);
+    {
+      Fixture f(s, kMuch);
+      constexpr std::uint32_t kAt = 433;
+      f.display.set_time_ms(kAt);
+      f.start(first);
+      REQUIRE(f.stats().rings_shown == 1U);
+      std::size_t own = f.layer->piece_count(), shared = f.layer->piece_count();
+      for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+        const PulsePieceView v = f.layer->piece_view(i);
+        if (v.cover.size() == 1U && v.cover[0] == 1U) own = i;
+        if (v.cover.size() == 2U && v.shown) shared = i;
+      }
+      REQUIRE(own < f.layer->piece_count());
+      REQUIRE(shared < f.layer->piece_count());
+      REQUIRE_FALSE(f.layer->piece_view(own).shown);
+      draw_at(f, kAt);
+      const std::vector<std::uint16_t> before = f.display.framebuffer();
+      if (refuse) {
+        const PulsePieceView v = f.layer->piece_view(own);
+        const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+        const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+        mem.bytes = (px * 48U + 32U + w) * 2U;
+        mem.armed = true;
+      }
+      f.layer->set_ring(1, true);
+      bool shown = false, more = true;
+      std::size_t hidden_steps = 0, differing = 0;
+      while (more) {
+        more = f.layer->prepare_step();
+        if (!lv_obj_is_hidden(f.layer->ring_objects()[1])) {
+          shown = true;
+          continue;
+        }
+        ++hidden_steps;
+        draw_at(f, kAt);
+        differing += f.display.framebuffer() == before ? 0U : 1U;
+      }
+      CHECK(hidden_steps >= (refuse ? 1U : 3U));  // it waited while its pieces were built
+      CHECK(differing == 0U);
+      CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+      if (refuse) {
+        CHECK(mem.refused >= 1U);
+        CHECK_FALSE(shown);
+        CHECK(f.layer->piece_view(shared).shown);  // ring 0's old set, waiting
+        mem.armed = false;
+      } else {
+        CHECK(shown);
+        std::size_t checked = 0, overlap = 0;
+        CHECK(screen_against_tiles(f, s, kAt, 3, checked, overlap) == 0U);
+        CHECK(overlap > 0U);
+      }
+      const char* why = "";
+      const bool ok = f.layer->verify_shown(&why);
+      INFO(std::string(why));
+      CHECK(ok);
+    }
+    CHECK(port.restore());
+  }
+}
+
 namespace {
 /// The frame a shown piece's image points at now, or -1 (not shown, no frames).
 int shown_frame(const Fixture& f, std::size_t piece) {

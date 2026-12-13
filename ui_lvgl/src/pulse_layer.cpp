@@ -1163,6 +1163,29 @@ void PulseLayer::cut_tiles() {
   }
 }
 
+bool PulseLayer::waits_for_ring(std::size_t piece) const {
+  // A shown piece (another ring shows it) that a ring not shown yet reaches: rebuilt now, its new
+  // set would draw that ring's arc on screen before the ring's own pieces have frames (D-085, "A
+  // ring appears whole"). It keeps its old set until every piece of that ring that nothing shows
+  // plays a set built while it pulsed, so the ring's arc appears in it as the ring appears.
+  const RingPiece& p = pieces_[piece];
+  if (!p.t.vis) return false;
+  for (std::size_t j : p.near) {
+    const Ring& r = rings_[j];
+    if (!r.on || !r.allocated || !r.in_cut || r.vis) continue;
+    for (std::size_t n : r.pieces) {
+      const RingPiece& q = pieces_[n];
+      if (n == piece || q.t.vis) continue;  // a shown piece is not built ahead of the ring
+      bool current = false;
+      for (std::size_t k = 0; k < q.cover.size(); ++k) {
+        if (q.cover[k] == j) current = q.current[k] != 0;
+      }
+      if (!q.t.shown.complete || q.t.shown.count == 0 || q.t.hidden || !current) return true;
+    }
+  }
+  return false;
+}
+
 bool PulseLayer::ring_ready(std::size_t ring) const {
   for (std::size_t i : rings_[ring].pieces) {
     const RingPiece& p = pieces_[i];
@@ -1963,7 +1986,7 @@ bool PulseLayer::prepare_step() {
     for (const Ring& r : rings_) {
       if (!r.on || !r.allocated) continue;
       for (std::size_t i : r.pieces) {
-        if (pieces_[i].t.dirty) {
+        if (pieces_[i].t.dirty && !waits_for_ring(i)) {
           job_.tile = &pieces_[i].t;
           break;
         }
@@ -2479,7 +2502,7 @@ bool PulseLayer::pending() const {
   for (const Ring& r : rings_) {
     if (!r.on || !r.allocated) continue;
     for (std::size_t i : r.pieces) {
-      if (pieces_[i].t.dirty) return true;
+      if (pieces_[i].t.dirty && !waits_for_ring(i)) return true;
     }
   }
   for (const Cell& c : cells_) {
