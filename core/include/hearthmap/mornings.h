@@ -41,14 +41,32 @@ constexpr std::int64_t floor_div(std::int64_t a, std::int64_t b) {
 }
 
 // Local wall-clock seconds (seconds since 1970 as if local time were UTC) to a UTC instant, by
-// fixed-point iteration on the offset: exact away from a change, and on the day of a change it
-// lands on one side of it. A local time skipped by a change (spring forward) maps to the
-// instant the clocks jumped from it; a repeated one (fall back) to one of its two instants.
+// fixed-point iteration on the offset: exact away from a change. A repeated local time (fall
+// back) maps to one of its two instants. A local time skipped by a change (spring forward) has
+// no instant: the iteration then alternates between the two offsets' candidates, and it maps
+// to the instant the clocks jumped, found by bisection between them (at most about 20 calls of
+// offset_at for a change of up to 24 h, and only on such a day).
 template <class OffsetAt>
 Timestamp local_to_utc(std::int64_t local, Timestamp now, OffsetAt& offset_at) {
   std::int64_t u = local - static_cast<std::int64_t>(offset_at(now));
   for (int i = 0; i < 2; ++i) u = local - static_cast<std::int64_t>(offset_at(u));
-  return u;
+  if (u + static_cast<std::int64_t>(offset_at(u)) == local) return u;
+  // Skipped: the two candidates bracket the jump. lo keeps the offset before it, hi the one after.
+  const std::int64_t a = local - static_cast<std::int64_t>(offset_at(u));
+  const std::int64_t b = local - static_cast<std::int64_t>(offset_at(a));
+  std::int64_t lo = a < b ? a : b;
+  std::int64_t hi = a < b ? b : a;
+  const auto after = offset_at(hi);
+  if (offset_at(lo) == after) return u;  // not a single jump between them: keep the estimate
+  while (hi - lo > 1) {
+    const std::int64_t mid = lo + (hi - lo) / 2;
+    if (offset_at(mid) == after) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return hi;  // the first instant with the new offset
 }
 
 }  // namespace mornings_detail

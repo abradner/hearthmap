@@ -165,6 +165,28 @@ TEST_CASE("morning windows: each night uses the offset in force that night (dayl
   CHECK(m.day_start == at(8, 22));
 }
 
+TEST_CASE("morning windows: a 03:00 skipped by a change resolves to the instant of the jump") {
+  // A fictional zone: UTC+2, then UTC+3 from 01:00 UTC on day 4 (03:00 local jumps to 04:00),
+  // so day 4's 03:00 does not exist. Its window starts at the jump, 01:00 UTC (04:00 local),
+  // never at 00:00 UTC (02:00 local, an hour before the window).
+  const Timestamp jump = at(4, 1);
+  auto zone = [&](Timestamp t) -> std::int32_t { return t < jump ? 2 * 3600 : 3 * 3600; };
+  MorningWindows m = morning_windows(at(4, 12), zone);
+  REQUIRE(m.count == 2);
+  CHECK(m.windows[0].start == jump);
+  CHECK(m.windows[0].end == at(4, 3.5));  // 06:30 at +3
+  CHECK(m.windows[1].start == at(3, 1));  // the night before, at +2
+  // Every skipped local time resolves to the jump: 03:30 too.
+  CHECK(mornings_detail::local_to_utc((kDay + 4 * 86400) + 3 * 3600 + 1800, at(4, 12), zone) ==
+        jump);
+  // Asked from before the change (now at +2), the same.
+  CHECK(mornings_detail::local_to_utc((kDay + 4 * 86400) + 3 * 3600, at(3, 23), zone) == jump);
+  // A time either side of the gap is exact.
+  CHECK(mornings_detail::local_to_utc((kDay + 4 * 86400) + 2 * 3600 + 1800, at(4, 12), zone) ==
+        at(4, 0.5));
+  CHECK(mornings_detail::local_to_utc((kDay + 4 * 86400) + 4 * 3600, at(4, 12), zone) == jump);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The rule's branches
 // ---------------------------------------------------------------------------------------------
