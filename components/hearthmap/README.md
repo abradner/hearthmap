@@ -144,11 +144,15 @@ config is proven to be refused, and the example proven to load.
   API indexes them in a byte, so at most 254), and a text sensor, "Plant feedback detail". A
   press shows "Noted, undo" for 5 s (a second tap undoes it); then, if Home Assistant is
   connected, the text sensor is set to the record of what the panel showed at the press
-  (`feedback_record.h`: pin, rule version, verdict, E, live, plateau, thresholds, watered today;
-  under 255 characters) and the event fires with the pin's id, and the button says "Saved";
+  (`feedback_record.h`: pin, press number, local time, boot id, rule version, verdict, E, live,
+  plateau, thresholds, watered today; under 255 characters) and the event fires with the pin's id,
+  and the button says "Saved";
   otherwise it says "Not saved" and nothing is sent. A second saved press for the same plant
   within 5 minutes is not sent again. The event is the button's product event: one per press
-  recorded, no other logging of it beyond `feedback recorded (<pin id>)` at INFO.
+  recorded, no other logging of it beyond `feedback recorded (<pin id>)` at INFO. Home Assistant
+  usually receives the event about 100 ms before the text sensor's record (ESPHome's API sends
+  events at once and states in its next batch): pair an event with the same pin's record that
+  arrives within a few seconds of it; the press number makes every record a new state.
   For the owner's panel:
 
   ```yaml

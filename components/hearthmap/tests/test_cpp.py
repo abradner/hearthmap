@@ -2620,6 +2620,7 @@ FEEDBACK_RECORD_TEST = r"""
 #include "feedback_record.h"
 #include "hearthmap/view_model.h"
 using namespace hearthmap;
+using esphome::hearthmap_panel::FeedbackStamp;
 using esphome::hearthmap_panel::format_feedback_record;
 using esphome::hearthmap_panel::kFeedbackRecordCapacity;
 static int failures = 0;
@@ -2661,30 +2662,33 @@ int main() {
   src.mornings = morning_windows_fixed(kNow, 0);
   UiState ui{Layer::Soil, kLongId};
   char out[kFeedbackRecordCapacity];
+  // Press 7 since boot 0x0badf00d, at 15:00:00 local.
+  FeedbackStamp stamp{7, "2026-01-15T15:00:00", 0x0badf00dU};
+  const std::string head = "pin=" + kLongId + ";seq=7;at=2026-01-15T15:00:00;boot=0badf00d";
   auto record = [&](SoilRule rule, std::size_t pin) {
     c.soil.rule = rule;
     ViewModel vm;
     build_view_model(c, r, kNow, ui, vm, src);
-    const std::size_t n = format_feedback_record(c, vm, pin, out, sizeof out);
+    const std::size_t n = format_feedback_record(c, vm, pin, stamp, out, sizeof out);
     CHECK(n == std::strlen(out));
     return std::string(out);
   };
   const std::string plateau = record(SoilRule::Plateau, 0);
   std::printf("%s (%zu)\n", plateau.c_str(), plateau.size());
-  CHECK(plateau == "pin=" + kLongId +
+  CHECK(plateau == head +
                        ";rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0");
   CHECK(plateau.size() < 255);  // Home Assistant's state limit, with the longest id
   CHECK(record(SoilRule::Raw, 0) ==
-        "pin=" + kLongId + ";rule=raw;verdict=soon;e=18;now=18;p=-;happy_min=40;soon=30;dry=10;watered=0");
+        head + ";rule=raw;verdict=soon;e=18;now=18;p=-;happy_min=40;soon=30;dry=10;watered=0");
   r.by_entity["sensor.example_pot"].value = 4.0;
   CHECK(record(SoilRule::Raw, 0).find(";verdict=now;e=4;") != std::string::npos);
   r.by_entity["sensor.example_pot"].state = ReadingState::Unavailable;
   CHECK(record(SoilRule::Plateau, 0) ==
-        "pin=" + kLongId + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+        head + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
   // Too old (the value still there, raw): stale all the same, nothing of the value shown.
   r.by_entity["sensor.example_pot"] = Reading{ReadingState::Value, 18.0, "%", kNow - 4 * 3600};
   CHECK(record(SoilRule::Plateau, 0) ==
-        "pin=" + kLongId + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+        head + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
   CHECK(record(SoilRule::Raw, 0).find(";verdict=stale;e=-;now=-;p=-;") != std::string::npos);
   r.by_entity["sensor.example_pot"].last_updated = kNow;
   // The widest record any pin can make stays well under the limit: every field at its widest.
@@ -2693,13 +2697,27 @@ int main() {
   r.by_entity["sensor.example_pot"].value = 100.0;
   const std::string widest = record(SoilRule::Plateau, 0);
   CHECK(widest.find(";verdict=unjudged;e=100;now=100;") != std::string::npos);
-  CHECK(widest.size() < 160);
+  stamp = FeedbackStamp{4294967295U, "2026-01-15T15:00:00", 0xffffffffU};  // every stamp at its widest
+  const std::string widest_stamped = record(SoilRule::Plateau, 0);
+  std::printf("widest %zu\n", widest_stamped.size());
+  CHECK(widest_stamped.find(";seq=4294967295;at=2026-01-15T15:00:00;boot=ffffffff;") != std::string::npos);
+  CHECK(widest_stamped.size() < 220);
+  // Two presses with the same readings differ in seq (Home Assistant records a text state only when
+  // it changes), and a clock not yet valid writes "-", never a made-up time.
+  stamp = FeedbackStamp{8, nullptr, 0x0badf00dU};
+  const std::string later = record(SoilRule::Plateau, 0);
+  CHECK(later.find(";seq=8;at=-;boot=0badf00d;") != std::string::npos);
+  CHECK(later != widest_stamped);
+  stamp = FeedbackStamp{9, "", 1};
+  CHECK(record(SoilRule::Plateau, 0).find(";seq=9;at=-;boot=00000001;") != std::string::npos);
+  stamp = FeedbackStamp{9, "2026-01-15T15:00:00 and then some", 1};  // never longer than a time
+  CHECK(record(SoilRule::Plateau, 0).find(";at=2026-01-15T15:00:00;boot=") != std::string::npos);
   // A climate pin records nothing; a buffer too small for the record gives nothing partial.
   CHECK(record(SoilRule::Plateau, 1).empty());
   ViewModel vm;
   build_view_model(c, r, kNow, ui, vm, src);
   char small[40];
-  CHECK(format_feedback_record(c, vm, 0, small, sizeof small) == 0 && small[0] == '\0');
+  CHECK(format_feedback_record(c, vm, 0, stamp, small, sizeof small) == 0 && small[0] == '\0');
   std::printf("%d failures\n", failures);
   return failures;
 }

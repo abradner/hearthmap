@@ -307,6 +307,9 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// The record of the press now Noted, taken when it was pressed (what the panel showed then),
   /// sent if it is committed.
   char feedback_record_[kFeedbackRecordCapacity] = {};
+  /// Presses noted since boot (the record's seq), and the boot's random id (its boot).
+  uint32_t feedback_seq_ = 0;
+  uint32_t boot_id_ = 0;
   std::size_t feedback_pin_ = 0;
   bool feedback_held_ = false;
   /// What the open detail's button shows, as last drawn: a change redraws the view at once.

@@ -2429,10 +2429,23 @@ auto-loaded) an event entity "Plant feedback" whose event types are the plant an
 (from the config at build time; the native API sends an event's type as a byte index with 255
 meaning none, so at most 254, refused at config time beyond that) and a text sensor "Plant
 feedback detail". On a committed press it sets the text sensor to a record of what the panel
-showed at the press, then fires the event with the pin's id: `pin=...;rule=plateau-1;verdict=ok;
-e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0` (`components/hearthmap/feedback_record.h`;
-moisture in percent of the calibrated span, "-" when absent; under 160 characters with the
-schema's longest id, Home Assistant's limit being 255). No Home Assistant configuration is
+showed at the press, then fires the event with the pin's id: `pin=...;seq=3;at=2026-12-14T15:04:05;
+boot=5e1f02a7;rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0`
+(`components/hearthmap/feedback_record.h`; moisture in percent of the calibrated span, "-" when
+absent; under 220 characters with the schema's longest id, Home Assistant's limit being 255).
+**Order and pairing** (corrected in review round 1; the first version's comment claimed the
+record arrived first): in ESPHome 2026.11.0 the API sends an EventResponse at once
+(`api_connection.h`, `should_send_immediately_()`) while a text sensor state waits in the
+deferred batch (`batch_delay`, 100 ms by default), so Home Assistant usually sees the event
+about 100 ms *before* the record (if the event cannot be written at once it is queued behind the
+record instead). Forcing the order cheaply was considered and rejected: delaying the event past
+`batch_delay` (a timeout, or a later loop pass) depends on the configured delay and on the socket
+being writable, so it would be a timing hope, not a guarantee. Instead the record is built to be
+paired: `seq` (presses noted since boot), `at` (the panel's local time of the press, "-" before
+its clock is valid) and `boot` (a random id drawn at boot) make every record unique, which also
+matters because Home Assistant records a text state only when it changes (a repeat press with
+unchanged readings would otherwise leave an event with no new row). The review pairs an event
+with the text row of the same pin that arrives within a few seconds of it, either side. No Home Assistant configuration is
 needed; `feedback_event:` and `feedback_detail:` override the entities like any ESPHome entity.
 Chosen over YAML-declared entities referenced by id (more configuration on the owner's side, and
 the event types would have to be typed by hand from the pin ids) because creating them from an
@@ -2442,8 +2455,8 @@ source of `event`, `text_sensor`, the entity helpers, the id pass and the API's 
 everything above on the host. **Not verified:** any of it on the panel, `esphome config` and a
 firmware compile with `feedback: true` (CI's esphome-config job validates the example, which now
 turns it on; the glue in `hearthmap_component.cpp` is compiled only by a firmware build), the
-event and text sensor reaching Home Assistant through the native API (their order within one
-batch included), and the panel's time zone giving the right windows across a real daylight-saving
+event and text sensor reaching Home Assistant through the native API (and the order above, read
+from the source, not observed), and the panel's time zone giving the right windows across a real daylight-saving
 change. **Would change if:** the pilot's review (offline, from Home Assistant's history) prefers
 another rule or constants (a new version string); the owner wants a heat guard or a prediction
 (issue 48's later steps); or the records need to outlive the recorder's retention.

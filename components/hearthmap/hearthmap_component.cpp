@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -135,6 +136,11 @@ void HearthmapComponent::setup() {
   // First, before anything of the UI's is allocated: its bulk storage comes from PSRAM through
   // the memory port, never from internal RAM (D-064).
   start_heap_watch();
+#ifdef HEARTHMAP_FEEDBACK
+  // The feedback record's boot id (feedback_record.h): presses from different boots never share
+  // one, whatever their press numbers.
+  this->boot_id_ = random_uint32();
+#endif
   // The theme to boot in (D-084): `theme: light`, or dark (auto starts dark until Home Assistant
   // says where the sun is). No Screen exists yet, so it cannot be refused.
   hm::ui::theme::select(this->theme_follow_.wanted());
@@ -820,15 +826,26 @@ std::optional<std::size_t> HearthmapComponent::selected_index_() const {
 void HearthmapComponent::feedback_press_(uint32_t now_ms, bool connected) {
   const std::optional<std::size_t> pin = this->selected_index_();
   if (!pin) return;
-  // The record is what the panel shows now, taken before anything changes (feedback_record.h).
+  // The record is what the panel shows now, taken before anything changes (feedback_record.h),
+  // stamped so that every record is unique: the press's number, the local time, the boot.
+  char at[72] = "";  // room for any unsigned fields, so no truncation warning; 19 are used
+  const ESPTime local = this->clock_->now();
+  if (local.is_valid()) {
+    std::snprintf(at, sizeof at, "%04u-%02u-%02uT%02u:%02u:%02u", static_cast<unsigned>(local.year),
+                  static_cast<unsigned>(local.month), static_cast<unsigned>(local.day_of_month),
+                  static_cast<unsigned>(local.hour), static_cast<unsigned>(local.minute),
+                  static_cast<unsigned>(local.second));
+  }
+  const FeedbackStamp stamp{this->feedback_seq_ + 1, at, this->boot_id_};
   char record[kFeedbackRecordCapacity];
   const std::size_t len = format_feedback_record(this->pipeline_->config(), this->pipeline_->view(),
-                                                 *pin, record, sizeof record);
+                                                 *pin, stamp, record, sizeof record);
   if (const std::optional<hm::FeedbackCommit> earlier =
           this->feedback_.press(*pin, now_ms, connected)) {
     this->feedback_commit_(*earlier);  // another plant's press, cut short
   }
   if (this->feedback_.phase(*pin, now_ms) == hm::FeedbackPhase::Noted) {
+    ++this->feedback_seq_;
     std::memcpy(this->feedback_record_, record, sizeof record);
     this->feedback_pin_ = *pin;
     this->feedback_held_ = len > 0;
@@ -848,8 +865,10 @@ void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit) {
     ESP_LOGW(TAG, "feedback not saved: no record for it");
     return;
   }
-  // The detail first, so an automation or the review reading the event finds it current; the
-  // event's type is the pin's id (the codegen made the pot pins' ids its types).
+  // The event's type is the pin's id (the codegen made the pot pins' ids its types). Published
+  // record first, but the API sends the event at once and the text state with its next batch
+  // (batch_delay later), so Home Assistant usually sees the event first: the record carries a
+  // press number, time and boot id so a review pairs the two, not their order (feedback_record.h).
   this->feedback_detail_->publish_state(this->feedback_record_);
   this->feedback_event_->trigger(this->pipeline_->config().pins[commit.pin].id.c_str());
   ESP_LOGI(TAG, "feedback recorded (%s)", this->pipeline_->config().pins[commit.pin].id.c_str());
