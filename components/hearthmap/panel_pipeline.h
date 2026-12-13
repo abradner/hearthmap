@@ -177,6 +177,9 @@ class PanelPipeline {
   /// Rebuilds started since boot (for tests and logs).
   std::uint32_t heat_rebuilds() const { return rebuilds_; }
   const hearthmap::ViewModel& view() const { return view_; }
+  /// For the embedder's own part of the view model, written after each update(): the detail's
+  /// feedback button (core's show_feedback(), D-086). Nothing else may be changed through it.
+  hearthmap::ViewModel& embedder_view() { return view_; }
 
  private:
   Builder build_;

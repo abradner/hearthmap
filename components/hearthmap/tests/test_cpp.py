@@ -2612,6 +2612,111 @@ def test_local_offset_from_the_zone_fields(tmp_path):
     assert "0 failures" in out, out
 
 
+FEEDBACK_RECORD_TEST = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "feedback_record.h"
+#include "hearthmap/view_model.h"
+using namespace hearthmap;
+using esphome::hearthmap_panel::format_feedback_record;
+using esphome::hearthmap_panel::kFeedbackRecordCapacity;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+static const std::string kLongId = "p" + std::string(47, 'x');  // the schema's longest id: 48
+constexpr Timestamp kNow = 1768489200;  // 2026-01-15T15:00:00Z
+int main() {
+  Config c;
+  c.rooms.push_back(Room{"kitchen", "Kitchen", {{0, 0}, {1, 0}, {1, 1}}, false});
+  Pin pot;
+  pot.id = kLongId;
+  pot.name = "Pot";
+  pot.kind = PinKind::Plant;
+  pot.room_id = "kitchen";
+  pot.position = {0.5, 0.5};
+  pot.entities.push_back({Role::Moisture, "sensor.example_pot"});
+  pot.calibration = Calibration{0.0, 100.0, std::nullopt, std::nullopt};
+  c.pins.push_back(pot);
+  Pin clim;
+  clim.id = "clim";
+  clim.name = "Clim";
+  clim.kind = PinKind::Temperature;
+  clim.room_id = "kitchen";
+  clim.position = {0.4, 0.4};
+  clim.entities.push_back({Role::Temperature, "sensor.example_t"});
+  c.pins.push_back(clim);
+  // A week of 55 % in the ring, then 18 % live: last night's plateau is 55 %.
+  std::vector<HistoryCode> storage(HistoryRing::storage_size(kDefaultHistoryBuckets));
+  History h;
+  history_series(c, h.series);
+  h.series[0].ring = HistoryRing(storage.data(), kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds);
+  for (Timestamp t = kNow - 3 * 86400; t < kNow - kNow % 1800; t += 1800) h.series[0].ring.observe(t, 0.55);
+  h.series[0].ring.observe(kNow, 0.18);
+  Readings r;
+  r.by_entity["sensor.example_pot"] = Reading{ReadingState::Value, 18.0, "%", kNow};
+  r.by_entity["sensor.example_t"] = Reading{ReadingState::Value, 21.0, "C", kNow};
+  HistorySource src;
+  src.history = &h;
+  src.mornings = morning_windows_fixed(kNow, 0);
+  UiState ui{Layer::Soil, kLongId};
+  char out[kFeedbackRecordCapacity];
+  auto record = [&](SoilRule rule, std::size_t pin) {
+    c.soil.rule = rule;
+    ViewModel vm;
+    build_view_model(c, r, kNow, ui, vm, src);
+    const std::size_t n = format_feedback_record(c, vm, pin, out, sizeof out);
+    CHECK(n == std::strlen(out));
+    return std::string(out);
+  };
+  const std::string plateau = record(SoilRule::Plateau, 0);
+  std::printf("%s (%zu)\n", plateau.c_str(), plateau.size());
+  CHECK(plateau == "pin=" + kLongId +
+                       ";rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  CHECK(plateau.size() < 255);  // Home Assistant's state limit, with the longest id
+  CHECK(record(SoilRule::Raw, 0) ==
+        "pin=" + kLongId + ";rule=raw;verdict=soon;e=18;now=18;p=-;happy_min=40;soon=30;dry=10;watered=0");
+  r.by_entity["sensor.example_pot"].value = 4.0;
+  CHECK(record(SoilRule::Raw, 0).find(";verdict=now;e=4;") != std::string::npos);
+  r.by_entity["sensor.example_pot"].state = ReadingState::Unavailable;
+  CHECK(record(SoilRule::Plateau, 0) ==
+        "pin=" + kLongId + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  // Too old (the value still there, raw): stale all the same, nothing of the value shown.
+  r.by_entity["sensor.example_pot"] = Reading{ReadingState::Value, 18.0, "%", kNow - 4 * 3600};
+  CHECK(record(SoilRule::Plateau, 0) ==
+        "pin=" + kLongId + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  CHECK(record(SoilRule::Raw, 0).find(";verdict=stale;e=-;now=-;p=-;") != std::string::npos);
+  r.by_entity["sensor.example_pot"].last_updated = kNow;
+  // The widest record any pin can make stays well under the limit: every field at its widest.
+  c.layers[index_of(Layer::Soil)].enabled = false;
+  r.by_entity["sensor.example_pot"].state = ReadingState::Value;
+  r.by_entity["sensor.example_pot"].value = 100.0;
+  const std::string widest = record(SoilRule::Plateau, 0);
+  CHECK(widest.find(";verdict=unjudged;e=100;now=100;") != std::string::npos);
+  CHECK(widest.size() < 160);
+  // A climate pin records nothing; a buffer too small for the record gives nothing partial.
+  CHECK(record(SoilRule::Plateau, 1).empty());
+  ViewModel vm;
+  build_view_model(c, r, kNow, ui, vm, src);
+  char small[40];
+  CHECK(format_feedback_record(c, vm, 0, small, sizeof small) == 0 && small[0] == '\0');
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_feedback_record_format_and_bound(tmp_path):
+    """D-086: the record a committed press sends to the detail text sensor, exactly, for the
+    plateau and raw rules and a stale reading, and under Home Assistant's 255 characters with the
+    schema's longest pin id; climate pins and short buffers give nothing."""
+    core = _core_sources()
+    (tmp_path / "record_test.cpp").write_text(FEEDBACK_RECORD_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "record_test.cpp"), *core],
+                         [COMPONENT, REPO / "core/include"])
+    assert "0 failures" in out, out
+
+
 THEME_SWITCH_TEST = r"""
 #include <atomic>
 #include <chrono>

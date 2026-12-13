@@ -14,8 +14,8 @@
 
 namespace hearthmap {
 
-/// The plateau window, local time: buckets whose start lies in [03:00, 06:30). P is valid from
-/// the window's end.
+/// The plateau window, local time (the offline study's, D-086): buckets whose start lies in
+/// [03:00, 06:30). P is valid from the window's end.
 inline constexpr std::int32_t kPlateauWindowStart = 3 * 3600;
 inline constexpr std::int32_t kPlateauWindowEnd = 6 * 3600 + 1800;
 /// One night's window as UTC instants: buckets starting in [start, end); P is valid from `end`.

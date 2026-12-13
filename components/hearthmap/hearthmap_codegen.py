@@ -59,6 +59,29 @@ DETAIL_PRESENTATIONS = {"auto": "Auto", "sidebar": "Sidebar", "takeover": "Takeo
 # soil.rule's schema strings and core's SoilRule enumerators (D-086).
 SOIL_RULES = {"raw": "Raw", "plateau": "Plateau"}
 
+# The feedback event's types are the pot pins' ids (D-086). ESPHome 2026.11.0's native API sends
+# an event's type as its index in a uint8_t, 255 meaning "none" (event.h,
+# get_last_event_type_index(); api_connection.cpp, send_event), so an event can have at most 254.
+MAX_FEEDBACK_EVENT_TYPES = 254
+FEEDBACK_EVENT_NAME = "Plant feedback"
+FEEDBACK_DETAIL_NAME = "Plant feedback detail"
+
+
+def feedback_event_types(document: dict) -> list[str]:
+    """The feedback event's types (D-086): the id of every plant and soil pin (the pins whose
+    detail shows the button), in config order. ConfigError when there is none, or more than the
+    native API can index."""
+    ids = [p["id"] for p in document.get("pins", []) if p.get("kind") in ("plant", "soil")]
+    if not ids:
+        raise ConfigError("/pins", "feedback: true needs at least one plant or soil pin")
+    if len(ids) > MAX_FEEDBACK_EVENT_TYPES:
+        raise ConfigError(
+            "/pins",
+            f"feedback: {len(ids)} plant and soil pins, but an ESPHome event can carry at most "
+            f"{MAX_FEEDBACK_EVENT_TYPES} event types"
+        )
+    return ids
+
 LAYERS = (
     ("temperature", "Temperature"),
     ("humidity", "Humidity"),

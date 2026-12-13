@@ -40,6 +40,12 @@
 #ifdef HEARTHMAP_HISTORY_SEED
 #include "esphome/components/api/homeassistant_service.h"
 #endif
+#ifdef HEARTHMAP_FEEDBACK
+#include "esphome/components/event/event.h"
+#include "esphome/components/text_sensor/text_sensor.h"
+#include "feedback_record.h"
+#include "hearthmap/feedback.h"
+#endif
 
 namespace esphome::hearthmap_panel {
 
@@ -99,6 +105,14 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   void set_theme_mode(ThemeMode mode) { theme_follow_ = ThemeFollower(mode); }
   /// `theme_entity` (auto only): a static string, as the API keeps the pointer.
   void set_theme_entity(const char* entity) { theme_entity_ = entity; }
+#ifdef HEARTHMAP_FEEDBACK
+  /// `feedback: true` (D-086): the entities a committed press is recorded through, created by
+  /// the codegen: the event (one type per plant or soil pin id) and the detail text sensor.
+  void set_feedback(event::Event* event, text_sensor::TextSensor* detail) {
+    feedback_event_ = event;
+    feedback_detail_ = detail;
+  }
+#endif
 
   /// Every large pixel move goes through this (docs/decisions.md D-054, D-057). Valid after
   /// setup().
@@ -152,6 +166,12 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 #ifdef HEARTHMAP_HISTORY_SEED
   void send_seed_request_(const HistorySeeder::Step& step);
   void on_seed_reply_(uint32_t call_id, const api::ActionResponse& response);
+#endif
+#ifdef HEARTHMAP_FEEDBACK
+  void feedback_press_(uint32_t now_ms, bool connected);
+  void feedback_commit_(const hm::FeedbackCommit& commit);
+  void feedback_follow_(uint32_t now_ms, bool connected);
+  std::optional<std::size_t> selected_index_() const;
 #endif
   static void on_display_event_(lv_event_t* e);
   static void on_indev_event_(lv_event_t* e);
@@ -279,6 +299,18 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 #ifdef USE_TOUCHSCREEN
   touchscreen::Touchscreen* touchscreen_ = nullptr;
   std::unique_ptr<TouchProbe> touch_probe_;
+#endif
+#ifdef HEARTHMAP_FEEDBACK
+  event::Event* feedback_event_ = nullptr;
+  text_sensor::TextSensor* feedback_detail_ = nullptr;
+  hm::FeedbackButton feedback_;
+  /// The record of the press now Noted, taken when it was pressed (what the panel showed then),
+  /// sent if it is committed.
+  char feedback_record_[kFeedbackRecordCapacity] = {};
+  std::size_t feedback_pin_ = 0;
+  bool feedback_held_ = false;
+  /// What the open detail's button shows, as last drawn: a change redraws the view at once.
+  std::optional<hm::FeedbackPhase> feedback_shown_;
 #endif
 };
 

@@ -2346,3 +2346,88 @@ switch's time and its PSRAM peak on the device. **Would change if:** the rebuild
 the panel, or its brief boot-like screen is unwelcome twice a day (then restyle in place, with a
 test that every pre-rendered surface was redone); or a third theme or a dimmer appears (then the
 mapping grows a state table).
+
+### D-086 A two-week pilot of a "really dry?" soil rule, with one feedback button (provisional)
+
+(Numbered past D-085, which another branch holds.) **Question (issue 48):** probes in pots that
+get sun read low every afternoon, when the topsoil round them dries, and recover overnight with
+no water, so the panel calls them thirsty every sunny afternoon. **The owner's decision
+(2026-12-13): a two-week pilot of one rule, plus one button to record when the panel's
+recommendation for a plant was noticeably wrong; no heat guard, no prediction.** The rule and its
+constants come from an offline study over real history (not in this repo): far fewer afternoon
+false-dry flags, at the cost of noticing a real dry-out up to a day late.
+(1) **Config:** `soil.rule: raw | plateau` (schema `$defs/soil`, `config.h` `SoilConfig`), default
+`raw`, so every existing config is unchanged; `validate()`, the defaults check, the host parser,
+the codegen, the editor (a select, round-tripped) and the example (`raw`, written out) move
+together. (2) **The rule** (`core/include/hearthmap/soil_rule.h`, pure): P is the median of the
+pot's history buckets starting 03:00 to 06:30 local time (at least 3 non-empty, completed
+buckets), valid from 06:30, used up to 30 h after; the newer of the two latest nights, else the
+older one within its 30 h. A watering is a bucket (the one in progress included) at least 10
+sensor points above the highest of the buckets in the 3 h before it, of which at least 3 hold a
+value (that minimum is this implementation's guard against a reading returning from a gap; the
+study's hourly statistics had none to guard against). E is the live reading when there is no usable P or a watering came at or after the start
+of P's window, otherwise max(live, P). A watering since local midnight marks "today" unless the
+next P (one whose window starts after it) is less than 3 points above the P before: then it is
+forgotten, as the study rejected its unconfirmed jumps; with no P before to compare, it is kept.
+Every constant is named, and the version is `kSoilRuleVersion` = `plateau-1`. **Units:** history
+buckets hold the calibrated fraction (1 - thirst, clamped to 0..1, D-081), not raw values; the
+study's points are raw sensor points, the unit `dry` and `wet` are written in, so the rule works
+in fractions and converts each threshold with the pin's span, points / |wet - dry|. A reading
+beyond the calibrated span is clamped before storage, so a jump that starts below `dry` or ends
+above `wet` counts only its part inside the span. **Time:** core takes no clock and no zone; the
+embedder passes the two latest nights' windows and today's local midnight as UTC instants
+(`mornings.h`, `MorningWindows`), computed by `morning_windows(now, offset_at)` from the
+embedder's zone as a callable, so each night uses the offset in force that night: a
+daylight-saving change inside the window makes it an hour longer or shorter, and the night
+before keeps its own offset. On the panel the zone is ESPHome's (`ESPTime::from_epoch_local()`'s
+fields turned into an offset, `components/hearthmap/local_offset.h`, host-tested); the host
+uses a fixed offset. No windows (the panel's clock not valid yet): no P, the live reading is
+judged. A stale reading stays stale (E is not computed). (3) **Where it applies:**
+`build_view_model()` re-judges each pot's primary assessment on E (`PinView::soil` carries the
+rule's result), so the badge, the ring, the room's pulse, the HUD and its order, the detail's
+moisture row and verdict all follow it; `heat_samples()` takes the same `HistorySource`, so the
+room's soil colour does too. Rejected: changing `assess()` (it has no history, and every other
+caller would need one), or a second "effective" field the UI would have to choose between (a
+claim made twice can disagree). (4) **The detail** (`detail_layout.h`, `DetailShape::soil_note`):
+with the rule on, a pot's moisture block gets a line under its legend: "now 18%, last night 55%"
+when E came from the plateau, "watered today" after a watering, both "now N%, night M%,
+watered" (to fit 312 px); the main value and verdict are E's. (5) **The button**
+(`core/include/hearthmap/feedback.h`, `FeedbackButton`, pure, an injected millisecond clock):
+"Wrong?"; a press shows "Noted, undo" for 5 s, a second tap undoes it; then the press is
+committed: recorded and "Saved" when the embedder can record (Home Assistant connected), "Not
+saved" otherwise, never pretending. A press on a plant saved under 5 minutes ago is not recorded
+again ("Saved"); a press on another plant commits the pending one at once. Plant and soil pins
+only (`show_feedback()`; the view model carries `detail_feedback`, cleared by every build, so an
+embedder that does not offer it shows no button). Touch routing: `Touch::detail_feedback` sends
+`UiEvent::Feedback` while the detail is open, in either placement; `apply()` ignores it. Placed
+beside the sidebar's back pill (the pill gives up 156 px and reads "Thirsty"), or left of the
+takeover's close control (the title, and in the compact form the room line, give way); 20 px
+text, a 48 px target. Layout tested for every shape with and without the note and the button,
+down to the sidebar's 692 px and a 480 x 480 takeover. **Measured on the host** (the D-083
+sidebar test, the button now pressed through LVGL and committed): 0 map refreshes, 0 px of the
+map invalidated, 0 checks, admissions, restarts or frozen pieces; the press 1 refresh of 7.1 kpx,
+the commit 1 of 4.4 kpx, all inside the card. Not measured on the panel. (6) **Recording**
+(`feedback: true`, default false): the component creates through ESPHome 2026.11.0's own codegen
+(`event.new_event(..., event_types=...)`, `text_sensor.new_text_sensor()`, both domains
+auto-loaded) an event entity "Plant feedback" whose event types are the plant and soil pins' ids
+(from the config at build time; the native API sends an event's type as a byte index with 255
+meaning none, so at most 254, refused at config time beyond that) and a text sensor "Plant
+feedback detail". On a committed press it sets the text sensor to a record of what the panel
+showed at the press, then fires the event with the pin's id: `pin=...;rule=plateau-1;verdict=ok;
+e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0` (`components/hearthmap/feedback_record.h`;
+moisture in percent of the calibrated span, "-" when absent; under 160 characters with the
+schema's longest id, Home Assistant's limit being 255). No Home Assistant configuration is
+needed; `feedback_event:` and `feedback_detail:` override the entities like any ESPHome entity.
+Chosen over YAML-declared entities referenced by id (more configuration on the owner's side, and
+the event types would have to be typed by hand from the pin ids) because creating them from an
+external component is what ESPHome's own platforms do. The event is the button's product event;
+nothing else is logged but `feedback recorded (<pin id>)`. **Verified:** the ESPHome 2026.11.0
+source of `event`, `text_sensor`, the entity helpers, the id pass and the API's event message;
+everything above on the host. **Not verified:** any of it on the panel, `esphome config` and a
+firmware compile with `feedback: true` (CI's esphome-config job validates the example, which now
+turns it on; the glue in `hearthmap_component.cpp` is compiled only by a firmware build), the
+event and text sensor reaching Home Assistant through the native API (their order within one
+batch included), and the panel's time zone giving the right windows across a real daylight-saving
+change. **Would change if:** the pilot's review (offline, from Home Assistant's history) prefers
+another rule or constants (a new version string); the owner wants a heat guard or a prediction
+(issue 48's later steps); or the records need to outlive the recorder's retention.

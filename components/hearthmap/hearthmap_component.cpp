@@ -680,6 +680,11 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
     });
   }
   this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
+#ifdef HEARTHMAP_FEEDBACK
+  // The button is offered on pots' details (D-086); core cleared it in the build.
+  hm::show_feedback(this->pipeline_->config(), this->feedback_, start_ms,
+                    this->pipeline_->embedder_view());
+#endif
   this->connected_ = connected;
   this->dirty_ = false;
   this->force_view_ = false;
@@ -725,11 +730,18 @@ void HearthmapComponent::frame_slice_() {
   // The view model: taps, a change of connection state, new readings and the clock reach the
   // screen within this slice, whatever the heat image is doing (D-047).
   const bool touched = !this->pending_.empty();
+  const bool connected = api::global_api_server->is_connected_with_state_subscription();
   for (const hm::UiEvent& e : this->pending_) {
+#ifdef HEARTHMAP_FEEDBACK
+    // The feedback button (D-086): the FeedbackButton's, not UiState's (apply() ignores it).
+    if (e.type == hm::UiEvent::Type::Feedback) this->feedback_press_(start, connected);
+#endif
     this->ui_state_ = hm::apply(this->pipeline_->config(), this->ui_state_, e);
   }
   this->pending_.clear();
-  const bool connected = api::global_api_server->is_connected_with_state_subscription();
+#ifdef HEARTHMAP_FEEDBACK
+  this->feedback_follow_(start, connected);
+#endif
   diag_note_api(connected);
   const uint32_t since = start - this->last_view_ms_;
   const bool due = !this->viewed_ || this->force_view_ || touched ||
@@ -794,6 +806,73 @@ void HearthmapComponent::frame_slice_() {
   this->handle_publish_();  // reads heat_started_ms_ for its timing line
   if (!this->pipeline_->heat_in_flight()) this->heat_active_ = false;
 }
+
+#ifdef HEARTHMAP_FEEDBACK
+std::optional<std::size_t> HearthmapComponent::selected_index_() const {
+  if (!this->ui_state_.selected_pin) return std::nullopt;
+  const hm::Config& config = this->pipeline_->config();
+  for (std::size_t i = 0; i < config.pins.size(); ++i) {
+    if (config.pins[i].id == *this->ui_state_.selected_pin) return i;
+  }
+  return std::nullopt;
+}
+
+void HearthmapComponent::feedback_press_(uint32_t now_ms, bool connected) {
+  const std::optional<std::size_t> pin = this->selected_index_();
+  if (!pin) return;
+  // The record is what the panel shows now, taken before anything changes (feedback_record.h).
+  char record[kFeedbackRecordCapacity];
+  const std::size_t len = format_feedback_record(this->pipeline_->config(), this->pipeline_->view(),
+                                                 *pin, record, sizeof record);
+  if (const std::optional<hm::FeedbackCommit> earlier =
+          this->feedback_.press(*pin, now_ms, connected)) {
+    this->feedback_commit_(*earlier);  // another plant's press, cut short
+  }
+  if (this->feedback_.phase(*pin, now_ms) == hm::FeedbackPhase::Noted) {
+    std::memcpy(this->feedback_record_, record, sizeof record);
+    this->feedback_pin_ = *pin;
+    this->feedback_held_ = len > 0;
+  } else if (this->feedback_pin_ == *pin) {
+    this->feedback_held_ = false;  // undone, or a repeat within the debounce
+  }
+}
+
+void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit) {
+  const bool held = this->feedback_held_ && this->feedback_pin_ == commit.pin;
+  if (held) this->feedback_held_ = false;
+  if (!commit.record) {
+    ESP_LOGW(TAG, "feedback not saved: Home Assistant is not connected");
+    return;
+  }
+  if (!held || this->feedback_event_ == nullptr || this->feedback_detail_ == nullptr) {
+    ESP_LOGW(TAG, "feedback not saved: no record for it");
+    return;
+  }
+  // The detail first, so an automation or the review reading the event finds it current; the
+  // event's type is the pin's id (the codegen made the pot pins' ids its types).
+  this->feedback_detail_->publish_state(this->feedback_record_);
+  this->feedback_event_->trigger(this->pipeline_->config().pins[commit.pin].id.c_str());
+  ESP_LOGI(TAG, "feedback recorded (%s)", this->pipeline_->config().pins[commit.pin].id.c_str());
+}
+
+void HearthmapComponent::feedback_follow_(uint32_t now_ms, bool connected) {
+  if (const std::optional<hm::FeedbackCommit> due = this->feedback_.tick(now_ms, connected)) {
+    this->feedback_commit_(*due);
+  }
+  // What the open detail's button should show now: a change (Noted, Saved, back to Wrong?) is
+  // drawn at once rather than at the next refresh.
+  std::optional<hm::FeedbackPhase> phase;
+  if (const std::optional<std::size_t> pin = this->selected_index_()) {
+    if (hm::primary_role(this->pipeline_->config().pins[*pin].kind) == hm::Role::Moisture) {
+      phase = this->feedback_.phase(*pin, now_ms);
+    }
+  }
+  if (phase != this->feedback_shown_) {
+    this->feedback_shown_ = phase;
+    this->force_view_ = true;
+  }
+}
+#endif
 
 void HearthmapComponent::handle_publish_() {
   if (!this->pipeline_->take_published()) return;
@@ -1368,6 +1447,9 @@ void HearthmapComponent::dump_config() {
     ESP_LOGCONFIG(TAG, "  Theme: %s",
                   this->theme_follow_.mode() == ThemeMode::Light ? "light" : "dark");
   }
+#ifdef HEARTHMAP_FEEDBACK
+  ESP_LOGCONFIG(TAG, "  Feedback button: on (an event and a detail text sensor, D-086)");
+#endif
   ESP_LOGCONFIG(TAG, "  Sprite memory share: %u%% of spare PSRAM (D-082)",
                 static_cast<unsigned>(this->sprite_memory_share_));
   ESP_LOGCONFIG(TAG, "  Heap probe: %s (D-067)",

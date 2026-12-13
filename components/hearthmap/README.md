@@ -37,6 +37,10 @@ hearthmap:
   # history_seed: true      false: never ask Home Assistant for plants' past week (D-081)
   # theme: dark             light, or auto: light while theme_entity is above the horizon (D-084)
   # theme_entity: sun.sun   with auto: the entity followed (states above_horizon / below_horizon)
+  # feedback: false         true: the soil-rule pilot's feedback button, recorded through an
+  #                         event and a text sensor this creates (D-086)
+  # feedback_event: {...}   with feedback: overrides for the event (name, icon, id...)
+  # feedback_detail: {...}  with feedback: overrides for the text sensor
 ```
 
 A full example device is `examples/flat/esphome/flat-panel.yaml`.
@@ -129,6 +133,27 @@ config is proven to be refused, and the example proven to load.
   ```yaml
   hearthmap:
     theme: auto          # follows sun.sun
+  ```
+- **Soil rule** (D-086): with the config's `soil.rule: plateau` each plant and soil pin is judged
+  on the higher of its reading and last night's plateau (03:00 to 06:30 in the panel's time zone,
+  taken from the `time_id` source's zone for each night, so a daylight-saving night gets its own
+  offset). Nothing is judged on a plateau until the clock is valid.
+- **Feedback button** (D-086): `feedback: true` puts a "Wrong?" button on plant and soil details
+  and creates two entities, no Home Assistant configuration needed: an event, "Plant feedback",
+  whose event types are the plant and soil pins' ids (from the config, at build time; ESPHome's
+  API indexes them in a byte, so at most 254), and a text sensor, "Plant feedback detail". A
+  press shows "Noted, undo" for 5 s (a second tap undoes it); then, if Home Assistant is
+  connected, the text sensor is set to the record of what the panel showed at the press
+  (`feedback_record.h`: pin, rule version, verdict, E, live, plateau, thresholds, watered today;
+  under 255 characters) and the event fires with the pin's id, and the button says "Saved";
+  otherwise it says "Not saved" and nothing is sent. A second saved press for the same plant
+  within 5 minutes is not sent again. The event is the button's product event: one per press
+  recorded, no other logging of it beyond `feedback recorded (<pin id>)` at INFO.
+  For the owner's panel:
+
+  ```yaml
+  hearthmap:
+    feedback: true
   ```
 - **Time**: until the `time_id` source is valid the screen says "Waiting for time" and nothing is
   judged, rather than marking every sensor stale.

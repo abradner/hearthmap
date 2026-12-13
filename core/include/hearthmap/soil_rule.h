@@ -38,8 +38,10 @@ namespace hearthmap {
 /// press judged. Change it whenever any constant or branch below changes.
 inline constexpr const char* kSoilRuleVersion = "plateau-1";
 
-// The constants, every one from the offline study (D-086). Not configurable: the pilot compares
-// one rule, and a per-panel knob would make its feedback records incomparable.
+// The constants are the offline study's (D-086), except kWateringMinLookback, which is this
+// implementation's guard (the study read hourly statistics with no gaps to guard against). Not
+// configurable: the pilot compares one rule, and a per-panel knob would make its feedback records
+// incomparable. The plateau window's hours are in mornings.h.
 
 /// P needs at least this many non-empty buckets in its window.
 inline constexpr std::size_t kPlateauMinBuckets = 3;
@@ -50,7 +52,7 @@ inline constexpr Seconds kPlateauMaxAge = 30 * 3600;
 inline constexpr double kWateringJumpPoints = 10.0;
 inline constexpr std::uint32_t kWateringLookbackSeconds = 3 * 3600;
 /// ...of which at least this many hold a value: a reading returning from a gap is not compared
-/// with one or two stray buckets.
+/// with one or two stray buckets. Not from the study: this implementation's choice.
 inline constexpr std::size_t kWateringMinLookback = 3;
 /// A watering is confirmed when the next P is at least this many points above the P before it;
 /// a watering the next P does not confirm is forgotten.
