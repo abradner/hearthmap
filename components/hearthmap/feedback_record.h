@@ -18,7 +18,10 @@
 // Home Assistant records a text state only when it changes, so a repeat press with unchanged
 // readings would otherwise leave an event with no new row.
 //
-// - seq: the press's number since boot (1, 2, ...; undone presses take a number too).
+// - seq: the number of the press since boot (1, 2, ...), counted for every press that reached
+//   "Noted". A press that is then undone has used its number (the next record skips it); the
+//   undo tap itself and a press the debounce swallowed take none. So gaps in seq are expected
+//   whoever reviews the records: they are undone presses, not lost records.
 // - at: the panel's local time of the press, to the second, "-" while its clock is not valid.
 // - boot: a random 32-bit id drawn at boot, in hex, so seqs from different boots cannot be
 //   confused.

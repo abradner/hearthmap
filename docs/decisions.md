@@ -2406,10 +2406,14 @@ rule with seeding on, every moisture series starts *pending* (`HistorySeries::pe
 the component, so core stays pure); while it is, a dry verdict reached on the live reading alone
 is held (`SoilRuleResult::held`: severity Ok, no pulse, no HUD row; the reading is still shown,
 in a neutral colour without "happy", with the note "history loading"; the record says
-`verdict=held`). The wet side is never held. A series stops pending when its own seed reply
+`verdict=held`; its room's soil colour takes no sample from it while held, so the room does not
+read dry either). The wet side is never held, and neither is a pot judged with a usable P (one
+exists whether or not E came from it): a pot already dry at dawn shows dry. A series stops pending when its own seed reply
 arrives (whatever it says), when the first seeding round is over, or 3 minutes after the API
 first connected (`SeedHold`, `kSeedHoldMs`, host-tested), whichever is first; it never pends
-again. With `history_seed: false` nothing pends. (3) **Where it applies:**
+again. **The hold also ends without history:** a refused or empty seed reply, the first round
+ending with the pot still unanswered, and the 3-minute timeout each end it, and after that a dry
+verdict comes from the live reading alone, as under the raw rule. With `history_seed: false` nothing pends. (3) **Where it applies:**
 `build_view_model()` re-judges each pot's primary assessment on E (`PinView::soil` carries the
 rule's result), **on the dry side only** (`judge_on_effective()`): only when the live reading is
 drier than the happy range, and then never wetter than the happy range's wet end. A pot whose
@@ -2467,7 +2471,8 @@ about 100 ms *before* the record (if the event cannot be written at once it is q
 record instead). Forcing the order cheaply was considered and rejected: delaying the event past
 `batch_delay` (a timeout, or a later loop pass) depends on the configured delay and on the socket
 being writable, so it would be a timing hope, not a guarantee. Instead the record is built to be
-paired: `seq` (presses noted since boot), `at` (the panel's local time of the press, "-" before
+paired: `seq` (presses that reached "Noted" since boot: an undone press consumes a number, the
+undo tap and a debounced press do not, so gaps in `seq` are expected), `at` (the panel's local time of the press, "-" before
 its clock is valid) and `boot` (a random id drawn at boot) make every record unique, which also
 matters because Home Assistant records a text state only when it changes (a repeat press with
 unchanged readings would otherwise leave an event with no new row). The review pairs an event
@@ -2482,7 +2487,8 @@ everything above on the host. **Not verified:** any of it on the panel, `esphome
 firmware compile with `feedback: true` (CI's esphome-config job validates the example, which now
 turns it on; the glue in `hearthmap_component.cpp` is compiled only by a firmware build), the
 event and text sensor reaching Home Assistant through the native API (and the order above, read
-from the source, not observed), and the panel's time zone giving the right windows across a real daylight-saving
+from the source, not observed), that the `boot` id, drawn from `random_uint32()` in `setup()`,
+differs between two boots (to be checked on the panel), and the panel's time zone giving the right windows across a real daylight-saving
 change. **Would change if:** the pilot's review (offline, from Home Assistant's history) prefers
 another rule or constants (a new version string); the owner wants a heat guard or a prediction
 (issue 48's later steps); or the records need to outlive the recorder's retention.
