@@ -305,9 +305,13 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 /// the thirst of the effective moisture, from `history` as in build_view_model()). Empty when
 /// `layer` is disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so
 /// the outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate() makes
-/// that impossible in a usable config).
+/// that impossible in a usable config). `judged`: the view model build_view_model() has just
+/// built from the same config, readings, now and history; a pot the soil rule judged there
+/// (PinView::soil) takes its judged assessment from it rather than running the rule again, so
+/// the rule runs once per pot per refresh. Without it, the rule runs here.
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out, const HistorySource& history = {});
+                  std::vector<HeatSample>& out, const HistorySource& history = {},
+                  const ViewModel* judged = nullptr);
 
 /// Returning form of heat_samples(); allocates.
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,

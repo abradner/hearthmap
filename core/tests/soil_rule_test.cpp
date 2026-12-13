@@ -954,3 +954,27 @@ TEST_CASE("after a reboot, a pot whose history is still arriving raises no dry f
     CHECK(vm.pins[f.basil].primary.severity != Severity::Ok);
   }
 }
+
+TEST_CASE("heat samples reuse the view model's soil judgement: the rule runs once per refresh") {
+  Flat f;
+  f.c.soil.rule = SoilRule::Plateau;
+  ViewModel vm;
+  build_view_model(f.c, f.readings, f.now, UiState{Layer::Soil, std::nullopt}, vm, f.source());
+  REQUIRE(vm.pins[f.basil].soil);
+  std::vector<HeatSample> with_history;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, with_history, f.source());
+  // Given the view model just built, the samples come from its judgement: the same values, even
+  // with no history passed (so the rule cannot have run again).
+  std::vector<HeatSample> reused;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, reused, HistorySource{}, &vm);
+  REQUIRE(reused.size() == with_history.size());
+  for (std::size_t i = 0; i < reused.size(); ++i) {
+    CHECK(reused[i].value == doctest::Approx(with_history[i].value));
+  }
+  // Positive control: with no history and no view model, basil's sample is its live thirst.
+  std::vector<HeatSample> bare;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, bare, HistorySource{});
+  bool differs = false;
+  for (std::size_t i = 0; i < bare.size(); ++i) differs |= bare[i].value != reused[i].value;
+  CHECK(differs);
+}

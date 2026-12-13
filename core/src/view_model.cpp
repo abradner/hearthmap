@@ -444,7 +444,8 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 }
 
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out, const HistorySource& history) {
+                  std::vector<HeatSample>& out, const HistorySource& history,
+                  const ViewModel* judged) {
   out.clear();
   if (!config.layer(layer).enabled) return;
   for (std::size_t index = 0; index < config.pins.size(); ++index) {
@@ -455,9 +456,14 @@ void heat_samples(const Config& config, const Readings& readings, Timestamp now,
     if (!room || *room > static_cast<std::size_t>(std::numeric_limits<std::int16_t>::max())) {
       continue;
     }
-    std::optional<Assessment> a = assess(config, pin, *role, readings, now);
+    // The room's soil colour follows E: from the view model just built when it judged this pot
+    // (the rule runs once per refresh), else judged here.
+    const bool reuse = judged != nullptr && *role == Role::Moisture &&
+                       index < judged->pins.size() && judged->pins[index].soil.has_value();
+    std::optional<Assessment> a = reuse ? std::optional<Assessment>(judged->pins[index].primary)
+                                        : assess(config, pin, *role, readings, now);
     if (!a || a->freshness != Freshness::Fresh || !a->value) continue;
-    soil_judgement(config, index, *a, now, history);  // the room's soil colour follows E
+    if (!reuse) soil_judgement(config, index, *a, now, history);
     HeatSample s;
     s.position = to_float(pin.position);
     s.room_index = static_cast<std::int16_t>(*room);
@@ -469,7 +475,7 @@ void heat_samples(const Config& config, const Readings& readings, Timestamp now,
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,
                                      Layer layer, const HistorySource& history) {
   std::vector<HeatSample> samples;
-  heat_samples(config, readings, now, layer, samples, history);
+  heat_samples(config, readings, now, layer, samples, history, nullptr);
   return samples;
 }
 

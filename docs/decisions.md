@@ -2418,7 +2418,10 @@ afternoons that read falsely dry, and a too-wet night must not call a pot in ran
 afternoon (review round 1 found exactly that: last night 95 % above `happy_max` 90 %, live 80 %,
 judged too wet, the room pulsing, the record `verdict=wet`). So the badge, the ring, the room's pulse, the HUD and its order, the detail's
 moisture row and verdict all follow it; `heat_samples()` takes the same `HistorySource`, so the
-room's soil colour does too. Rejected: changing `assess()` (it has no history, and every other
+room's soil colour does too; given the view model just built it reuses each pot's judgement
+rather than running the rule again (review round 1), so the rule runs once per pot per refresh:
+about 0.3 µs a pot on the host (Apple silicon, -O2, a full week's ring at 06:29, the longest
+scan), 10 µs for 33 pots. Not measured on the panel. Rejected: changing `assess()` (it has no history, and every other
 caller would need one), or a second "effective" field the UI would have to choose between (a
 claim made twice can disagree). (4) **The detail** (`detail_layout.h`, `DetailShape::soil_note`):
 with the rule on, a pot's moisture block gets a line under its legend: "now 18%, last night 55%"

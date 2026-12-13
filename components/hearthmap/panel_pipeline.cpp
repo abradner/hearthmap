@@ -231,11 +231,14 @@ void PanelPipeline::update(const hm::Readings& readings, hm::Timestamp now,
   if (background_enabled()) {
     for (hm::Layer l : view_.tabs) {
       if (l != layer)
-        hm::heat_samples(config_, readings, now, l, latest_by_layer_[hm::index_of(l)], history);
+        hm::heat_samples(config_, readings, now, l, latest_by_layer_[hm::index_of(l)], history,
+                         &view_);
     }
   }
-  // `history` too: with the plateau soil rule a room's soil colour follows E (D-086).
-  hm::heat_samples(config_, readings, now, layer, latest_by_layer_[hm::index_of(layer)], history);
+  // `history` too: with the plateau soil rule a room's soil colour follows E (D-086), taken from
+  // the view model just built (the rule runs once per pot per update).
+  hm::heat_samples(config_, readings, now, layer, latest_by_layer_[hm::index_of(layer)], history,
+                   &view_);
   const std::vector<hm::HeatSample>& latest = latest_by_layer_[hm::index_of(layer)];
 
   // A layer change to an image already drawn shows it at once (D-055).

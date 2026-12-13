@@ -101,7 +101,8 @@ HistorySource App::history_source() const {
 }
 
 void App::render_heat(Layer layer) {
-  heat_samples(config_, readings_, now_, layer, samples_, history_source());
+  // vm_ was built just before, from the same inputs: the soil rule's judgement is reused.
+  heat_samples(config_, readings_, now_, layer, samples_, history_source(), &vm_);
   compute_heat_field(config_, mask_, samples_, field_);
   ui::colour_cells(field_, luts_[index_of(layer)], cell_colours_);
   raster_.render(field_, cell_colours_, heat_pixels_.data());
