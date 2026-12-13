@@ -2502,9 +2502,15 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   at the first group). `PulseStats::frames` counts a ring's frame when its pieces move to it,
   from the moment its first shown piece shows, not from the clock: a group that waited its turn
   was counted on the tick it did not move, and moved the baseline for dropped frames (review of
-  PR 55); dropped frames are the clock's frames between two counted ones. Guard: "undeferred, a
+  PR 55); dropped frames are the frames between two counted ones on the grid the ring's
+  group plays (its frame time, an older set's coarser one, or both on their least common
+  multiple across a rate step; counted at the clock's rate, a coarser grid's every move looked
+  like a skip: 36 a cycle on a 132 ms grid against 33, review of PR 55). Guards: "undeferred, a
   ring's frame is counted when its pieces move, not before" (two groups, one area a tick: each
-  tick adds exactly the rings whose pieces moved, nothing dropped).
+  tick adds exactly the rings whose pieces moved, nothing dropped), and "frames dropped are
+  counted on the grid the group plays" (a step to a finer rate, ticked every 16 ms: none dropped
+  on the old coarser sets or on the grid of both, 36 a cycle each before; a jump of five grid
+  frames counts four).
 - **A ring plays one moment across a rate change** (`find_groups()`, `Tile::play_ms`): a step
   to a finer rate keeps the old sets playing while every piece is rebuilt one at a time, so for
   that window a ring's pieces held sets of two frame times (say 44 and 66 ms) and showed

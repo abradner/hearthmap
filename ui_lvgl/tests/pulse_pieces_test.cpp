@@ -1412,6 +1412,77 @@ TEST_CASE("ring pieces: across a step to a finer rate a ring's pieces show one m
   CHECK(ok);
 }
 
+TEST_CASE("ring pieces: frames dropped are counted on the grid the group plays") {
+  // The scene of the rate-step case above: ring 2 stops, the layer steps finer, and ring 0's
+  // pieces play their old, coarser sets, then (one rebuilt) both frame times on their least
+  // common multiple. Ticked every 16 ms, a tick never passes a whole frame of the grid the group
+  // plays, so no frame is dropped; counted against the clock's finer frame time, every move
+  // looked like a skip.
+  Scene s;
+  s.pins = {{128, 200}, {192, 200}, {480, 200}};
+  s.rings_on = {0, 2};
+  Scene alone = s;
+  alone.rings_on = {0};
+  const std::array<std::size_t, 5> one = needs(alone), both = needs(s);
+  std::size_t step = 5;
+  for (std::size_t i = 0; i + 1 < 5 && step == 5; ++i) {
+    if (both[i] > one[i]) step = i;
+  }
+  REQUIRE(step < 5);
+  Fixture f(s, one[step]);
+  f.start(s);
+  f.layer->set_ring(2, false);
+  REQUIRE(f.stats().frame_rate3 == PulseLayer::kRateLadder3[step]);
+  const std::vector<std::size_t> mine = f.layer->pieces_of_ring(0);
+  auto play_times = [&] {
+    std::vector<std::uint32_t> times;
+    for (std::size_t n : mine) {
+      hearthmap::ui::AnimPiece a;
+      if (f.layer->piece_view(n).shown && f.layer->anim_piece(n, a)) times.push_back(a.frame_ms);
+    }
+    return times;
+  };
+  std::uint32_t t = 4000;
+  auto run_cycle = [&] {
+    for (int i = 0; i < 8; ++i, t += PulseLayer::kTickMs) draw_at(f, t);  // settle the count
+    const PulseStats before = f.stats();
+    const std::uint32_t end = t + PulseLayer::kCycleMs;
+    for (; t < end; t += PulseLayer::kTickMs) draw_at(f, t);
+    const PulseStats after = f.stats();
+    CHECK(after.frames > before.frames);  // it moved
+    return after.dropped - before.dropped;
+  };
+  // Every piece still on the old, coarser set.
+  const std::vector<std::uint32_t> old_sets = play_times();
+  REQUIRE_FALSE(old_sets.empty());
+  CHECK(old_sets.front() > PulseLayer::kRingFrameMs * PulseLayer::kRateLadder3[step] / 3U);
+  const std::uint32_t dropped_coarse = run_cycle();
+  // Step until one piece holds the finer set while others hold the coarser: the grid of both.
+  bool mixed = false;
+  while (!mixed && f.layer->prepare_step()) {
+    std::vector<std::uint32_t> times;
+    for (std::size_t n : mine) {
+      const PulsePieceView v = f.layer->piece_view(n);
+      if (v.shown && std::find(times.begin(), times.end(), v.frame_ms) == times.end()) {
+        times.push_back(v.frame_ms);
+      }
+    }
+    mixed = times.size() > 1U;
+  }
+  REQUIRE(mixed);
+  const std::uint32_t grid = play_times().front();
+  const std::uint32_t dropped_mixed = run_cycle();
+  MESSAGE("coarse sets " << old_sets.front() << " ms: dropped " << dropped_coarse << "; grid "
+                         << grid << " ms: dropped " << dropped_mixed);
+  CHECK(dropped_coarse == 0U);
+  CHECK(dropped_mixed == 0U);
+  // A real skip is still counted, in frames of that grid: five frames on, four dropped.
+  const std::uint32_t d0 = f.stats().dropped;
+  t += 5U * grid;
+  draw_at(f, t);
+  CHECK(f.stats().dropped - d0 == 4U);
+}
+
 TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece falls behind") {
   // Without a presenter the layer invalidates the pieces itself, at most
   // kMaxInvalidationsPerTick areas a tick (LVGL keeps 32). The dense row's six rings share

@@ -2212,7 +2212,6 @@ void PulseLayer::tick(std::uint32_t now_ms) {
   // when its pieces move to it (a group that waited this tick has not, D-085), and frame
   // boundaries it skipped as dropped. Its pieces play at phase 0, all on one moment, so the
   // first shown one says which.
-  const std::uint32_t ring_fm = kRingFrameMs * rate3_ / 3U;
   for (Ring& r : rings_) {
     const Tile* lead = nullptr;
     for (std::size_t i = 0; r.vis && i < r.pieces.size() && lead == nullptr; ++i) {
@@ -2227,11 +2226,15 @@ void PulseLayer::tick(std::uint32_t now_ms) {
         static_cast<std::uint32_t>(lead->shown_index) * lead->shown.frame_ms;
     if (r.shown_moment >= 0 && moment == static_cast<std::uint32_t>(r.shown_moment)) continue;
     if (r.shown_moment >= 0) {
-      // Frames of the clock's rate from the last one counted to this one, and whole cycles
-      // passed besides (a stall of a cycle or more ends on a moment it had already shown).
+      // Frames of the grid the group plays (play_ms(): the clock's rate, an older set's coarser
+      // one, or both on their least common multiple across a rate step) from the last one
+      // counted to this one, and whole cycles passed besides (a stall of a cycle or more ends on
+      // a moment it had already shown). Counted against the clock's rate, a coarser grid's every
+      // move looked like a skip (review of PR 55).
+      const std::uint32_t fm = play_ms(*lead);
       const std::uint32_t ahead =
-          (moment + kCycleMs - static_cast<std::uint32_t>(r.shown_moment)) % kCycleMs / ring_fm +
-          (now_ms - r.shown_ms) / kCycleMs * (kCycleMs / ring_fm);
+          (moment + kCycleMs - static_cast<std::uint32_t>(r.shown_moment)) % kCycleMs / fm +
+          (now_ms - r.shown_ms) / kCycleMs * (kCycleMs / fm);
       if (ahead > 1U) stats_.dropped += ahead - 1U;
     }
     r.shown_ms = now_ms;
