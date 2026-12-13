@@ -1161,6 +1161,82 @@ int shown_frame(const Fixture& f, std::size_t piece) {
 }
 }  // namespace
 
+TEST_CASE("ring pieces: across a step to a finer rate a ring's pieces show one moment") {
+  // Ring 0 is cut into several pieces by pin 1's tile (pin 1 never pulses); ring 2 stands apart.
+  // The budget is the need of ring 0 alone at some step: with ring 2 on too the layer runs a
+  // coarser step, and when ring 2 stops it steps finer. Every piece of ring 0 is then rebuilt at
+  // the finer rate one at a time while the others play their old, coarser sets. At every unit
+  // step, at clock times across the cycle, every shown piece of ring 0 shows the same moment:
+  // as LVGL is pointed (tick()) and as a presenter would push it (anim_piece()).
+  Scene s;
+  s.pins = {{128, 200}, {192, 200}, {480, 200}};
+  s.rings_on = {0, 2};
+  Scene alone = s;
+  alone.rings_on = {0};
+  const std::array<std::size_t, 5> one = needs(alone), both = needs(s);
+  std::size_t step = 5;
+  for (std::size_t i = 0; i + 1 < 5 && step == 5; ++i) {
+    if (both[i] > one[i]) step = i;
+  }
+  REQUIRE(step < 5);
+  Fixture f(s, one[step]);
+  f.start(s);
+  const std::uint32_t coarse = f.stats().frame_rate3;
+  REQUIRE(coarse > PulseLayer::kRateLadder3[step]);
+  REQUIRE(f.stats().rings_shown == 2U);
+  const std::vector<std::size_t> mine = f.layer->pieces_of_ring(0);
+  REQUIRE(mine.size() >= 2U);
+  f.layer->set_ring(2, false);
+  REQUIRE(f.stats().frame_rate3 == PulseLayer::kRateLadder3[step]);
+  std::size_t mixed_steps = 0, split = 0, split_presented = 0, checks = 0;
+  bool more = true;
+  while (more) {
+    more = f.layer->prepare_step();
+    std::vector<std::uint32_t> times;
+    for (std::size_t n : mine) {
+      const PulsePieceView v = f.layer->piece_view(n);
+      if (v.shown && std::find(times.begin(), times.end(), v.frame_ms) == times.end()) {
+        times.push_back(v.frame_ms);
+      }
+    }
+    mixed_steps += times.size() > 1U ? 1U : 0U;
+    for (std::uint32_t t = 0; t < PulseLayer::kCycleMs; t += 37U) {
+      draw_at(f, 5U * PulseLayer::kCycleMs + t);
+      std::int64_t moment = -1, presented = -1;
+      for (std::size_t n : mine) {
+        const PulsePieceView v = f.layer->piece_view(n);
+        const int k = shown_frame(f, n);
+        if (k < 0) continue;
+        ++checks;
+        const std::int64_t m = static_cast<std::int64_t>(k) * v.frame_ms;
+        if (moment < 0) moment = m;
+        split += m != moment ? 1U : 0U;
+        hearthmap::ui::AnimPiece a;
+        REQUIRE(f.layer->anim_piece(n, a));
+        const int pk = frame_at(a, 5U * PulseLayer::kCycleMs + t);
+        REQUIRE(pk >= 0);
+        const std::int64_t pm = static_cast<std::int64_t>(pk) * a.frame_ms;
+        if (presented < 0) presented = pm;
+        split_presented += pm != presented ? 1U : 0U;
+      }
+    }
+  }
+  MESSAGE("steps with mixed frame times " << mixed_steps << ", pieces checked " << checks);
+  CHECK(mixed_steps > 0U);  // the case under test happened
+  CHECK(split == 0U);
+  CHECK(split_presented == 0U);
+  // Once every piece is rebuilt, they play the finer rate itself again.
+  for (std::size_t n : mine) {
+    hearthmap::ui::AnimPiece a;
+    REQUIRE(f.layer->anim_piece(n, a));
+    CHECK(a.frame_ms == PulseLayer::kRingFrameMs * PulseLayer::kRateLadder3[step] / 3U);
+  }
+  const char* why = "";
+  const bool ok = f.layer->verify_shown(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
 TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece falls behind") {
   // Without a presenter the layer invalidates the pieces itself, at most
   // kMaxInvalidationsPerTick areas a tick (LVGL keeps 32). The dense row's six rings share

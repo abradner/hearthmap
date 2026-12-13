@@ -2468,6 +2468,22 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   two frames at any tick (2,610 splits before), every piece shows the clock's frame at once with
   room for every group and within two ticks at a cap of 4 areas (32 ticks when every tick starts
   at the first group).
+- **A ring plays one moment across a rate change** (`find_groups()`, `Tile::play_ms`): a step
+  to a finer rate keeps the old sets playing while every piece is rebuilt one at a time, so for
+  that window a ring's pieces held sets of two frame times (say 44 and 66 ms) and showed
+  different moments (at 44 ms, one piece the 44 ms sample, its neighbour the 0 ms one; review of
+  PR 55). Per tile a ring was one set and could not. A group whose shown sets differ in frame
+  time now plays on their least common multiple (44 and 66 give 132 ms, /4; every such multiple
+  is on the ladder and divides the cycle): `frame_index()` and `anim_piece()` (every step-th
+  frame, held for the grid's time) pick the same moment for every piece, and a piece whose grid
+  changes is revoked from the present table and admitted again at its next frame. Once every
+  piece has its new set the group plays its own frame time again. The price is the coarser grid
+  for the rebuild's duration. A step to a coarser rate frees every set first, so a ring shows
+  only once all its pieces have the new one. Guard: `pulse_pieces_test.cpp` "across a step to a
+  finer rate a ring's pieces show one moment" (a ring cut by an idle pin, the budget at its own
+  need so a second ring stopping steps the rate finer; at every unit step and 43 clock times,
+  every shown piece's moment as LVGL is pointed and as a presenter would push it; red without
+  the grid, 1,664 pieces at another moment).
 - **A ring stops whole** (`freeze_group()`): D-082's freeze rule (a piece the open detail
   reaches stays on its frame) now stops every piece of every shown ring whose tile holds that
   piece, and so on through those rings' pieces (a shared piece cannot animate one ring and hold

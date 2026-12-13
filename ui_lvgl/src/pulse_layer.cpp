@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <numeric>
 #include <utility>
 
 namespace hearthmap::ui::detail {
@@ -1839,6 +1840,16 @@ void PulseLayer::find_groups() {
   groups_.clear();
   group_pieces_.clear();
   std::fill(marked_.begin(), marked_.end(), std::uint8_t{0});
+  // The grid each piece plays on, before: a piece whose grid changes is revoked from the present
+  // table (the player holds its old frame time) and admitted again at its next frame.
+  auto regrid = [this](Tile& t, std::uint32_t play) {
+    if (t.play_ms == play) return;
+    unpublish(t);
+    t.play_ms = play;
+  };
+  for (RingPiece& p : pieces_) {
+    if (!tile_shown(p.t)) regrid(p.t, 0);
+  }
   for (std::size_t s = 0; s < pieces_.size(); ++s) {
     if (marked_[s] != 0U || !tile_shown(pieces_[s].t)) continue;
     Group g;
@@ -1861,6 +1872,20 @@ void PulseLayer::find_groups() {
     }
     g.count = group_pieces_.size() - g.first;
     groups_.push_back(g);
+    // One moment for the whole group while its sets differ in frame time (after a step to a
+    // finer rate every piece is rebuilt one at a time while the old sets play): the moments
+    // both frame times hold, their least common multiple, on the ladder again (D-085).
+    std::uint32_t play = 0;
+    bool mixed = false;
+    for (std::size_t m = g.first; m < g.first + g.count; ++m) {
+      const std::uint32_t fm = pieces_[group_pieces_[m]].t.shown.frame_ms;
+      if (fm == 0) continue;
+      mixed = mixed || (play != 0 && fm != play);
+      play = play == 0 ? fm : std::lcm(play, fm);
+    }
+    for (std::size_t m = g.first; m < g.first + g.count; ++m) {
+      regrid(pieces_[group_pieces_[m]].t, mixed ? play : 0U);
+    }
   }
   if (next_group_ >= groups_.size()) next_group_ = 0;
 }
@@ -2101,7 +2126,7 @@ void PulseLayer::tick(std::uint32_t now_ms) {
     // An area per shown view (D-070): a unit whose views do not all fit this tick waits, with
     // its frame unchanged, for the next.
     if (!defer_ && invalidations + t.pieces > cap) return;
-    const std::uint32_t fm = t.shown.frame_ms;
+    const std::uint32_t fm = play_ms(t);
     const int index = frame_index(t, now_ms);
     if (index < 0) {
       ++stats_.not_ready;
@@ -2188,9 +2213,17 @@ void PulseLayer::tick(std::uint32_t now_ms) {
   }
 }
 
+std::uint32_t PulseLayer::play_ms(const Tile& t) const {
+  // A multiple of the set's frame time (find_groups() takes the group's least common multiple).
+  return t.play_ms > t.shown.frame_ms ? t.play_ms : t.shown.frame_ms;
+}
+
 int PulseLayer::frame_index(const Tile& t, std::uint32_t now_ms) const {
   if (!t.shown.complete || t.shown.count == 0 || t.shown.frame_ms == 0) return -1;
-  const std::uint32_t index = ((now_ms + t.phase_ms) % kCycleMs) / t.shown.frame_ms;
+  // The moment on the group's grid, as a frame of this set (play_ms(): every frame time on the
+  // ladder divides the cycle, and so does their least common multiple).
+  const std::uint32_t play = play_ms(t);
+  const std::uint32_t index = ((now_ms + t.phase_ms) % kCycleMs) / play * (play / t.shown.frame_ms);
   return index < t.shown.count ? static_cast<int>(index) : -1;
 }
 
@@ -2385,8 +2418,11 @@ bool PulseLayer::anim_piece(std::size_t slot, AnimPiece& out) const {
     return true;
   }
   out.px = t->shown.frames() + offset;
-  out.count = t->shown.count;
-  out.frame_ms = t->shown.frame_ms;
+  // On the group's grid (find_groups()): every step-th frame, each held for the grid's time.
+  const std::uint32_t step = play_ms(*t) / t->shown.frame_ms;
+  out.count = t->shown.count / step;
+  out.frame_ms = t->shown.frame_ms * step;
+  out.frame_px = px * step;
   return true;
 }
 

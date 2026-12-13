@@ -332,6 +332,9 @@ class PulseLayer {
     BulkBuffer<std::uint16_t> below, full;  ///< the captures
     FrameSet shown;                         ///< what plays
     std::uint32_t phase_ms = 0;             ///< a whole number of frames (0 for every unit)
+    /// A ring piece whose group's sets differ in frame time plays on their least common multiple
+    /// (find_groups()), so a ring shows one moment; 0: its own frame time.
+    std::uint32_t play_ms = 0;
     int shown_index = -1;
     std::uint32_t shown_ms = 0;
     std::uint32_t gen = 0;  ///< bumped whenever a set being built for it must not be adopted
@@ -626,6 +629,8 @@ class PulseLayer {
   /// The frame of the unit's set for `now_ms`; -1 when the set is not complete or the index
   /// would fall outside it (never shown: counted as not ready).
   int frame_index(const Tile& t, std::uint32_t now_ms) const;
+  /// The frame time the unit plays at: its set's, or its group's grid (Tile::play_ms).
+  std::uint32_t play_ms(const Tile& t) const;
   bool verify_tile(Tile& t, const char** why);
 
   lv_obj_t* map_;
