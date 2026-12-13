@@ -203,17 +203,35 @@ TEST_CASE("theme: across a switch nothing stays admitted, nothing is pushed, not
   const std::size_t timers = timer_count();
 
   // Between the old Screen's teardown and the new one's construction (where the panel's presenter
-  // task could run): the old Screen revoked everything before it freed a frame, so nothing is
-  // admitted and the player pushes nothing. (The new Screen's reserve() clears the table too, so
-  // this is the only place the teardown's own revocation can be seen.)
+  // task could run): nothing is admitted and the player pushes nothing. (The new Screen's
+  // reserve() clears the table too, so this is the only place the teardown's own revocation can
+  // be seen.) What this sees is the table after the whole teardown, not the order inside it, nor
+  // which of the Screen's revocations emptied it; there are two:
+  //   - deleting a visible tree invalidates its area, and the Screen's invalidation hook revokes
+  //     every piece there (on_invalidate()), before any of its memory is freed;
+  //   - the pulse layer revokes every piece itself, when its objects go and in its destructor.
+  // With the tree visible the first alone empties the table: this case passes with the pulse
+  // layer's two revocations deleted. So the second subcase turns the display's invalidation off
+  // for the teardown (as for a tree LVGL does not invalidate: hidden, or not on a shown screen),
+  // and there only the pulse layer's own revocations can empty it. Neither tests the device's
+  // step 1 (apply_theme_() revokes before anything else): App::set_theme() is the Screen's half
+  // of the switch only; the device's sequence is tested in components/hearthmap/tests/test_cpp.py
+  // (test_theme_switch_steps_with_a_presenter_and_worker_thread).
+  bool quiet = false;
+  SUBCASE("the tree is visible: its deletion invalidates") {}
+  SUBCASE("no invalidation at the deletion: the pulse layer's own revocations") {
+    quiet = true;
+  }
   const std::uint32_t pushes = presenter.pushes;
   bool probed = false;
+  if (quiet) lv_display_enable_invalidation(display.display(), false);
   REQUIRE(app.set_theme(ThemeId::Light, [&] {
     probed = true;
     CHECK(ui::theme::live_screens() == 0);
     CHECK(admitted() == 0);
     for (int i = 0; i < 10; ++i) player.tick(t + static_cast<std::uint32_t>(i) * 16U);
     CHECK(presenter.pushes == pushes);
+    if (quiet) lv_display_enable_invalidation(display.display(), true);  // for the new Screen
   }));
   CHECK(probed);
   // And after it, until the new Screen admits its own pieces.

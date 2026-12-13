@@ -2557,3 +2557,289 @@ def test_theme_follows_the_sun_entity(tmp_path):
     out = _build_and_run(tmp_path, [str(tmp_path / "follow_test.cpp")],
                          [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
     assert "0 failures" in out, out
+
+
+THEME_SWITCH_TEST = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "hearthmap/ui/frame_player.h"
+#include "hearthmap/ui/theme.h"
+#include "hearthmap/ui/worker_thread.h"
+#include "hearthmap_gen/generated_config.h"
+#include "panel_pipeline.h"
+#include "theme_switch.h"
+using namespace hearthmap;
+using Pipeline = hearthmap_device::PanelPipeline;
+using ui::theme::ThemeId;
+namespace panel = esphome::hearthmap_panel;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+constexpr std::uint16_t kLive = 0x1234, kFreed = 0xDEAD;
+constexpr std::size_t kPieces = 4, kFrames = 2, kSide = 8, kFramePx = kSide * kSide;
+constexpr std::size_t kBootBudget = 5U * 1024U * 1024U + 123U;  // the figure set at boot
+
+std::uint32_t now_ms() {
+  static const auto t0 = std::chrono::steady_clock::now();
+  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - t0).count());
+}
+
+template <class F> bool wait_for(F done, int ms = 5000) {
+  const std::uint32_t end = now_ms() + static_cast<std::uint32_t>(ms);
+  while (!done()) {
+    if (now_ms() > end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+/// The panel's bus lock is a recursive mutex (presenter_task.h).
+struct MutexLock final : ui::BusLock {
+  std::recursive_mutex m;
+  void lock() override { m.lock(); }
+  void unlock() override { m.unlock(); }
+};
+
+/// Counts pushes; those made in the gap (from step 2's start until the new Screen is being made)
+/// and those of a freed Screen's pixels are what a switch must never cause.
+struct Recorder final : ui::Presenter {
+  std::atomic<std::uint32_t> pushes{0}, in_gap{0}, freed{0};
+  std::atomic<bool> gap{false};
+  bool present(int, int, const ui::View565& t) override {
+    pushes.fetch_add(1);
+    if (gap.load()) in_gap.fetch_add(1);
+    if (t.px != nullptr && t.px[0] == kFreed) freed.fetch_add(1);
+    return true;
+  }
+};
+
+struct World {
+  MutexLock lock;
+  ui::PresentTable table{lock};
+  Recorder rec;
+  /// One pixel arena per Screen made, never freed: a destroyed Screen poisons its own.
+  std::vector<std::vector<std::uint16_t>> arenas =
+      std::vector<std::vector<std::uint16_t>>(8, std::vector<std::uint16_t>(kPieces * kFrames * kFramePx, 0));
+  int made = 0;
+  std::vector<std::string> events;  // the main thread's
+  std::size_t budget_seen = 0;
+  ThemeId theme_at_make = ThemeId::Dark;
+  int live_at_make = -1;
+  int destroyed_with_hook_in = 0, destroyed_with_heat_out = 0;
+  std::atomic<int> in_hook{0};
+  std::atomic<bool> hold{false}, held{false};
+  Pipeline* pipeline = nullptr;
+};
+
+std::size_t admitted(const ui::PresentTable& t) {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < t.slots(); ++i) n += t.published(i) ? 1U : 0U;
+  return n;
+}
+
+/// The Screen's stand-in: counts itself as a Screen (so select() is refused while it lives),
+/// admits pieces that play frames from its arena, and on destruction poisons the arena WITHOUT
+/// revoking anything: the switch's own step 1 is all that stands between the player and the
+/// freed pixels here (the real Screen also revokes as it goes: a second guard).
+struct FakeScreen {
+  World& w;
+  int id;
+  FakeScreen(World& world, std::size_t budget) : w(world), id(world.made++) {
+    w.events.push_back("make");
+    w.rec.gap.store(false);
+    w.budget_seen = budget;
+    w.theme_at_make = ui::theme::current().id;
+    w.live_at_make = ui::theme::live_screens();
+    ui::theme::detail::screen_born();
+    std::vector<std::uint16_t>& a = w.arenas[static_cast<std::size_t>(id)];
+    for (auto& px : a) px = kLive;
+    if (!w.table.reserve(kPieces, kPieces)) return;
+    for (std::size_t k = 0; k < kPieces; ++k) {
+      ui::AnimPiece p;
+      p.x = static_cast<std::int32_t>(k * 20); p.y = 0;
+      p.w = p.h = static_cast<std::int32_t>(kSide);
+      p.px = a.data() + k * kFrames * kFramePx;
+      p.stride = static_cast<std::int32_t>(kSide);
+      p.frame_px = kFramePx;
+      p.count = kFrames;
+      p.frame_ms = 10;
+      p.cycle_ms = 20;
+      w.table.publish(k, p);
+    }
+  }
+  ~FakeScreen() {
+    w.events.push_back("destroy");
+    if (w.in_hook.load() != 0) ++w.destroyed_with_hook_in;
+    if (w.pipeline->heat_in_flight()) ++w.destroyed_with_heat_out;
+    for (auto& px : w.arenas[static_cast<std::size_t>(id)]) px = kFreed;
+    ui::theme::detail::screen_died();
+  }
+};
+
+/// The real pipeline, its two calls logged.
+struct Logged {
+  World& w;
+  Pipeline& p;
+  bool table_empty_at_quiesce = false;
+  void quiesce() {
+    w.events.push_back("quiesce");
+    w.rec.gap.store(true);
+    table_empty_at_quiesce = admitted(w.table) == 0;
+    p.quiesce();
+  }
+  void set_palette(const Palette& palette) {
+    w.events.push_back("palette");
+    p.set_palette(palette);
+  }
+};
+
+int main() {
+  CHECK(ui::theme::current().id == ThemeId::Dark);
+  Readings rs;
+  for (std::size_t i = 0; i < hearthmap_gen::kSubscribedEntityCount; ++i) {
+    Reading r; r.state = ReadingState::Value; r.value = 20.0 + double(i % 5) * 1.7; r.last_updated = 1000;
+    rs.by_entity.emplace(hearthmap_gen::kSubscribedEntities[i].entity_id, r);
+  }
+  World w;
+  ui::ThreadWorker worker;
+  hearthmap_gen::GeneratedConfigSource source;
+  Pipeline::Builder builder;
+  builder.steps = source.build_steps();
+  builder.step = [&source](Config& c, std::size_t k) { source.build_step(c, k); };
+  Pipeline p(builder, ui::theme::current().heat_palette);
+  w.pipeline = &p;
+  while (p.stage() != Pipeline::Stage::Ready && p.stage() != Pipeline::Stage::Refused) p.boot_step(4);
+  CHECK(p.stage() == Pipeline::Stage::Ready);
+  std::vector<std::vector<Rgb565>> bufs(5, std::vector<Rgb565>(p.rasterizer().pixel_count(), 0));
+  std::vector<Rgb565*> ptrs;
+  for (auto& b : bufs) ptrs.push_back(b.data());
+  p.set_heat_buffers(ptrs);
+  p.set_heat_refresh_interval_ms(15000);
+  p.set_worker(&worker);
+  const std::thread::id main_id = std::this_thread::get_id();
+  p.set_row_hook([&w, main_id](Rgb565*, std::int32_t, std::int32_t, std::int32_t) {
+    w.in_hook.fetch_add(1);
+    if (w.hold.load() && std::this_thread::get_id() != main_id) {
+      w.held.store(true);
+      while (w.hold.load()) std::this_thread::yield();
+    }
+    w.in_hook.fetch_sub(1);
+    return true;
+  }, [] { return true; });
+  auto drain = [&p](std::uint32_t mono) {
+    int published = 0;
+    for (int calls = 0; calls < 50000000; ++calls) {
+      const bool idle = p.heat_step(1, mono);
+      published += p.take_published() ? 1 : 0;
+      if (idle && !p.heat_in_flight()) break;
+      std::this_thread::yield();
+    }
+    return published;
+  };
+
+  // Boot: the first Screen (dark), then the player over its table on its own thread, as the
+  // presenter task runs it.
+  std::unique_ptr<FakeScreen> screen = std::make_unique<FakeScreen>(w, kBootBudget);
+  ui::FramePlayer player(w.table, w.rec);
+  CHECK(player.ok());
+  std::atomic<bool> stop{false};
+  std::thread presenter([&] {
+    while (!stop.load()) {
+      player.tick(now_ms());
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  UiState temp = initial_ui_state(p.config());
+  temp.active_layer = Layer::Temperature;
+  UiState hum = temp;
+  hum.active_layer = Layer::Humidity;
+  p.update(rs, 1000, temp, 0);
+  CHECK(drain(0) == 1);
+  // Positive control: the player is pushing the first Screen's pieces.
+  CHECK(wait_for([&] { return w.rec.pushes.load() > 8; }));
+
+  // A heat rebuild held mid-way on the worker, released from another thread while the switch
+  // waits for it.
+  w.hold.store(true);
+  p.update(rs, 1000, hum, 2000);
+  (void)p.heat_step(1, 2000);
+  CHECK(wait_for([&] { return w.held.load(); }));
+  CHECK(p.heat_in_flight());
+  std::thread release([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    w.hold.store(false);
+  });
+  w.events.clear();
+  Logged logged{w, p};
+  const bool selected = panel::rebuild_in_theme(
+      ThemeId::Light, &w.table, logged, screen, kBootBudget,
+      [&w](std::size_t budget) { return std::make_unique<FakeScreen>(w, budget); },
+      [&w](ThemeId id) { w.events.push_back("select"); return ui::theme::select(id); });
+  release.join();
+
+  // The order, and each step's effect.
+  const std::vector<std::string> order{"quiesce", "destroy", "select", "palette", "make"};
+  CHECK(w.events == order);
+  if (w.events != order) {
+    for (const auto& e : w.events) std::printf("  event %s\n", e.c_str());
+  }
+  CHECK(logged.table_empty_at_quiesce);  // 1 before 2: nothing admitted once step 1 returned
+  CHECK(w.rec.in_gap.load() == 0);       // and nothing pushed from then until the new Screen
+  CHECK(w.destroyed_with_hook_in == 0);  // 2 before 3: the hook had returned
+  CHECK(w.destroyed_with_heat_out == 0); // and the job was collected
+  CHECK(selected);                       // 3 before 4: select() was not refused
+  CHECK(ui::theme::current().id == ThemeId::Light);
+  CHECK(w.live_at_make == 0);            // the old Screen was gone before the new one was made
+  CHECK(w.theme_at_make == ThemeId::Light);
+  CHECK(w.budget_seen == kBootBudget);   // against the boot's sprite budget
+  CHECK(w.made == 2);
+  CHECK(p.heat_behind());                // set_palette(): every kept image forgotten
+  CHECK(p.cached_layers() == 0);
+  // The new Screen's pieces are pushed again; never a freed one's.
+  const std::uint32_t after = w.rec.pushes.load();
+  CHECK(wait_for([&] { return w.rec.pushes.load() > after + 8; }));
+  CHECK(w.rec.freed.load() == 0);
+
+  stop.store(true);
+  presenter.join();
+  screen.reset();
+  CHECK(ui::theme::select(ThemeId::Dark));
+  std::printf("theme switch: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_theme_switch_steps_with_a_presenter_and_worker_thread(gen, schema, example, tmp_path):
+    """D-084: rebuild_in_theme(), the sequence apply_theme_() runs, with the real pipeline on a
+    thread worker (a rebuild held mid-way), a real PresentTable and a FramePlayer pushing on its
+    own thread: nothing admitted or pushed once step 1 returns, the heat job back before the Screen
+    is destroyed, the old Screen gone before select(), select() taken, the new Screen built in the
+    new theme with the boot's budget. HEARTHMAP_TSAN=1 builds it under ThreadSanitizer (CI's tsan
+    job selects it by `worker_thread`)."""
+    core = _core_sources()
+    out = gen.emit_config_source(example, schema, "example.json")
+    (tmp_path / "hearthmap_gen").mkdir()
+    (tmp_path / "hearthmap_gen/generated_config.h").write_text(out.header)
+    (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
+    (tmp_path / "t.cpp").write_text(THEME_SWITCH_TEST)
+    sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(REPO / "ui_lvgl/src/memory.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"), *core]
+    exe = tmp_path / "t"
+    extra = ["-fsanitize=thread", "-g"] if os.environ.get("HEARTHMAP_TSAN") == "1" else []
+    cmd = [_cxx(), *FLAGS, "-O1", "-pthread", *extra, f"-I{tmp_path}", f"-I{COMPONENT}",
+           f"-I{REPO / 'core/include'}", f"-I{REPO / 'ui_lvgl/include'}", *sources, "-o", str(exe)]
+    build = subprocess.run(cmd, capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr[-4000:]
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1"})
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
+    assert "0 failures" in run.stdout, run.stdout

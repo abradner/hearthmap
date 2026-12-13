@@ -82,7 +82,9 @@ void App::build_screen() {
 bool App::set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_down) {
   if (ui::theme::current().id == id) return true;
   // The old Screen first: it revokes every piece in the present table, collects its job from the
-  // worker and frees its sprites before anything of the new theme is allocated (D-084).
+  // worker and frees its sprites before anything of the new theme is allocated (D-084). This is
+  // the Screen's half of the panel's switch only: the host has no presenter task to stop first
+  // and no heat job on a worker (components/hearthmap/theme_switch.h has the panel's steps).
   screen_.reset();
   if (torn_down) torn_down();
   const bool selected = ui::theme::select(id);

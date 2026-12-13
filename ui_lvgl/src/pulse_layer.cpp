@@ -366,6 +366,10 @@ bool PulseLayer::ensure_staging() {
 
 PulseLayer::~PulseLayer() {
   // Nothing the player may read outlives this: every piece is revoked before any set is freed.
+  // When the Screen deletes a visible tree, LVGL's invalidation has already revoked them (the
+  // Screen's invalidation hook); this and forget_objects()'s revocation are what empty the table
+  // when the deletion invalidates nothing (a hidden tree, one not on a shown screen, invalidation
+  // off). Either alone suffices there: host/tests/theme_switch_test.cpp, its second subcase.
   if (table_ != nullptr) table_->revoke_all();
   if (timer_ != nullptr && alive_) lv_timer_delete(timer_);
   // A job still out holds this layer's buffers and reads its tables: it comes back (at most one

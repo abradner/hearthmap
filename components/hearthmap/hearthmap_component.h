@@ -119,8 +119,9 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 
   void boot_slice_();
   bool start_screen_();
-  /// A Screen over the heat image and the present table, with the boot's sprite budget.
-  void make_screen_();
+  /// A Screen over the heat image and the present table, with `pulse_budget` for its sprites
+  /// (the boot's figure, pulse_budget_, every time).
+  std::unique_ptr<hm::ui::Screen> make_screen_(std::size_t pulse_budget);
   /// Tears the Screen down and builds it again in the theme theme_follow_ wants (D-084).
   void apply_theme_();
   void style_status_();

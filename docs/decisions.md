@@ -2259,7 +2259,8 @@ dark one by night. The trial chose the colour set at build time (`HEARTHMAP_THEM
 entity, `theme_entity` (default `sun.sun`), through the same native-API state subscription as the
 sensors: `above_horizon` is light, `below_horizon` dark (`components/hearthmap/theme_follow.h`).
 **A change is a teardown and a rebuild, not a restyle.** The component, on the main loop and
-outside any LVGL callback (`HearthmapComponent::apply_theme_()`): (1) revokes every piece in the
+outside any LVGL callback (`HearthmapComponent::apply_theme_()`, through `rebuild_in_theme()` in
+`components/hearthmap/theme_switch.h`): (1) revokes every piece in the
 present table, so the presenter task pushes nothing from there on (the order `frame_slice_()` uses
 when LVGL pauses; a push in flight finishes under the bus lock first); (2) takes the heat rebuild
 back from the worker (`PanelPipeline::quiesce()`: cancel, then wait at most one unit), since its
@@ -2289,10 +2290,18 @@ construction (destroyed before the next is built). Host, panel-shaped house, soi
 (`host/tests/memory_budget_test.cpp`): the memory port's peak across a dark-to-light switch is
 10,017 KiB, no more than a fresh light build's 11,127 KiB; 10,015 KiB held before and after;
 sprites 5,523 KiB of their 8,192 KiB budget either way; the switch itself took 104 ms on the
-host (Screen teardown, build and every sprite prepared). **No pushes during a switch**
-(`host/tests/theme_switch_test.cpp`): no piece admitted and no push from the revocation until the
-new Screen admits its own; the display callbacks and LVGL timers afterwards are the new Screen's
-only. **Pixels:** dark to light to dark at runtime ends pixel-identical to a fresh build of each
+host (Screen teardown, build and every sprite prepared). **No pushes during a switch.** The five steps are
+`rebuild_in_theme()`'s; `test_cpp.py` runs them with the real pipeline on a thread worker (a
+rebuild held mid-way), a real present table and a frame player pushing from its own thread,
+against a stand-in Screen that revokes nothing itself: nothing admitted or pushed once step 1
+returns, the row hook back and the job collected before the Screen goes, `select()` taken, the
+new Screen built in the new theme with the boot's budget. Removing or moving any step turns it
+red, and CI runs it under ThreadSanitizer. The real Screen's teardown revokes too
+(`host/tests/theme_switch_test.cpp`, the Screen's half only: `App::set_theme()` has no pipeline,
+no presenter task and no step 1): with its tree visible, the deletion's invalidation alone
+empties the table (the case passes with the pulse layer's revocations deleted); with the
+display's invalidation off, the pulse layer's own revocations alone do. Afterwards the display
+callbacks and LVGL timers are the new Screen's only. **Pixels:** dark to light to dark at runtime ends pixel-identical to a fresh build of each
 (sidebar detail open on basil, soil layer, pulses), and `test_cpp.py` holds the pipeline to a
 fresh light pipeline's image after `set_palette()`, also when it lands mid-boot. Three light
 goldens (`light-*`); every other golden stays dark. `hearthmap-render --theme dark|light`. The
@@ -2301,7 +2310,8 @@ build-time define, its CMake option, the second compile of `ui_lvgl` and
 state string read in the component, beside `readings_ingest.h`, pure and host-tested; core knows
 no Home Assistant. **Not verified on the panel:** the subscription to a non-sensor entity (the
 API subscribes to any entity id; not seen on the device), the teardown with the real threaded
-worker and presenter task (both host-tested with a thread worker and an inline player only), the
+worker and presenter task (host-tested with a thread worker and a player on a std::thread against a
+stand-in Screen, and the real Screen's teardown with an inline player only), the
 switch's time and its PSRAM peak on the device. **Would change if:** the rebuild is too slow on
 the panel, or its brief boot-like screen is unwelcome twice a day (then restyle in place, with a
 test that every pre-rendered surface was redone); or a third theme or a dimmer appears (then the

@@ -23,6 +23,7 @@
 #include "psram_memory.h"
 #include "readings_ingest.h"
 #include "sdkconfig.h"
+#include "theme_switch.h"
 
 namespace esphome::hearthmap_panel {
 
@@ -442,7 +443,7 @@ bool HearthmapComponent::start_screen_() {
            static_cast<unsigned>(this->pulse_budget_ / 1024U),
            static_cast<unsigned>(this->sprite_memory_share_),
            static_cast<unsigned>(free_psram / 1024U));
-  this->make_screen_();
+  this->screen_ = this->make_screen_(this->pulse_budget_);
   this->start_player_();
   // With a presenter, pulse frames are shown from loop(), straight to the panel where they can be
   // (D-058); otherwise LVGL's timer invalidates them as before. (start_player_() may have turned
@@ -463,51 +464,44 @@ bool HearthmapComponent::start_screen_() {
   return true;
 }
 
-void HearthmapComponent::make_screen_() {
+std::unique_ptr<hm::ui::Screen> HearthmapComponent::make_screen_(std::size_t pulse_budget) {
   hm::ui::ScreenDeps deps;
   deps.fonts = hm::ui::builtin_fonts();
   deps.sink = this;
   deps.photos = &this->photos_;
   deps.micros = [] { return static_cast<std::uint32_t>(micros()); };
   deps.worker = this->worker_.get();
-  deps.pulse_memory_bytes = this->pulse_budget_;
+  deps.pulse_memory_bytes = pulse_budget;
   deps.present_table = this->present_table_.get();
-  this->screen_ = std::make_unique<hm::ui::Screen>(
-      this->lvgl_->get_screen_active(), this->pipeline_->config(), &this->heat_dsc_, deps);
-  this->screen_->set_frames_deferred(this->presenting_);
-  this->screen_->set_pulse_mode(this->pulse_mode_);
-  this->screen_->set_sprite_builds_paused(this->sprites_paused_);
+  auto screen = std::make_unique<hm::ui::Screen>(this->lvgl_->get_screen_active(),
+                                                 this->pipeline_->config(), &this->heat_dsc_, deps);
+  screen->set_frames_deferred(this->presenting_);
+  screen->set_pulse_mode(this->pulse_mode_);
+  screen->set_sprite_builds_paused(this->sprites_paused_);
+  return screen;
 }
 
 // The theme follows the sun (D-084): a full rebuild, never a palette swap, since everything baked
 // (the map bake, heat images, sprite frames, graphs, round photos, widget styles) is in the old
-// colours. On the main loop, outside any LVGL callback. The order is what makes it safe:
-//   1. every piece out of the present table, so from here on the presenter task pushes nothing
-//      (as when LVGL pauses, frame_slice_()); a push already in flight finishes under the bus
-//      lock before the revocation returns;
-//   2. the heat rebuild back from the worker: its row hook reads the Screen's bake, and it reads
-//      the theme's colours;
-//   3. the Screen destroyed: its sprite job is cancelled and collected, its LVGL timers and
-//      display callbacks removed, its tree deleted and every sprite, the bake and the graphs freed
-//      (one theme's memory at a time: the new Screen is built after, against the same budget);
-//   4. the theme selected, the heat colour tables rebuilt, every kept heat image forgotten;
-//   5. a new Screen, which shows the new background and widgets at once, hides the heat image
-//      until the shown layer is drawn again, and prepares its bake and sprites in loop() slices,
-//      as at boot.
+// colours. On the main loop, outside any LVGL callback. The steps and their order are
+// rebuild_in_theme()'s (theme_switch.h, host-tested): revoke every present-table piece, take the
+// heat rebuild back from the worker, destroy the Screen, select the theme and rebuild the heat
+// colour tables, build a new Screen against the boot's sprite budget. The new Screen shows the
+// new background and widgets at once, hides the heat image until the shown layer is drawn again,
+// and prepares its bake and sprites in loop() slices, as at boot.
 // UiState (layer, selected pin), readings and history live here and in the pipeline: kept.
 void HearthmapComponent::apply_theme_() {
   const hm::ui::theme::ThemeId want = this->theme_follow_.wanted();
   const uint32_t t0 = millis();
-  if (this->present_table_) this->present_table_->revoke_all();
-  this->pipeline_->quiesce();
-  this->screen_.reset();
-  if (!hm::ui::theme::select(want)) {
+  const bool selected = rebuild_in_theme(
+      want, this->present_table_.get(), *this->pipeline_, this->screen_, this->pulse_budget_,
+      [this](std::size_t budget) { return this->make_screen_(budget); },
+      [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
+  if (!selected) {
     // Only if a Screen were still alive: cannot happen here. Rebuilt in the old colours.
     ESP_LOGE(TAG, "theme: refused (a Screen is alive); staying %s", hm::ui::theme::current().name);
   }
-  this->pipeline_->set_palette(hm::ui::theme::current().heat_palette);
   this->style_status_();
-  this->make_screen_();
   if (this->present_table_ && this->present_table_->slots() == 0) {
     ESP_LOGW(TAG, "theme: no memory for the present table; frames are checked one by one");
   }
