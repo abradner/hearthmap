@@ -687,8 +687,9 @@ TEST_CASE("a takeover runs no map bake step while it is open; the bake resumes o
 }
 
 TEST_CASE("the takeover's close cross and the sidebar's chevron are drawn, the same on any font") {
-  // No font has "‹" and "×" on both the host (Montserrat) and the panel (ESPHome's own): the
-  // icons are lines. Their pixels are there whatever the fonts hold.
+  // The host and the panel use the same built-in Montserrat set (builtin_fonts(), D-083), whose
+  // glyphs are ASCII plus the degree sign: it has neither "‹" nor "×", so the icons are drawn
+  // as lines. Their pixels are there whatever the fonts hold.
   auto lit = [](Rig& rig, lv_obj_t* o) {
     rig.display.render();
     lv_area_t a;
