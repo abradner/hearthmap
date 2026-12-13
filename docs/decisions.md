@@ -1296,6 +1296,12 @@ its own `BulkMemory` (PSRAM if it has some, a bounded pool if not). **Not verifi
 panel:** everything here; the device soak is next. **Would change if:** core's working set takes
 an allocator (D-037 could then go), or ESP-IDF registers the P4's PSRAM as DMA-capable.
 
+**Amended by D-085 (2026-12-13):** a refused rebuild of a unit still playing a complete set keeps
+that set (a ring piece is shared, so releasing it would hide several rings), counted as stale,
+and every refused unit a pulse needs is asked again 5 s later as well as at the next change under
+it; a kept set that draws a stopped pulse is released once a retry is refused too. D-085, "A
+refused buffer keeps the old set playing", has the rule.
+
 ### D-065 The component turns on esp-hosted's SDIO packet pool (provisional)
 
 **Question:** should the hosted link take its frames from a pool reserved at start-up rather
@@ -2472,11 +2478,22 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
 - **A refused buffer keeps the old set playing** (`starve()`): a piece is shared by every ring
   whose tile holds it, so freeing it on a refusal would hide all of them (per tile, a refusal
   hid one ring). A piece the port refuses that still plays a complete set it has not stepped
-  aside from keeps it: rings it was current for stay shown, a ring that started since waits as
-  for any rebuild, and the piece waits for the next change under it rather than asking again at
-  once (under steady pressure it would only be refused again). A piece with no such set (never
+  aside from keeps it: rings it was current for stay shown, and a ring that started since waits
+  as for any rebuild. **The rule for a kept set (review of PR 55):** it is stale (not what would
+  be built: a ring started or stopped, a room's colour or the map under it changed) and says so
+  (`PulseStats::stale_units`, the `stale` count on the `perf work` line); it is asked again
+  `kStarveRetryMs` (5 s) after the refusal while a pulse needs it, or sooner if something changes
+  under it, never at once (under steady pressure it would only be refused again); and if the
+  retry is refused too while the set draws a ring or room that has stopped, the piece is freed,
+  hiding the rings it is shared with until it is rebuilt (a ring appears whole), rather than
+  animate a pulse that is off. One refusal's worth (at most 5 s and a build) of a stopped ring's
+  arc is the price of not hiding its neighbours at the first refusal. The first version waited
+  only for a change under the piece: a stopped ring's arc could animate indefinitely, and a heat
+  change within the layer stayed stale the same way. A piece with no such set (never
   built, or hidden for another layer's colours) is freed as before, which hides only the rings
-  that need it. A refusal does not step the rate down: `need_at()` already fits the budget, so a
+  that need it, and is asked again on the same schedule. `verify_shown()` checks the rule: a
+  settled shown piece (not dirty, not being built, not refused) plays a set whose plan matches
+  what would be planned now, and none refused twice draws a stopped pulse. A refusal does not step the rate down: `need_at()` already fits the budget, so a
   refusal says the port holds less than the budget promised, which is the embedder's to see
   (`PulseStats::alloc_failures`, D-064's guard pauses builds). The kept set stays described by
   its own plan: a build plans into the job's own lists (reserved at construction), and a unit's
@@ -2488,7 +2505,12 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   a refused rebuild of a shared piece (both rings stay shown on the old set, then rebuilt at the
   next change; red when `starve()` frees it), a refused first build (only the starting ring
   waits), and "a refused rebuild leaves the playing set described by its own plan" (red before:
-  the started ring shown on the old frames, 6 frames unlike the per-tile composition).
+  the started ring shown on the old frames, 6 frames unlike the per-tile composition), and "a
+  refused rebuild after a ring stops is retried on time, and freed when refused again" (at once
+  the old set and ring 0 shown, stale counted, nothing pending; not asked before 5 s; given
+  memory then, rebuilt without ring 1 and equal to the per-tile composition; refused again,
+  freed with ring 0 hidden, then rebuilt after another 5 s: red with the retry removed and with
+  the freeing removed).
 - **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
   one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
   per pulsing room reaching it, at most 16 of each): the peak of a rebuild, exactly, with one

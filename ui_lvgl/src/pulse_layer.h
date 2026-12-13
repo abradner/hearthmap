@@ -25,7 +25,8 @@
 // Memory (D-064): the layer itself, every frame set, capture, table and the containers holding
 // them come from the embedder's memory port (hearthmap/ui/memory.h), never the default heap. A
 // buffer the port refuses fails that unit's preparation (counted in PulseStats::alloc_failures);
-// the unit waits for the next change under it, as after a failed capture.
+// the unit is asked again at the next change under it or kStarveRetryMs later, whichever is
+// first (starve(), D-085).
 #pragma once
 
 #include <array>
@@ -91,6 +92,10 @@ struct PulseStats {
   /// with all of them pulsing, the piece draws the top ring and the next ones in config order up
   /// to the limit, which the per-tile layer did not do the same way (D-085). Fixed per config.
   std::size_t crowded_pieces = 0;
+  /// Units playing a set kept after a refused rebuild, now (D-085): what they show is not what
+  /// would be built (a ring started or stopped, the map under them changed). Each is asked again
+  /// every PulseLayer::kStarveRetryMs; one drawing a stopped ring is freed after a second refusal.
+  std::size_t stale_units = 0;
 };
 
 /// One ring piece as the layer holds it now (PulseLayer::piece_view(), for tests and tools).
@@ -129,6 +134,10 @@ class PulseLayer {
   /// Rings, and rooms, one unit composes at most (a keyline and a stroke each, in 32 layers):
   /// planned() lists no more, so no table is held for a pulse no frame would draw.
   static constexpr std::size_t kMaxComposed = 16;
+  /// A unit the memory port refused is asked again this long after the refusal while a pulse
+  /// needs it (D-085), not only when something changes under it: two captures and one request
+  /// per starved unit per period under steady pressure.
+  static constexpr std::uint32_t kStarveRetryMs = 5000;
   /// A room outline's opacity at each of its kCycleMs / kRoomStepMs steps: theme::kRoomPulseMinOpa
   /// -> 255 -> back on a cosine ease, (lo + (255 - lo) (1 - cos 2 pi s / 24) / 2 + 0.5) truncated.
   /// Committed as numbers, not computed: the float expression lands on a whole number at steps
@@ -331,6 +340,11 @@ class PulseLayer {
     bool captures_match = false;
     bool dirty = true;    ///< needs a capture and new frames
     bool hidden = false;  ///< step aside until new frames exist
+    /// The port refused a buffer for its last build (starve()): asked again at starved_at +
+    /// kStarveRetryMs while a pulse needs it, whether or not anything changes under it.
+    bool starved = false;
+    std::uint32_t starved_at = 0;  ///< lv_tick_get() at the refusal, or at the last retry
+    std::uint8_t refusals = 0;     ///< in a row, since a set it played was last what it needed
   };
   /// A pulse reaching a unit, and its table. The table is allocated when the unit's set is
   /// planned and freed once composing ends (collect_job()); the entry itself stays, naming the
@@ -506,6 +520,11 @@ class PulseLayer {
   void release(Tile& t);
   /// The memory port refused one of `t`'s buffers (D-064).
   void starve(Tile& t);
+  /// The unit's playing set draws a ring or room that does not pulse now (its plan names one).
+  bool draws_stopped(Tile& t);
+  /// Marks dirty every starved unit a pulse still needs whose retry time has come (tick()).
+  void retry_starved(std::uint32_t now_ms);
+  bool any_starved_ = false;  ///< some unit is starved: retry_starved() has work
   /// Renders what lies under `area` (with or without the pins that reach into it) into `out`.
   bool render_under(const lv_area_t& area, bool with_pins, std::uint16_t* out);
   /// Renders what lies under `t` (with or without the pins) into the staging buffer.

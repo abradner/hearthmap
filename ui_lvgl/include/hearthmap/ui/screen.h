@@ -128,6 +128,9 @@ struct PulseCounters {
   std::size_t ring_pieces = 0;       ///< ring pieces in the shown layer's cut (D-085)
   std::size_t ring_slivers = 0;      ///< of those, with a side of 8 px or less
   std::size_t crowded_pieces = 0;    ///< pieces more rings or rooms can reach than one composes
+  /// Sprite units playing a set kept after a refused rebuild, now (D-085): not what would be
+  /// built, asked again on a timer.
+  std::size_t stale_units = 0;
 };
 
 /// Raw pointers to the widgets, for tests and for embedders that want to restyle. Owned by the

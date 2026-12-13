@@ -855,6 +855,96 @@ TEST_CASE("ring pieces: a refused rebuild leaves the playing set described by it
   REQUIRE(set_bulk_memory(nullptr));
 }
 
+TEST_CASE(
+    "ring pieces: a refused rebuild after a ring stops is retried on time, and freed when refused "
+    "again rather than animate the stopped ring") {
+  // two_rings(), both pulsing. Ring 1 stops; a piece both tiles hold must be rebuilt without it,
+  // and the port refuses the new set. At once: the old set keeps playing (ring 0 stays shown;
+  // the piece still draws ring 1's arc), counted as stale, and nothing is asked again at once.
+  // kStarveRetryMs later it is asked again whether or not anything changed under it: given
+  // memory, it is rebuilt without ring 1; refused again, it is freed (ring 0 waits for it,
+  // hidden) rather than animate a ring that is off, and is asked again after another period.
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    const Scene s = two_rings();
+    Fixture f(s, kMuch);
+    std::uint32_t t = 10000;
+    f.display.set_time_ms(t);
+    f.start(s);
+    REQUIRE(f.stats().rings_shown == 2U);
+    std::size_t shared = f.layer->piece_count();
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      if (f.layer->piece_view(i).cover.size() == 2U) shared = i;
+    }
+    REQUIRE(shared < f.layer->piece_count());
+    const PulsePieceView v = f.layer->piece_view(shared);
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    mem.bytes = (px * v.count + 32U + w) * 2U;
+    mem.armed = true;
+    f.layer->set_ring(1, false);
+    f.settle();
+    const char* why = "";
+    auto verified = [&f, &why]() { return f.layer->verify_shown(&why); };
+    REQUIRE(mem.refused >= 1U);
+    CHECK(f.layer->piece_view(shared).shown);
+    CHECK(f.layer->piece_view(shared).frames == v.frames);  // the old set, ring 1's arc in it
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    CHECK(f.stats().stale_units >= 1U);
+    CHECK_FALSE(f.layer->pending());
+    CHECK(verified());
+    INFO(why);
+    // Not asked again before its time.
+    t += PulseLayer::kStarveRetryMs - PulseLayer::kTickMs;
+    f.display.set_time_ms(t);
+    f.layer->tick(t);
+    CHECK_FALSE(f.layer->pending());
+    t += PulseLayer::kTickMs;
+    SUBCASE("the retry has memory: rebuilt without the stopped ring") {
+      mem.armed = false;
+      f.display.set_time_ms(t);
+      f.layer->tick(t);
+      CHECK(f.layer->pending());
+      f.settle();
+      CHECK(f.layer->piece_view(shared).shown);
+      CHECK(f.layer->piece_view(shared).frames != v.frames);
+      CHECK(f.stats().stale_units == 0U);
+      CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+      std::size_t bad = 0;
+      CHECK(compare_with_tiles(f, {0}, bad) > 0U);
+      CHECK(bad == 0U);
+      CHECK(verified());
+    }
+    SUBCASE("the retry is refused too: freed, then rebuilt once memory comes back") {
+      const std::size_t refused = mem.refused;
+      f.display.set_time_ms(t);
+      f.layer->tick(t);
+      CHECK(f.layer->pending());
+      f.settle();
+      CHECK(mem.refused > refused);
+      CHECK_FALSE(f.layer->piece_view(shared).shown);  // no stopped ring animated
+      CHECK(f.layer->piece_view(shared).frames == nullptr);
+      CHECK(lv_obj_is_hidden(f.layer->ring_objects()[0]));  // it waits for the piece, whole
+      CHECK(f.stats().stale_units == 0U);
+      CHECK_FALSE(f.layer->pending());
+      CHECK(verified());
+      mem.armed = false;
+      t += PulseLayer::kStarveRetryMs;
+      f.display.set_time_ms(t);
+      f.layer->tick(t);
+      f.settle();
+      CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+      std::size_t bad = 0;
+      CHECK(compare_with_tiles(f, {0}, bad) > 0U);
+      CHECK(bad == 0U);
+      CHECK(verified());
+    }
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("ring pieces: a refused first build of a piece hides only the rings that need it") {
   // Ring 2 of three_rings() starts while 0 and 1 show; a piece only ring 2's tile holds is
   // refused its first set. Ring 2 cannot show (a ring appears whole); 0 and 1 stay shown.

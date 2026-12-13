@@ -829,6 +829,8 @@ void PulseLayer::release(Tile& t) {
   t.shown_index = -1;
   t.dirty = true;
   t.hidden = false;
+  t.starved = false;
+  t.refusals = 0;
   (void)drop_due(t);
 }
 
@@ -1252,7 +1254,7 @@ bool PulseLayer::render_under(const lv_area_t& area, bool with_pins, std::uint16
 bool PulseLayer::capture(Tile& t, bool with_pins) {
   const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
   // Refused at construction (or since): asked again here, on the main loop; refused again, the
-  // unit waits for the next change under it (D-064).
+  // unit starves (starve(): asked again later, D-064, D-085).
   if (!ensure_staging() || staging_px_ < px) {
     starve(t);
     return false;
@@ -1842,6 +1844,8 @@ void PulseLayer::finish_job() {
   t.captures_match = true;
   reset_job();
   t.hidden = false;
+  t.starved = false;
+  t.refusals = 0;
   // Planned from the rings' state now: nothing that changed it since let the set be adopted
   // (a ring it holds or reaches starting or stopping drops the job, mark_ring_neighbours()).
   if (RingPiece* p = piece_of(&t)) mark_current(*p);
@@ -1862,25 +1866,72 @@ void PulseLayer::finish_job() {
   }
 }
 
-void PulseLayer::starve(Tile& t) {
-  // The port refused a buffer for this unit. It waits for the next change under it rather than
-  // asking again at once (under steady pressure that would refuse again every step).
-  ++stats_.alloc_failures;
-  if (t.shown.complete && t.shown.count > 0 && !t.hidden) {
-    // A complete set plays and may go on playing (the map under it is the same layer's, not
-    // stepped aside for): it keeps playing (D-085). A ring piece is shared by every ring whose
-    // tile holds it, so freeing it would hide them all; kept, a ring it was current for stays
-    // shown with the frames it had, and a ring it is not current for (one that started or
-    // stopped since) waits as it would for any rebuild. Its captures may be newer than the set
-    // now, so they no longer vouch for it (D-071). A set that has stepped aside (another
-    // layer's colours under it) is of no use and goes, as before.
-    t.captures_match = false;
-    t.dirty = false;
-    return;
+bool PulseLayer::draws_stopped(Tile& t) {
+  // The unit's lists name the pulses its playing set was planned with (collect_job()).
+  auto room_off = [this](const RoomRef& ref) {
+    return !(rooms_[ref.room].on && rooms_[ref.room].allocated);
+  };
+  if (const RingPiece* p = piece_of(&t)) {
+    for (const RingRef& ref : p->rings) {
+      const Ring& r = rings_[ref.ring];
+      if (!(r.on && r.allocated && r.in_cut)) return true;
+    }
+    return std::any_of(p->rooms.begin(), p->rooms.end(), room_off);
   }
-  release(t);
+  if (const Cell* c = cell_of(&t)) return std::any_of(c->refs.begin(), c->refs.end(), room_off);
+  return false;
+}
+
+void PulseLayer::starve(Tile& t) {
+  // The port refused a buffer for this unit. It is asked again kStarveRetryMs later while a
+  // pulse needs it (retry_starved()), or sooner if something changes under it, not at once
+  // (under steady pressure that would refuse again every step).
+  ++stats_.alloc_failures;
+  const std::uint8_t refusals =
+      t.refusals < 255U ? static_cast<std::uint8_t>(t.refusals + 1U) : t.refusals;
+  // A complete set plays and may go on playing (the map under it is the same layer's, not
+  // stepped aside for): it keeps playing (D-085). A ring piece is shared by every ring whose
+  // tile holds it, so freeing it would hide them all; kept, a ring it was current for stays
+  // shown with the frames it had, and a ring it is not current for (one that started since)
+  // waits as it would for any rebuild. But a kept set that draws a ring or room that has
+  // stopped shows a pulse that is off: allowed until one retry has been refused too, then the
+  // unit is freed (the rings it is shared with wait for it, hidden) rather than animate a
+  // stopped pulse indefinitely. A set that has stepped aside (another layer's colours under
+  // it) is of no use and goes, as before.
+  const bool keep =
+      t.shown.complete && t.shown.count > 0 && !t.hidden && !(refusals > 1U && draws_stopped(t));
+  if (!keep) {
+    release(t);
+    update_visibility();
+  }
+  // Its captures may be newer than the set now, so they no longer vouch for it (D-071).
+  t.captures_match = false;
   t.dirty = false;
-  update_visibility();
+  t.starved = true;
+  t.starved_at = lv_tick_get();
+  t.refusals = refusals;
+  any_starved_ = true;
+}
+
+void PulseLayer::retry_starved(std::uint32_t now_ms) {
+  if (!any_starved_) return;
+  bool left = false;
+  auto retry = [&left, now_ms](Tile& t, bool needed) {
+    if (!t.starved) return;
+    if (!needed) {
+      // No pulse needs it any more: nothing to ask for (its set, if any, goes with the pulse).
+      t.starved = false;
+      t.refusals = 0;
+      return;
+    }
+    left = true;
+    if (now_ms - t.starved_at < kStarveRetryMs) return;
+    t.dirty = true;  // asked again: rebuilt, kept as unchanged, or starved again
+    t.starved_at = now_ms;
+  };
+  for (RingPiece& p : pieces_) retry(p.t, piece_live(p));
+  for (Cell& c : cells_) retry(c.t, cell_live(c));
+  any_starved_ = left;
 }
 
 void PulseLayer::set_suspended(bool suspended) {
@@ -2025,6 +2076,7 @@ bool PulseLayer::unchanged(Tile& t) const {
 
 void PulseLayer::tick(std::uint32_t now_ms) {
   if (!alive_ || veiled_ || suspended_) return;
+  retry_starved(lv_tick_get());  // the real clock, also when frozen
   if (frozen_) now_ms = 0;
   if (restart_dropped_accounting_) {
     restart_dropped_accounting_ = false;
@@ -2270,6 +2322,17 @@ bool PulseLayer::verify_shown(const char** why) {
       bool any = false;
       for (std::size_t j : p.cover) any = any || rings_[j].vis;
       if (!any) return fail("a ring piece is shown with no shown ring's tile holding it");
+      // Settled (nothing to rebuild, nothing being built, not refused memory), it plays the set
+      // that would be planned now: its plan, which names the playing set's pulses, matches.
+      if (!p.t.dirty && job_.tile != &p.t && !p.t.starved && !plan_matches(p)) {
+        return fail("a settled ring piece plays a set planned for other pulses");
+      }
+      // Refused memory, it may play an older set, but never draws a stopped pulse after a retry
+      // was refused too (starve()).
+      if (!p.t.dirty && job_.tile != &p.t && p.t.starved && p.t.refusals > 1U &&
+          draws_stopped(p.t)) {
+        return fail("a ring piece refused twice still draws a pulse that has stopped");
+      }
     }
   }
   for (std::size_t i = 0; i < rings_.size(); ++i) {
@@ -2494,6 +2557,9 @@ PulseStats PulseLayer::stats() const {
   for (const Room& room : rooms_) {
     s.rooms_animated += (room.on && room.allocated && room_ready(room)) ? 1U : 0U;
   }
+  auto stale = [](const Tile& t) { return t.starved && t.shown.complete && t.shown.count > 0; };
+  for (const RingPiece& p : pieces_) s.stale_units += stale(p.t) ? 1U : 0U;
+  for (const Cell& c : cells_) s.stale_units += stale(c.t) ? 1U : 0U;
   return s;
 }
 

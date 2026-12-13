@@ -3282,10 +3282,13 @@ namespace {
 /// The system heap, refusing allocations of exactly `size` bytes while armed.
 struct RefuseSize final : BulkMemory {
   std::size_t size = 0;
+  /// 0: any; otherwise only allocations of this alignment (alignof(std::uint16_t): a pixel
+  /// buffer, never a container whose element size happens to give the same bytes).
+  std::size_t align_only = 0;
   bool armed = false;
   std::uint32_t refused = 0;
   void* allocate(std::size_t bytes, std::size_t align) override {
-    if (armed && bytes == size) {
+    if (armed && bytes == size && (align_only == 0 || align == align_only)) {
       ++refused;
       return nullptr;
     }
@@ -3330,6 +3333,9 @@ TEST_CASE("staging the port refused at start-up is asked for again at the next c
   const std::size_t largest = largest_tile_px(test::small_config());
   RefuseSize mem;
   mem.size = largest * sizeof(std::uint16_t);
+  // Pixel buffers only: the layer's list of outline cells came to the same byte count once a
+  // cell grew by eight bytes (review of PR 55), and refusing a container aborts (memory.h).
+  mem.align_only = alignof(std::uint16_t);
   REQUIRE(set_bulk_memory(&mem));
   {
     mem.armed = true;  // only while the Screen (and its pulse layer) is built
