@@ -169,7 +169,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 #endif
 #ifdef HEARTHMAP_FEEDBACK
   void feedback_press_(uint32_t now_ms, bool connected);
-  void feedback_commit_(const hm::FeedbackCommit& commit);
+  void feedback_commit_(const hm::FeedbackCommit& commit, uint32_t now_ms);
   void feedback_follow_(uint32_t now_ms, bool connected);
   std::optional<std::size_t> selected_index_() const;
 #endif

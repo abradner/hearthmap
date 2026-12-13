@@ -57,6 +57,12 @@ class FeedbackButton {
   /// exactly it has). Call it every pass; it returns each commit once.
   std::optional<FeedbackCommit> tick(std::uint32_t now_ms, bool can_record);
 
+  /// The embedder could not send the commit it was asked to record for `pin` (the record did not
+  /// format, or its entities are missing): the button says "Not saved" rather than "Saved", and
+  /// the press is not remembered for the debounce. The button changes only while `pin`'s
+  /// "Saved" is showing.
+  void not_recorded(std::size_t pin, std::uint32_t now_ms);
+
   /// What `pin`'s button shows at `now_ms`.
   FeedbackPhase phase(std::size_t pin, std::uint32_t now_ms) const;
 

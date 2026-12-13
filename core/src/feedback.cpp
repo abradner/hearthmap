@@ -72,6 +72,15 @@ std::optional<FeedbackCommit> FeedbackButton::tick(std::uint32_t now_ms, bool ca
   return commit(pin, now_ms, can_record);
 }
 
+void FeedbackButton::not_recorded(std::size_t pin, std::uint32_t now_ms) {
+  for (Saved& s : saved_) {
+    if (s.used && s.pin == pin) s.used = false;  // nothing was sent: no debounce
+  }
+  if (shown_ && shown_->pin == pin && shown_->phase == FeedbackPhase::Saved) {
+    shown_ = Shown{pin, FeedbackPhase::NotSaved, now_ms};
+  }
+}
+
 FeedbackPhase FeedbackButton::phase(std::size_t pin, std::uint32_t now_ms) const {
   if (pending_ && pending_->pin == pin) return FeedbackPhase::Noted;
   if (shown_ && shown_->pin == pin && since(now_ms, shown_->at) < kFeedbackResultMs) {

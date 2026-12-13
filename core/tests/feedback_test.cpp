@@ -68,6 +68,28 @@ TEST_CASE("feedback: not connected when it would commit: Not saved, nothing reco
   CHECK(again->record);
 }
 
+TEST_CASE("feedback: a commit the embedder could not send says Not saved, and is not debounced") {
+  // Connected, so the commit asks to be recorded, but the record could not be sent (it did not
+  // format, or an entity is missing): the embedder says so, and the button must not say Saved.
+  FeedbackButton b;
+  b.press(kBasil, kT, true);
+  const std::optional<FeedbackCommit> c = b.tick(kT + kFeedbackUndoMs, true);
+  REQUIRE(c);
+  REQUIRE(c->record);
+  b.not_recorded(kBasil, kT + kFeedbackUndoMs);
+  CHECK(b.phase(kBasil, kT + kFeedbackUndoMs) == FeedbackPhase::NotSaved);
+  CHECK(b.phase(kBasil, kT + kFeedbackUndoMs + kFeedbackResultMs) == FeedbackPhase::Idle);
+  // Nothing was sent, so the next press is a real one, not "Saved" again.
+  CHECK_FALSE(b.press(kBasil, kT + kFeedbackUndoMs + 1000, true));
+  CHECK(b.phase(kBasil, kT + kFeedbackUndoMs + 1000) == FeedbackPhase::Noted);
+  // A not_recorded() for another pin, or with nothing shown, changes nothing.
+  FeedbackButton other;
+  other.press(kFern, kT, true);
+  REQUIRE(other.tick(kT + kFeedbackUndoMs, true));
+  other.not_recorded(kBasil, kT + kFeedbackUndoMs);
+  CHECK(other.phase(kFern, kT + kFeedbackUndoMs) == FeedbackPhase::Saved);
+}
+
 TEST_CASE("feedback: a second saved press for the same plant within 5 minutes is ignored") {
   FeedbackButton b;
   b.press(kBasil, kT, true);

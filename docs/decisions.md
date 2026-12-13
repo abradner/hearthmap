@@ -2430,7 +2430,9 @@ watered" (to fit 312 px); the main value and verdict are E's. (5) **The button**
 (`core/include/hearthmap/feedback.h`, `FeedbackButton`, pure, an injected millisecond clock):
 "Wrong?"; a press shows "Noted, undo" for 5 s, a second tap undoes it; then the press is
 committed: recorded and "Saved" when the embedder can record (Home Assistant connected), "Not
-saved" otherwise, never pretending. A press on a plant saved under 5 minutes ago is not recorded
+saved" otherwise, never pretending: also when connected but nothing was sent (the record did not
+format, or an entity is missing; `FeedbackButton::not_recorded()`, review round 1), which also
+leaves the plant out of the debounce. A press on a plant saved under 5 minutes ago is not recorded
 again ("Saved"); a press on another plant commits the pending one at once. Plant and soil pins
 only (`show_feedback()`; the view model carries `detail_feedback`, cleared by every build, so an
 embedder that does not offer it shows no button). Touch routing: `Touch::detail_feedback` sends

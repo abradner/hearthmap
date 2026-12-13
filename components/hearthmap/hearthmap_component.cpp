@@ -842,7 +842,7 @@ void HearthmapComponent::feedback_press_(uint32_t now_ms, bool connected) {
                                                  *pin, stamp, record, sizeof record);
   if (const std::optional<hm::FeedbackCommit> earlier =
           this->feedback_.press(*pin, now_ms, connected)) {
-    this->feedback_commit_(*earlier);  // another plant's press, cut short
+    this->feedback_commit_(*earlier, now_ms);  // another plant's press, cut short
   }
   if (this->feedback_.phase(*pin, now_ms) == hm::FeedbackPhase::Noted) {
     ++this->feedback_seq_;
@@ -854,7 +854,7 @@ void HearthmapComponent::feedback_press_(uint32_t now_ms, bool connected) {
   }
 }
 
-void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit) {
+void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit, uint32_t now_ms) {
   const bool held = this->feedback_held_ && this->feedback_pin_ == commit.pin;
   if (held) this->feedback_held_ = false;
   if (!commit.record) {
@@ -862,6 +862,8 @@ void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit) {
     return;
   }
   if (!held || this->feedback_event_ == nullptr || this->feedback_detail_ == nullptr) {
+    // Nothing is sent, so the button must not say "Saved".
+    this->feedback_.not_recorded(commit.pin, now_ms);
     ESP_LOGW(TAG, "feedback not saved: no record for it");
     return;
   }
@@ -876,7 +878,7 @@ void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit) {
 
 void HearthmapComponent::feedback_follow_(uint32_t now_ms, bool connected) {
   if (const std::optional<hm::FeedbackCommit> due = this->feedback_.tick(now_ms, connected)) {
-    this->feedback_commit_(*due);
+    this->feedback_commit_(*due, now_ms);
   }
   // What the open detail's button should show now: a change (Noted, Saved, back to Wrong?) is
   // drawn at once rather than at the next refresh.
