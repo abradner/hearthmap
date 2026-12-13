@@ -148,7 +148,8 @@ class PulseLayer {
   void set_paused(bool paused);
   /// Suspended: the map is not on screen (a takeover covers the whole canvas, D-083). tick()
   /// chooses no frame and invalidates nothing, prepare_step() captures, composes and adopts
-  /// nothing (a set out on the worker stays out), and the frames already listed are dropped.
+  /// nothing, a set being built is dropped (one out on the worker is asked to stop, as by
+  /// set_paused(), and collected after the resume), and the frames already listed are dropped.
   /// Resumed, the next tick shows each tile the frame the clock says, with no catch-up.
   void set_suspended(bool suspended);
   bool suspended() const { return suspended_; }

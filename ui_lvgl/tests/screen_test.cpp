@@ -2061,6 +2061,47 @@ TEST_CASE("a set whose tile changes while it is out is discarded, never adopted"
   CHECK(ok);
 }
 
+TEST_CASE("a sprite job out on the worker when a takeover opens is cancelled, not finished") {
+  // D-083: nothing is composed under a takeover. A job already handed to the worker is asked to
+  // stop when the takeover opens (as a pause does), comes back unfinished after the close, is
+  // discarded, and the tile is built again from fresh captures.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  ManualWorker worker;
+  Rig rig(c, 64U * 1024U * 1024U, 1, &worker);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  for (int i = 0; i < 1000 && !rig.screen->bake_ready(); ++i) (void)rig.screen->prepare_step();
+  REQUIRE(rig.screen->bake_ready());
+  rig.screen->update(vm, rig.header, 1000);
+  for (int i = 0; i < 4 && !worker.busy(WorkLane::Sprites); ++i) (void)rig.screen->prepare_step();
+  REQUIRE(worker.busy(WorkLane::Sprites));  // out: the worker has it
+  ViewModel open = vm;
+  OverlayView ov;
+  ov.pin_index = 1;
+  open.overlay = ov;
+  rig.screen->update(open, rig.header, 1000);
+  const Worker::Stats before = worker.stats();
+  worker.run_all();  // the worker's turn, under the takeover
+  CHECK(worker.stats().cancelled == before.cancelled + 1);
+  CHECK(worker.stats().completed == before.completed);
+  rig.screen->update(vm, rig.header, 1000);  // closed
+  PulseCounters p = rig.screen->pulse_counters();
+  for (int i = 0; i < 400 && p.rings_shown == 0; ++i) {
+    (void)rig.screen->prepare_step();
+    worker.run_all();
+    p = rig.screen->pulse_counters();
+  }
+  CHECK(p.sets_discarded == 1);
+  CHECK(p.sets_built == 1);
+  CHECK(p.rings_shown == 1);
+  const char* why = "";
+  const bool ok = rig.screen->verify_pulse_frames(&why);
+  INFO(std::string(why));
+  CHECK(ok);
+}
+
 TEST_CASE("pulse sprites stay inside their memory budget while frames are recomposed") {
   // The old set keeps playing while its replacement is composed: both must fit, at every budget.
   for (std::size_t budget : {256U * 1024U, 400U * 1024U, 700U * 1024U, 1200U * 1024U}) {

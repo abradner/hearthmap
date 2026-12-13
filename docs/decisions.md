@@ -2233,7 +2233,10 @@ every admitted piece itself, without LVGL's events", red without it. The card's 
 revokes too, in every mode since D-082's FULL-mode amendment; the takeover does not rely on
 it.) The pulse
 layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
-or adopted, frames already listed dropped); `Screen::prepare_step()` and `show_due_frames()`
+or adopted, frames already listed dropped; a set already out on the worker is asked to stop, as
+a pause does, and is discarded after the close: screen test "a sprite job out on the worker when
+a takeover opens is cancelled, not finished", red without it, when the job ran to its end under
+the takeover); `Screen::prepare_step()` and `show_due_frames()`
 return at once. Closing shows the container again and resumes the pulses at the frame the clock
 says; each piece is checked and admitted afresh (one round of checks, as after any full
 repaint). **Measured on the host** (`present_table_test.cpp` "takeover: while it covers the map

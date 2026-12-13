@@ -1481,6 +1481,12 @@ void PulseLayer::set_suspended(bool suspended) {
   // Resumed, the frame boundaries of the suspension are not frames dropped: the next tick
   // restarts the accounting from its own time.
   if (suspended_ && !suspended) restart_dropped_accounting_ = true;
+  if (suspended && !suspended_ && job_.tile != nullptr) {
+    // Nothing is composed while suspended: the set being built is given back (a job out on the
+    // worker is asked to stop and is collected after the resume) and built again afterwards.
+    job_.tile->dirty = true;
+    drop_job(job_.tile);
+  }
   suspended_ = suspended;
   if (suspended) due_.clear();
 }

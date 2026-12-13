@@ -368,8 +368,8 @@ struct Screen::Impl {
   /// A takeover covers the whole canvas while it is open, so nothing under it is drawn, checked,
   /// pushed, built or invalidated (D-083): everything but the card is hidden (LVGL then
   /// invalidates and draws none of it, whatever changes there), and the pulse layer is suspended
-  /// (no frame chosen, nothing captured, composed or adopted).
-  /// The present table is revoked here, so the player pushes nothing from the moment the
+  /// (no frame chosen, nothing captured, composed or adopted, a job out on the worker asked to
+  /// stop). The present table is revoked here, so the player pushes nothing from the moment the
   /// takeover opens. This is the takeover's own guarantee: the card's invalidation also revokes
   /// (D-082's display callbacks), but only if LVGL sends an event for it, which depends on the
   /// render mode and on invalidation being enabled (an earlier version relied on it and was
