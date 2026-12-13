@@ -584,26 +584,38 @@ TEST_CASE("daylight saving: the plateau comes from the right local hours on the 
   CHECK(m.windows[0].end - m.windows[0].start == 4 * kHour + 1800);
 }
 
-TEST_CASE("judge_on_effective re-judges a fresh moisture assessment, and nothing else") {
+TEST_CASE("judge_on_effective re-judges a fresh, dry moisture assessment, and nothing else") {
   Config c = flat_config();
   const Pin& basil = c.pins[pin_index(c, "plant_basil")];
   Readings r;
   r.by_entity["sensor.example_basil_moisture"] = value_reading(5.5, kFlatNow, "%");  // 10 %
-  Assessment a = *assess(c, basil, Role::Moisture, r, kFlatNow);
-  REQUIRE(a.severity == Severity::Warn);
-  judge_on_effective(c, a, 0.5);
+  const Assessment dry = *assess(c, basil, Role::Moisture, r, kFlatNow);
+  REQUIRE(dry.severity == Severity::Warn);
+  Assessment a = dry;
+  CHECK(judge_on_effective(c, a, 0.5));
   CHECK(*a.value == doctest::Approx(0.5));
   CHECK(a.severity == Severity::Ok);
   CHECK(*a.raw == doctest::Approx(5.5));  // the raw reading is kept
-  judge_on_effective(c, a, 0.05);
-  CHECK(a.severity == Severity::Danger);
+  a = dry;
+  CHECK(judge_on_effective(c, a, 0.05));  // drier than the live reading: the live reading stands
+  CHECK(*a.value == doctest::Approx(*dry.value));
+  CHECK(a.severity == Severity::Warn);
   // A disabled soil layer is not judged (D-020), as assess() does.
   c.layers[index_of(Layer::Soil)].enabled = false;
-  judge_on_effective(c, a, 0.05);
+  a = dry;
+  judge_on_effective(c, a, 0.5);
   CHECK(a.severity == Severity::Ok);
+  c.layers[index_of(Layer::Soil)].enabled = true;
+  // A live reading inside the happy range is left as it is (the wet side is the live reading's).
+  r.by_entity["sensor.example_basil_moisture"] = value_reading(30.0, kFlatNow, "%");
+  Assessment fine = *assess(c, basil, Role::Moisture, r, kFlatNow);
+  const Assessment before = fine;
+  CHECK_FALSE(judge_on_effective(c, fine, 0.99));
+  CHECK(*fine.value == doctest::Approx(*before.value));
+  CHECK(fine.severity == before.severity);
   // Stale stays stale.
   Assessment stale = *assess(c, basil, Role::Moisture, Readings{}, kFlatNow);
-  judge_on_effective(c, stale, 0.5);
+  CHECK_FALSE(judge_on_effective(c, stale, 0.5));
   CHECK(stale.severity == Severity::Stale);
   CHECK_FALSE(stale.value);
 }
@@ -778,4 +790,49 @@ TEST_CASE("after the clock steps back, buckets ahead of now are not looked at") 
   pot.ring.advance(at(3, 14));
   REQUIRE(*pot.ring.present_bucket() == at(3, 16) / kBucket);
   CHECK_FALSE(judge(pot, at(3, 14), 0.20).watered_today);
+}
+
+TEST_CASE("the rule is about the dry side: a wet night never makes a pot in range read too wet") {
+  // Basil (happy up to 90 %): 95 % every night (too wet), 80 % live at 15:00 (in range).
+  Flat f(0.95, 0.15, 0.80);
+  f.c.pins[f.basil].calibration->happy_max = 90.0;
+  REQUIRE(f.build(SoilRule::Raw, std::string("plant_basil")).pins[f.basil].primary.band);
+  const ViewModel raw = f.build(SoilRule::Raw);
+  REQUIRE(raw.pins[f.basil].primary.severity == Severity::Ok);  // the live reading is fine
+  const ViewModel vm = f.build(SoilRule::Plateau);
+  const PinView& basil = vm.pins[f.basil];
+  REQUIRE(basil.soil);
+  CHECK(basil.primary.severity == Severity::Ok);
+  CHECK(*basil.primary.value == doctest::Approx(0.20));  // judged and shown on the live 80 %
+  CHECK_FALSE(basil.soil->from_plateau);
+  CHECK(*basil.soil->effective == doctest::Approx(0.80));
+  const std::size_t kitchen = room_index(f.c, "kitchen");
+  CHECK(vm.rooms[kitchen].pulse == Severity::Ok);
+}
+
+TEST_CASE("the rule is about the dry side: a live reading too wet is judged as it is") {
+  // Basil (happy up to 90 %): 50 % every night, 97 % live (just watered, too wet): judged wet.
+  Flat f(0.50, 0.0, 0.97);
+  f.c.pins[f.basil].calibration->happy_max = 90.0;
+  const ViewModel raw = f.build(SoilRule::Raw);
+  const Severity wet = raw.pins[f.basil].primary.severity;
+  REQUIRE(wet != Severity::Ok);  // positive control: the band calls 97 % too wet
+  const ViewModel vm = f.build(SoilRule::Plateau);
+  CHECK(vm.pins[f.basil].primary.severity == wet);
+  CHECK(*vm.pins[f.basil].primary.value == doctest::Approx(0.03));
+}
+
+TEST_CASE("the rule is about the dry side: a dry live reading after a too-wet night reads ok") {
+  // Basil: 95 % every night, 10 % live: the plateau lifts the dry verdict, but only to the top of
+  // the happy range (90 %), never into "too wet".
+  Flat f(0.95, 0.15, 0.10);
+  f.c.pins[f.basil].calibration->happy_max = 90.0;
+  const ViewModel raw = f.build(SoilRule::Raw);
+  REQUIRE(raw.pins[f.basil].primary.severity != Severity::Ok);  // dry on the live reading
+  const ViewModel vm = f.build(SoilRule::Plateau);
+  const PinView& basil = vm.pins[f.basil];
+  CHECK(basil.primary.severity == Severity::Ok);
+  REQUIRE(basil.primary.band);
+  CHECK(*basil.primary.value == doctest::Approx(basil.primary.band->comfort_min));
+  CHECK(basil.soil->from_plateau);
 }

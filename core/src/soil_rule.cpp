@@ -135,12 +135,20 @@ SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
   return r;
 }
 
-void judge_on_effective(const Config& config, Assessment& moisture, double effective) {
-  if (moisture.freshness != Freshness::Fresh || !moisture.band || !moisture.value) return;
-  moisture.value = 1.0 - std::clamp(effective, 0.0, 1.0);
+bool judge_on_effective(const Config& config, Assessment& moisture, double effective) {
+  if (moisture.freshness != Freshness::Fresh || !moisture.band || !moisture.value) return false;
+  const Band& band = *moisture.band;
+  const double live_thirst = *moisture.value;
+  // The dry side only: a live reading inside or wetter than the happy range is judged as it is.
+  if (!(live_thirst > band.comfort_max)) return false;
+  // Lifted towards E, but never past the happy range's wet end (and never below the live
+  // reading): the plateau cannot make a pot read too wet.
+  const double e = std::clamp(effective, 0.0, 1.0);
+  const double thirst = std::clamp(1.0 - e, band.comfort_min, live_thirst);
+  moisture.value = thirst;
   // As assess(): a disabled layer is not judged (D-020); moisture has no outdoor exemption.
-  moisture.severity =
-      config.layer(Layer::Soil).enabled ? classify(*moisture.band, *moisture.value) : Severity::Ok;
+  moisture.severity = config.layer(Layer::Soil).enabled ? classify(band, thirst) : Severity::Ok;
+  return true;
 }
 
 }  // namespace hearthmap

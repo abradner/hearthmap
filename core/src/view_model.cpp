@@ -54,8 +54,10 @@ Assessment missing_assessment(Role role) {
 
 // The pilot soil rule (soil_rule.h, D-086) for pin `index`, whose primary assessment is `a`:
 // nullopt with the Raw rule or for a pin that is not a pot; otherwise the rule's result, and `a`
-// re-judged on the effective moisture when that came from the plateau (otherwise it is the live
-// reading, and `a` is left exactly as assess() made it).
+// re-judged on the effective moisture when that came from the plateau and the live reading is on
+// the dry side (judge_on_effective()); the result's `effective` and `from_plateau` then say what
+// `a` was judged on. Otherwise `a` is left exactly as assess() made it, and `effective` is the
+// live reading.
 std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t index, Assessment& a,
                                              Timestamp now, const HistorySource& source) {
   if (config.soil.rule != SoilRule::Plateau || a.role != Role::Moisture) return std::nullopt;
@@ -66,9 +68,16 @@ std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t i
   std::optional<double> live;
   if (a.freshness == Freshness::Fresh && a.value) live = 1.0 - *a.value;
   const double span = std::fabs(pin.calibration->wet - pin.calibration->dry);
-  const SoilRuleResult r =
+  SoilRuleResult r =
       plateau_rule(ring != nullptr ? *ring : HistoryRing{}, live, source.mornings, now, span);
-  if (r.from_plateau && r.effective) judge_on_effective(config, a, *r.effective);
+  // The plateau lifts a dry-side verdict only (judge_on_effective()); otherwise the pot is
+  // judged, and shown, on its live reading.
+  if (r.from_plateau && r.effective && judge_on_effective(config, a, *r.effective)) {
+    r.effective = 1.0 - *a.value;
+  } else {
+    r.from_plateau = false;
+    r.effective = r.live;
+  }
   return r;
 }
 

@@ -2395,7 +2395,12 @@ fields turned into an offset, `components/hearthmap/local_offset.h`, host-tested
 uses a fixed offset. No windows (the panel's clock not valid yet): no P, the live reading is
 judged. A stale reading stays stale (E is not computed). (3) **Where it applies:**
 `build_view_model()` re-judges each pot's primary assessment on E (`PinView::soil` carries the
-rule's result), so the badge, the ring, the room's pulse, the HUD and its order, the detail's
+rule's result), **on the dry side only** (`judge_on_effective()`): only when the live reading is
+drier than the happy range, and then never wetter than the happy range's wet end. A pot whose
+live reading is in range or too wet is judged, and shown, on that reading: the rule is about
+afternoons that read falsely dry, and a too-wet night must not call a pot in range "too wet" all
+afternoon (review round 1 found exactly that: last night 95 % above `happy_max` 90 %, live 80 %,
+judged too wet, the room pulsing, the record `verdict=wet`). So the badge, the ring, the room's pulse, the HUD and its order, the detail's
 moisture row and verdict all follow it; `heat_samples()` takes the same `HistorySource`, so the
 room's soil colour does too. Rejected: changing `assess()` (it has no history, and every other
 caller would need one), or a second "effective" field the UI would have to choose between (a

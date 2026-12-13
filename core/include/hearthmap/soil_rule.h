@@ -91,10 +91,14 @@ struct SoilRuleResult {
 SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
                             const MorningWindows& windows, Timestamp now, double span_points);
 
-/// Turns a Moisture assessment into one judged on `effective` (a fraction): value = 1 -
-/// effective, and severity re-classified against the assessment's band exactly as assess()
-/// would (Ok when the soil layer is disabled). Only a Fresh assessment with a band changes;
-/// freshness, raw and band are kept.
-void judge_on_effective(const Config& config, Assessment& moisture, double effective);
+/// Re-judges a Moisture assessment on `effective` (a fraction), on the dry side only (D-086):
+/// when the live reading (the assessment's value, a thirst) is drier than the band's happy range
+/// (value > comfort_max), value becomes 1 - effective, but never wetter than the happy range's
+/// wet end (comfort_min) and never drier than the live reading, and severity is re-classified
+/// against the band exactly as assess() would (Ok when the soil layer is disabled). Returns
+/// whether it changed anything: false for a live reading in or wetter than the happy range
+/// (the wet side is the live reading's), and for anything but a Fresh assessment with a band.
+/// Freshness, raw and band are kept.
+bool judge_on_effective(const Config& config, Assessment& moisture, double effective);
 
 }  // namespace hearthmap
