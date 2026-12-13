@@ -155,6 +155,7 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   const Locked hold(*lock_);
   ++generation_;
   ++membership_;
+  ++resets_;
   batch_count_ = 0;
   batch_slot_count_ = 0;
   if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
@@ -182,6 +183,7 @@ void PresentTable::release() {
   batch_slot_count_ = 0;
   ++generation_;
   ++membership_;
+  ++resets_;
 }
 
 void PresentTable::drop_batches_with(std::size_t slot) {
@@ -315,6 +317,7 @@ void PresentTable::revoke_all() {
   batch_slot_count_ = 0;
   ++generation_;
   ++membership_;
+  ++resets_;
 }
 
 void PresentTable::set_batches(const AnimBatch* batches, std::size_t n,
@@ -381,14 +384,21 @@ bool FramePlayer::snapshot() {
   const Locked hold(table_->lock());
   const std::uint32_t gen = table_->generation();
   if (have_ && gen == seen_gen_) return true;
-  const std::size_t slots = std::min(pieces_.size(), table_->pieces().size());
-  for (std::size_t s = 0; s < slots; ++s) {
-    on_[s] = table_->on()[s];
-    pieces_[s] = table_->pieces()[s];
+  // The copy is the table as it is now and nothing else: every slot the player holds is
+  // rewritten, those past the table's end (a table released, or set up smaller, while this
+  // player is kept: D-084) as empty, so nothing copied before can be pushed after. After a
+  // reset (reserve(), release(), revoke_all()) a slot's piece is new even at the old address:
+  // a frame set freed with a Screen can be reallocated there for the next one.
+  const bool reset = !have_ || table_->resets() != seen_resets_;
+  const std::size_t table_slots = table_->pieces().size();
+  for (std::size_t s = 0; s < pieces_.size(); ++s) {
+    const bool in = s < table_slots;
+    on_[s] = in ? table_->on()[s] : std::uint8_t{0};
+    pieces_[s] = in ? table_->pieces()[s] : AnimPiece{};
     in_batch_[s] = 0;
     // A slot that now holds another piece (or none) starts again: its next frame is pushed.
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(pieces_[s].px);
-    if (on_[s] == 0 || last_px_[s] != at) {
+    if (reset || on_[s] == 0 || last_px_[s] != at) {
       last_[s] = -1;
       last_px_[s] = on_[s] != 0 ? at : 0U;
     }
@@ -407,6 +417,7 @@ bool FramePlayer::snapshot() {
     }
   }
   seen_gen_ = gen;
+  seen_resets_ = table_->resets();
   have_ = true;
   return true;
 }

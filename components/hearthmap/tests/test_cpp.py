@@ -3076,7 +3076,8 @@ struct Component {
   /// planner buffers, all or nothing: release() on any refusal), then the component plans. A
   /// table of the same size keeps its buffers, so a later Screen is refused by its planner's.
   void new_screen(bool port_refuses, Refusing& port) {
-    planner.release();  // the old Screen's, gone with it
+    table.revoke_all();  // rebuild_in_theme()'s step 1 (a no-op at boot)
+    planner.release();   // the old Screen's, gone with it
     port.refuse = port_refuses;
     if (!(table.reserve(8, 8) && planner.resize(8))) {
       table.release();
@@ -3138,21 +3139,31 @@ int main() {
     CHECK(c.presenter.n == 2);
     delete c.player;
   }
-  // Boot's Screen had a table and the player runs on its task; a switch's Screen is refused:
-  // frames are not deferred (LVGL draws them; the task owns the presenter), and the player,
-  // ticking the empty table, pushes nothing. The next Screen with a table defers again, with
-  // the same player.
-  {
+  // Boot's Screen had a table and the player runs on its task (or inline, from loop()); it has
+  // copied and pushed a piece of that Screen's. A switch's Screen is refused, with no tick
+  // between the revoke and the release (certain inline: loop() runs the whole switch). With the
+  // task, frames are not deferred (LVGL draws them; the task owns the presenter); inline, they
+  // are checked one by one. Either way the player, ticking the empty table, pushes nothing: in
+  // particular not the old Screen's piece, whose frames went with it. The next Screen with a
+  // table defers again, with the same player.
+  for (const bool threaded : {true, false}) {
     Component c;
+    c.threaded = threaded;
     c.new_screen(false, port);
     ui::FramePlayer* first = c.player;
-    CHECK(first != nullptr && c.task);
+    CHECK(first != nullptr && c.task == threaded);
+    static std::uint16_t old_px[2 * 16] = {};
+    ui::AnimPiece p;
+    p.w = p.h = 4; p.px = old_px; p.stride = 4; p.frame_px = 16; p.count = 2; p.frame_ms = 10; p.cycle_ms = 20;
+    c.table.publish(0, p);
+    if (c.player != nullptr) c.player->tick(0);
+    CHECK(c.presenter.n == 1);  // the player holds the old Screen's piece
     c.new_screen(true, port);
     CHECK(c.table.slots() == 0);
-    CHECK(c.route == PresentRoute::Lvgl);
-    CHECK(!c.deferred);
+    CHECK(c.route == (threaded ? PresentRoute::Lvgl : PresentRoute::OneByOne));
+    CHECK(c.deferred == !threaded);
     const int before = c.presenter.n;
-    if (c.player != nullptr) { c.player->tick(0); c.player->tick(10); c.player->tick(20); }
+    if (c.player != nullptr) { c.player->tick(10); c.player->tick(20); c.player->tick(30); }
     CHECK(c.presenter.n == before);
     c.new_screen(false, port);
     CHECK(c.route == PresentRoute::Table);
@@ -3171,7 +3182,9 @@ def test_present_plan_follows_each_screens_table(tmp_path):
     """D-082, D-084: after every Screen (boot or theme switch), the present path follows whether
     that Screen could set the table up through the (here refusing) memory port: a table gained
     later starts the player; a table lost while the player's task owns the presenter undefers the
-    frames (LVGL draws them) instead of leaving loop() to present into refusals."""
+    frames (LVGL draws them) instead of leaving loop() to present into refusals. A table lost
+    after the kept player copied a piece of the old Screen's, with no tick between the revoke and
+    the release, leaves the player pushing nothing, on its task or inline (review of PR 54)."""
     (tmp_path / "plan_test.cpp").write_text(PRESENT_PLAN_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "plan_test.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"),
                                     str(REPO / "ui_lvgl/src/memory.cpp")],

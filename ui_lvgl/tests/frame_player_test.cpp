@@ -271,6 +271,86 @@ TEST_CASE("a table change between a tick's copy and a push stops that push") {
   CHECK(player.stats().restarts == 1);
 }
 
+TEST_CASE("after release() the player pushes nothing it copied before, ticked between or not") {
+  // A theme switch (D-084): revoke_all(), the Screen destroyed with its frames, and the new
+  // Screen's start_table() refused, which release()s the table. The player is kept across
+  // Screens, so its next copy must hold nothing, whether or not it ticked between the revoke and
+  // the release (the inline player, from loop(), never does: review of PR 54).
+  for (const bool between : {false, true}) {
+    CAPTURE(between);
+    NoBusLock lock;
+    PresentTable table(lock);
+    REQUIRE(table.reserve(4, 4));
+    RecordingPresenter presenter;
+    FramePlayer player(table, presenter);
+    REQUIRE(player.ok());
+    Frames a(8, 8, 2, 100);
+    table.publish(0, piece(0, 0, 8, 8, a, 2, 10));
+    player.tick(0);
+    CHECK(presenter.singles == 1);
+    table.revoke_all();
+    if (between) player.tick(5);
+    table.release();
+    for (auto& p : a.px) p = 0xDEAD;  // the old Screen's frames, freed
+    player.tick(10);
+    player.tick(20);
+    CHECK(presenter.singles == 1);
+    // A later Screen's table: the same player pushes its pieces, and only those.
+    REQUIRE(table.reserve(4, 4));
+    Frames b(8, 8, 2, 300);
+    table.publish(1, piece(8, 0, 8, 8, b, 2, 10));
+    player.tick(30);
+    CHECK(presenter.singles == 2);
+    CHECK(presenter.first_px.back() == 301);
+  }
+}
+
+TEST_CASE("a table set up smaller, with no tick between, leaves nothing past its end to push") {
+  NoBusLock lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(8, 8));
+  RecordingPresenter presenter;
+  presenter.batch_px = 1 << 20;
+  FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  Frames a(8, 8, 2, 100), b(8, 8, 2, 200), c(8, 8, 2, 400);
+  table.publish(6, piece(0, 0, 8, 8, a, 2, 10));
+  table.publish(4, piece(16, 0, 8, 8, b, 2, 10));
+  table.publish(5, piece(24, 0, 8, 8, c, 2, 10));
+  const AnimBatch batch{16, 0, 16, 8, 0, 2, true};
+  const std::uint32_t slots[] = {4, 5};
+  table.set_batches(&batch, 1, slots, 2);
+  player.tick(0);
+  CHECK(presenter.singles == 1);
+  CHECK(presenter.batches == 1);
+  table.revoke_all();
+  REQUIRE(table.reserve(4, 4));  // slots 4 to 7 are gone, and nothing was republished
+  player.tick(10);
+  player.tick(20);
+  CHECK(presenter.singles == 1);
+  CHECK(presenter.batches == 1);
+}
+
+TEST_CASE("a piece published after revoke_all() is new to the player, at the same address too") {
+  // A new Screen's frame set may land at the old one's address with other pixels (a theme
+  // switch): the player must not take it for the piece whose frame it last pushed there.
+  NoBusLock lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(4, 4));
+  RecordingPresenter presenter;
+  FramePlayer player(table, presenter);
+  Frames a(8, 8, 2, 100);
+  table.publish(0, piece(0, 0, 8, 8, a, 2, 10));
+  player.tick(0);
+  CHECK(presenter.singles == 1);
+  table.revoke_all();
+  for (auto& p : a.px) p = static_cast<std::uint16_t>(p + 50);  // other pixels, same address
+  table.publish(0, piece(0, 0, 8, 8, a, 2, 10));
+  player.tick(5);  // the same frame index as last pushed
+  CHECK(presenter.singles == 2);
+  CHECK(presenter.first_px.back() == 150);
+}
+
 namespace {
 
 /// Set on the player's thread only: the gate below holds back that thread, never the writer.
@@ -434,6 +514,74 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
   CHECK(st.restarts >= static_cast<std::uint32_t>(kForced));
   CHECK(st.refused == 0);
   CHECK(presenter.pushes.load() >= 2 * kForced);
+  CHECK(presenter.bad.load() == 0);
+}
+
+TEST_CASE("worker: a table revoked and released between two of the player's locks pushes nothing") {
+  // The presenter task's half of the theme switch (D-084): the player on its own thread; the
+  // main loop runs revoke_all() and the refused Screen's release() while the player is held
+  // off the bus (at its next lock(), wherever in a tick that falls), so it never copies the
+  // table between them. The old frames are poisoned once released. ThreadSanitizer in CI.
+  struct HoldingLock final : BusLock {
+    std::mutex m;
+    std::mutex hm;
+    std::condition_variable cv;
+    bool held = false;  // guarded by hm
+    void lock() override {
+      if (t_is_player) {
+        std::unique_lock<std::mutex> g(hm);
+        cv.wait(g, [this] { return !held; });
+      }
+      m.lock();
+    }
+    void unlock() override { m.unlock(); }
+    void hold(bool on) {
+      {
+        const std::lock_guard<std::mutex> g(hm);
+        held = on;
+      }
+      cv.notify_all();
+    }
+  } lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(4, 4));
+  CheckingPresenter presenter;
+  FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  auto frames = std::make_unique<Frames>(16, 16, 2, 60000);
+  table.publish(0, piece(0, 0, 16, 16, *frames, 2, 10));
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint32_t> clock{0};
+  std::atomic<std::uint32_t> ticks{0};
+  std::thread presenter_task([&] {
+    t_is_player = true;
+    while (!stop.load()) {
+      player.tick(clock.load());
+      ticks.fetch_add(1);
+      std::this_thread::yield();
+    }
+  });
+  auto wait_for = [](auto&& done) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!done() && std::chrono::steady_clock::now() < give_up) std::this_thread::yield();
+    return done();
+  };
+  REQUIRE(wait_for([&] { return presenter.pushes.load() >= 1; }));
+  lock.hold(true);
+  table.revoke_all();
+  table.release();
+  for (auto& p : frames->px) p = 0xDEAD;
+  const int pushed = presenter.pushes.load();
+  lock.hold(false);
+  // Every frame change from here would push the old piece if the player still held it.
+  for (std::uint32_t t = 10; t <= 200; t += 10) {
+    const std::uint32_t seen = ticks.load();
+    clock.store(t);
+    CHECK(wait_for([&] { return ticks.load() >= seen + 2; }));
+  }
+  stop.store(true);
+  presenter_task.join();
+  CHECK(presenter.pushes.load() == pushed);
   CHECK(presenter.bad.load() == 0);
 }
 

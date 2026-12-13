@@ -9,7 +9,8 @@
 //     never been (a first Screen whose table was refused started none);
 //   - no slots, and the presenter belongs to its task: the main loop cannot present (the
 //     presenter refuses any other task), so frames are not deferred and LVGL draws them; the
-//     task stays up, ticking an empty table, which pushes nothing;
+//     task stays up, ticking an empty table, which pushes nothing (the player's copy holds no
+//     slot past the table's end, so nothing of the old Screen's either: FramePlayer::snapshot());
 //   - no slots, and the presenter belongs to the main loop: frames are checked and presented one
 //     by one from loop(), as before D-082.
 #pragma once

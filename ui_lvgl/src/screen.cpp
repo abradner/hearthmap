@@ -691,7 +691,8 @@ struct Screen::Impl {
     if (!ok) {
       // Refused (the memory port, or LVGL's allocator): frames are checked one by one, as
       // before. The table is left empty (no slots), so the embedder starts no player over it,
-      // and the planner gives back what it took.
+      // and one it kept from an earlier Screen copies nothing from it (FramePlayer::snapshot());
+      // the planner gives back what it took.
       table->release();
       plan_rects.release();
       plan_slots.release();

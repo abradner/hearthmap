@@ -1891,7 +1891,15 @@ tick (within 8 ms) rather than in the same pass. If the Screen cannot finish set
 (the port refuses a planning buffer after the table was sized) it releases the table, and the
 component starts no player: the main loop keeps the presenter and frames are checked one by one,
 as before (review finding; screen test "a present table the Screen cannot finish setting up is
-released", red before). Turning deferral off sends frames already listed to LVGL rather than
+released", red before). A player already running over the table (kept from an earlier Screen,
+D-084) copies nothing from a released one: each copy rewrites every slot the player holds, those
+past the table's end as empty, and after `reserve()`, `release()` or `revoke_all()` it forgets
+which frame it last pushed in each slot (review of PR 54: before, a copy took only the slots both
+had, so after a release with no tick since the revoke the player kept pushing the destroyed
+Screen's pieces from their freed frames; `frame_player_test.cpp` "after release() the player
+pushes nothing it copied before, ticked between or not", "a table set up smaller...", "a piece
+published after revoke_all() is new to the player...", and "worker: a table revoked and released
+between two of the player's locks pushes nothing", red before: 20 poisoned pushes). Turning deferral off sends frames already listed to LVGL rather than
 leaving them for `show_due_frames()` to admit again (review round 3; screen test "frames listed
 before deferral is turned off are invalidated, never admitted again", red before; nothing in the
 component turns it off after the first frame). Pieces carry display positions taken when the
@@ -2296,7 +2304,11 @@ rebuilding (a change and its reversal inside it rebuild nothing). Each Screen se
 table up afresh (a table of the same size keeps its buffers; the Screen's own planner buffers are
 new), so a switch can lose it or gain it (`present_plan.h`, after every Screen): lost while the
 player's task owns the presenter, the frames are drawn by LVGL and the task idles over the empty
-table; gained when the boot's Screen had none, the player and its task start then. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+table, pushing nothing, the old Screen's pieces included, even with no tick between step 1's
+revoke and the new Screen's release (the player's copy holds no slot past the table's end, D-082;
+`test_cpp.py`'s present-plan case, its player holding a published piece before the switch, on its
+task and inline, red before the fix); gained when the boot's Screen had none, the player and its
+task start then. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
 the sun from the time and a configured location was not built (one more thing to configure, for
 the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
 construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running
