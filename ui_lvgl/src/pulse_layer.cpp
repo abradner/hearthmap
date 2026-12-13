@@ -1170,12 +1170,27 @@ bool PulseLayer::waits_for_ring(std::size_t piece) const {
   // A shown piece (another ring shows it) that a ring not shown yet reaches: rebuilt now, its new
   // set would draw that ring's arc on screen before the ring's own pieces have frames (D-085, "A
   // ring appears whole"). It keeps its old set until every piece of that ring that nothing shows
-  // plays a set built while it pulsed, so the ring's arc appears in it as the ring appears.
+  // plays a set built while it pulsed, so the ring's arc appears in it as the ring appears, but
+  // only while that is safe to wait for:
+  // In this order (review of PR 55): (i) a set that draws a pulse that has stopped (a ring off or
+  // left without memory, a room off or in another colour) is rebuilt at once, so a stopped pulse
+  // leaves the screen without waiting on anything; the starting ring's arc may then show in it
+  // early. (ii) It never waits on a piece that is not on its way (refused and waiting for its
+  // retry, or not asked for: a capture that failed waits for a change), which could be forever.
+  // (iii) Otherwise it waits.
   const RingPiece& p = pieces_[piece];
   if (!p.t.vis) return false;
+  for (const RingRef& ref : p.rings) {
+    if (!rings_[ref.ring].on || !rings_[ref.ring].allocated) return false;
+  }
+  for (const RoomRef& ref : p.rooms) {
+    const Room& m = rooms_[ref.room];
+    if (!m.on || !m.allocated || m.colour != ref.colour) return false;
+  }
   for (std::size_t j : p.near) {
     const Ring& r = rings_[j];
     if (!r.on || !r.allocated || !r.in_cut || r.vis) continue;
+    bool unready = false, coming = true;
     for (std::size_t n : r.pieces) {
       const RingPiece& q = pieces_[n];
       if (n == piece || q.t.vis) continue;  // a shown piece is not built ahead of the ring
@@ -1183,8 +1198,11 @@ bool PulseLayer::waits_for_ring(std::size_t piece) const {
       for (std::size_t k = 0; k < q.cover.size(); ++k) {
         if (q.cover[k] == j) current = q.current[k] != 0;
       }
-      if (!q.t.shown.complete || q.t.shown.count == 0 || q.t.hidden || !current) return true;
+      if (q.t.shown.complete && q.t.shown.count > 0 && !q.t.hidden && current) continue;
+      unready = true;
+      coming = coming && !q.t.starved && (q.t.dirty || job_.tile == &q.t);
     }
+    if (unready && coming) return true;
   }
   return false;
 }

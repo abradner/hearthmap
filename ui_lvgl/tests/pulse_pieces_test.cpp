@@ -1104,8 +1104,12 @@ TEST_CASE("ring pieces: a starting ring's arc shows nowhere on screen before the
   // 0 shows it) and ring 1's arc reaches it; the pieces only ring 1's tile holds are not. Stepped
   // one unit at a time with the clock still: until ring 1's marker shows, every pixel of the
   // screen is what it was before ring 1 started (no part of its arc in the shared piece ahead of
-  // its own pieces); once it shows, every pixel of both tiles is the per-tile composition. Then
-  // again with ring 1's own piece refused its first set: ring 1 never shows, and nor does its arc.
+  // its own pieces); once it shows, every pixel of both tiles is the per-tile composition. Nothing
+  // stopped in that change, so this is the wait itself (D-085). Then again with ring 1's own
+  // piece refused its first set: nothing shows its arc up to the refusal; after it the shared
+  // piece no longer waits on a piece that is not on its way (it would wait until a retry
+  // succeeds, which may be never) and is rebuilt, so ring 1's arc shows there with ring 1 hidden
+  // and ring 0 shown, until ring 1's retry, given memory, shows it whole.
   Scene s;
   s.pins = {{200, 200}, {264, 200}};
   s.rings_on = {0, 1};
@@ -1141,32 +1145,176 @@ TEST_CASE("ring pieces: a starting ring's arc shows nowhere on screen before the
       }
       f.layer->set_ring(1, true);
       bool shown = false, more = true;
-      std::size_t hidden_steps = 0, differing = 0;
+      std::size_t hidden_steps = 0, differing = 0, differing_refused = 0;
+      const PulsePieceView shared_before = f.layer->piece_view(shared);
       while (more) {
         more = f.layer->prepare_step();
+        // Only ring 1's own piece is refused: the shared piece may have the same size.
+        if (mem.refused > 0U) mem.armed = false;
         if (!lv_obj_is_hidden(f.layer->ring_objects()[1])) {
           shown = true;
           continue;
         }
         ++hidden_steps;
         draw_at(f, kAt);
-        differing += f.display.framebuffer() == before ? 0U : 1U;
+        const std::size_t d = f.display.framebuffer() == before ? 0U : 1U;
+        (mem.refused > 0U ? differing_refused : differing) += d;
       }
       CHECK(hidden_steps >= (refuse ? 1U : 3U));  // it waited while its pieces were built
       CHECK(differing == 0U);
       CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+      const char* why = "";
       if (refuse) {
-        CHECK(mem.refused >= 1U);
+        CHECK(mem.refused == 1U);
         CHECK_FALSE(shown);
-        CHECK(f.layer->piece_view(shared).shown);  // ring 0's old set, waiting
-        mem.armed = false;
+        CHECK(f.stats().starved_units == 1U);
+        CHECK_FALSE(f.layer->pending());
+        // Not held for the refused piece: rebuilt, with ring 1's arc in it (D-085).
+        CHECK(f.layer->piece_view(shared).shown);
+        CHECK(f.layer->piece_view(shared).frames != shared_before.frames);
+        CHECK(differing_refused > 0U);
+        bool ok = f.layer->verify_shown(&why);
+        INFO(std::string(why));
+        CHECK(ok);
+        const std::uint32_t t = kAt + PulseLayer::kStarveRetryMs;
+        f.display.set_time_ms(t);
+        f.layer->tick(t);
+        f.settle();
+        CHECK(f.stats().starved_units == 0U);
+        CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[1]));
       } else {
         CHECK(shown);
-        std::size_t checked = 0, overlap = 0;
-        CHECK(screen_against_tiles(f, s, kAt, 3, checked, overlap) == 0U);
-        CHECK(overlap > 0U);
+        CHECK(differing_refused == 0U);
       }
+      std::size_t checked = 0, overlap = 0;
+      CHECK(screen_against_tiles(f, s, kAt, 3, checked, overlap) == 0U);
+      CHECK(overlap > 0U);
+      const bool ok = f.layer->verify_shown(&why);
+      INFO(std::string(why));
+      CHECK(ok);
+    }
+    CHECK(port.restore());
+  }
+}
+
+TEST_CASE("ring pieces: a stopped ring's arc leaves the screen with its pieces' own rebuild") {
+  // Rings 0 and 1 show; in one change ring 1 stops and ring 2 starts on ring 0's other side. The
+  // pieces ring 0 and ring 1 share play a set that draws ring 1's arc; ring 2 reaches some of
+  // them. They are rebuilt at once (a stopped pulse never waits on a starting ring), so ring 1's
+  // arc is gone before any piece only ring 2's tile holds has frames, and ring 2's arc may show
+  // in ring 0's pieces before ring 2 does (D-085). At every unit step, with the clock still,
+  // every pixel is what ring 0 alone or rings 0 and 2 draw there: a pixel that is neither is
+  // ring 1's arc. Again with ring 2's own piece refused: ring 1's arc goes all the same, ring 2
+  // stays hidden and ring 0 shown, the piece counted as starved; nothing waits on it, and given
+  // memory at the retry, ring 2 shows and every shown piece plays the layer's own frame time.
+  Scene s;
+  s.pins = {{200, 200}, {240, 200}, {150, 200}};
+  s.rings_on = {0, 1};
+  constexpr std::uint32_t kAt = 433;
+  auto screen_of = [&](const std::vector<std::size_t>& on) {
+    Scene sc = s;
+    sc.rings_on = on;
+    Fixture f(s, kMuch);
+    f.display.set_time_ms(kAt);
+    f.start(sc);
+    REQUIRE(f.stats().rings_shown == on.size());
+    draw_at(f, kAt);
+    return f.display.framebuffer();
+  };
+  const std::vector<std::uint16_t> alone = screen_of({0}), after = screen_of({0, 2});
+  auto stray_px = [&](const std::vector<std::uint16_t>& fb) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < fb.size(); ++i)
+      n += fb[i] != alone[i] && fb[i] != after[i] ? 1U : 0U;
+    return n;
+  };
+  {
+    // The control: ring 1 stopping alone leaves exactly ring 0's screen.
+    Fixture f(s, kMuch);
+    f.display.set_time_ms(kAt);
+    f.start(s);
+    f.layer->set_ring(1, false);
+    f.settle();
+    draw_at(f, kAt);
+    CHECK(f.display.framebuffer() == alone);
+  }
+  for (const bool refuse : {false, true}) {
+    CAPTURE(refuse);
+    RefuseSize mem;
+    InstalledPort port(&mem);
+    {
+      Fixture f(s, kMuch);
+      f.display.set_time_ms(kAt);
+      f.start(s);
+      REQUIRE(f.stats().rings_shown == 2U);
+      std::size_t own = f.layer->piece_count();
+      for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+        const PulsePieceView v = f.layer->piece_view(i);
+        if (v.cover.size() == 1U && v.cover[0] == 2U) own = i;
+      }
+      REQUIRE(own < f.layer->piece_count());
+      if (refuse) {
+        const PulsePieceView v = f.layer->piece_view(own);
+        const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+        const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+        mem.bytes = (px * (48U * 3U / f.stats().frame_rate3) + 32U + w) * 2U;
+        mem.armed = true;
+      }
+      f.layer->set_ring(1, false);
+      f.layer->set_ring(2, true);
+      std::size_t steps = 0, stray_steps = 0, stray_at_own = 0, ring0_hidden = 0;
+      std::size_t worst = 0;
+      bool own_built = false, more = true;
+      while (more) {
+        more = f.layer->prepare_step();
+        ++steps;
+        draw_at(f, kAt);
+        const std::size_t n = stray_px(f.display.framebuffer());
+        worst = std::max(worst, n);
+        stray_steps += n > 0U ? 1U : 0U;
+        if (!own_built && f.layer->piece_view(own).count > 0U) {
+          own_built = true;
+          stray_at_own = n;
+        }
+        ring0_hidden += lv_obj_is_hidden(f.layer->ring_objects()[0]) ? 1U : 0U;
+      }
+      MESSAGE("steps " << steps << ", with ring 1's arc " << stray_steps << ", worst " << worst
+                       << " px");
+      draw_at(f, kAt);
+      CHECK(stray_px(f.display.framebuffer()) == 0U);
+      CHECK(ring0_hidden == 0U);
+      CHECK_FALSE(f.layer->pending());
       const char* why = "";
+      if (refuse) {
+        CHECK(mem.refused >= 1U);
+        CHECK_FALSE(own_built);
+        CHECK(lv_obj_is_hidden(f.layer->ring_objects()[2]));
+        CHECK(f.stats().starved_units == 1U);
+        mem.armed = false;  // verify_shown() composes reference frames: it needs memory
+        bool ok = f.layer->verify_shown(&why);
+        INFO(std::string(why));
+        CHECK(ok);
+        const std::uint32_t t = kAt + PulseLayer::kStarveRetryMs;
+        f.display.set_time_ms(t);
+        f.layer->tick(t);
+        f.settle();
+        CHECK(f.stats().starved_units == 0U);
+        f.display.set_time_ms(kAt);
+      } else {
+        CHECK(own_built);
+        CHECK(stray_at_own == 0U);  // gone before ring 2's own pieces had frames
+      }
+      CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[2]));
+      draw_at(f, kAt);
+      CHECK(f.display.framebuffer() == after);
+      // Settled, every shown piece plays the layer's own frame time, not a grid of two.
+      const std::uint32_t fm = PulseLayer::kRingFrameMs * f.stats().frame_rate3 / 3U;
+      for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+        hearthmap::ui::AnimPiece a;
+        if (!f.layer->piece_view(i).shown) continue;
+        REQUIRE(f.layer->anim_piece(i, a));
+        CHECK(a.frame_ms == fm);
+      }
       const bool ok = f.layer->verify_shown(&why);
       INFO(std::string(why));
       CHECK(ok);

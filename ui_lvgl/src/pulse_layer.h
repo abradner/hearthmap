@@ -545,9 +545,11 @@ class PulseLayer {
   /// Its playing set is now the one that would be built: `current` follows the rings' state.
   void mark_current(RingPiece& p);
   bool ring_ready(std::size_t ring) const;
-  /// Piece `piece` is shown, and a ring that is not shown yet reaches it while some piece of
-  /// that ring nothing shows has no set built for it: its rebuild waits (prepare_step()), so the
-  /// ring's arc never shows in it before the ring appears.
+  /// Piece `piece` is shown, its playing set draws no pulse that has stopped or changed, and a
+  /// ring that is not shown yet reaches it while some piece of that ring nothing shows has no set
+  /// built for it and is on its way (dirty or out, not starved): its rebuild waits
+  /// (prepare_step()), so the ring's arc shows in it with the ring. A stopped pulse never waits
+  /// (D-085).
   bool waits_for_ring(std::size_t piece) const;
   /// The job's lists of what reaches the piece, or cell `c`, with every table allocated
   /// (filled later, by the job). False when the memory port refused a table.

@@ -2452,18 +2452,40 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   are cut against the shown rings' tiles, which their pieces fill exactly, as before. **Its arc
   too (review of PR 55):** a piece another ring already shows that the starting ring reaches is
   on screen, so rebuilding it first drew part of the new arc before the ring's own pieces had
-  frames, and left it there if one of them was refused. Such a piece's rebuild now waits
+  frames, and left it there if one of them was refused. Such a piece's rebuild can wait
   (`waits_for_ring()`) until every piece of the starting ring that nothing shows plays a set
-  built while it pulsed; it keeps its old set meanwhile. With one such shared piece (two rings
-  side by side, the review's case) the arc appears in it with the ring, in the same adoption.
-  **Not covered:** where two or more of the ring's pieces are already shown (the middle of a
+  built while it pulsed; it keeps its old set meanwhile. The rule, in priority order (review of
+  PR 55, round 3: the first version waited unconditionally, so a set still drawing a ring that
+  stopped in the same change stayed on screen until the starting ring showed, and for good when
+  the starting ring's own piece was refused): (i) a piece whose playing set draws a pulse that
+  has stopped (a ring off or left without memory, a room off or in another colour) is rebuilt at
+  once and never waits, so a stopped pulse leaves the screen with that piece's own rebuild;
+  (ii) it never waits on a piece that is not on its way (refused and waiting for its retry, or
+  not asked for, as after a capture that failed); (iii) only otherwise does it wait. So the arc
+  appears in a shared piece with the ring, in the same adoption, only where nothing in that
+  piece stopped and the ring's own pieces are being built (two rings side by side, the first
+  review's case). Where (i) applies the starting ring's arc can show in that piece before the
+  ring does, one rebuild ahead of it (the reviewer's probe: rings 0 and 1 showing, then ring 1
+  off and ring 2 on in one change: ring 2's arc in the pieces ring 0 shared with ring 1); where
+  (ii) applies it shows there, its ring hidden, until the refused piece's retry succeeds (5 s,
+  or longer under steady pressure). Both are accepted: a stopped pulse on screen says something
+  false about the house, a starting one early says something true a moment soon. **Not
+  covered:** where two or more of the ring's pieces are already shown (the middle of a
   dense row, every piece of whose tile a neighbour shows), its arc appears in them one rebuild
   apart, as the per-tile layer showed it in its neighbours' tiles; adopting them together would
-  hold a second set for each until the last is built, which `need_at()` does not count (an issue
-  to file). Guard: `pulse_pieces_test.cpp` "a starting ring's arc shows nowhere on screen before
-  the ring does" (the whole screen at a still clock against the screen before it started, every
-  unit step until its marker shows, then the per-tile composition; and with its own piece
-  refused, never: red without the wait, 52 steps differing).
+  hold a second set for each until the last is built, which `need_at()` does not count (issue
+  57, which tracks (i)'s and (ii)'s early arcs too). Guards: `pulse_pieces_test.cpp` "a starting
+  ring's arc shows nowhere on screen before the ring does" (nothing stopped: the whole screen at
+  a still clock against the screen before it started, every unit step until its marker shows,
+  then the per-tile composition, red without the wait, 52 steps differing; with its own piece
+  refused, nothing until the refusal, then the shared piece rebuilt and ring 1 whole after the
+  retry, red without (ii)), and "a stopped ring's arc leaves the screen with its pieces' own
+  rebuild" (the probe: at every unit step every pixel is what ring 0 alone or rings 0 and 2
+  draw; ring 1's arc gone before any piece of ring 2's alone has frames; with ring 2's own piece
+  refused, gone too, ring 2 hidden, `starved_units` 1, ring 0 shown throughout, and every shown
+  piece back on the layer's own frame time after the retry; red without (i): 1,368 px of ring
+  1's arc still on screen when ring 2's own piece had frames, and left for good with it refused;
+  a control, ring 1 stopping alone, leaves ring 0's screen exactly).
 - **Undeferred, a ring moves whole** (`tick()`, `find_groups()`): without a presenter (the
   host's default, and the panel's fallback with no frame player) the layer invalidates what it
   shows, at most `PulseBudget::max_invalidations` (20) areas a tick, as before. Per piece that cap
@@ -2492,7 +2514,10 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   is on the ladder and divides the cycle): `frame_index()` and `anim_piece()` (every step-th
   frame, held for the grid's time) pick the same moment for every piece, and a piece whose grid
   changes is revoked from the present table and admitted again at its next frame. Once every
-  piece has its new set the group plays its own frame time again. The price is the coarser grid
+  piece has its new set the group plays its own frame time again. The wait for a starting ring
+  (`waits_for_ring()`, above) no longer holds a piece on its old set while a piece it waited on
+  is refused (round 3 of the review), and a refused piece holds no set, so a refusal does not
+  keep a group on the coarser grid. The price is the coarser grid
   for the rebuild's duration. A step to a coarser rate frees every set first, so a ring shows
   only once all its pieces have the new one. Guard: `pulse_pieces_test.cpp` "across a step to a
   finer rate a ring's pieces show one moment" (a ring cut by an idle pin, the budget at its own
