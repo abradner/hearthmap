@@ -2456,7 +2456,15 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   detail is open stops too. Per tile a ring was usually one view and froze whole; per piece the
   card's edge froze only the pieces it touched. Since D-083 nothing in normal operation puts the
   detail over the map, so this is the safety net's behaviour. A change over one frozen piece
-  still thaws only it (D-082); its next frame, the detail still open, stops it again. Pieces
+  still thaws only it (D-082); its next frame, the detail still open, stops it again, at the
+  moment the rest of its group already shows (`freeze_group()` takes the moment from a member
+  frozen in the present table and leaves frozen members' descriptors alone). The first version
+  pointed the whole group at the thawed piece's new frame: the other pieces' descriptors moved
+  but, frozen, they were never redrawn, so the panel kept the old moment there while the thawed
+  piece showed the new one, and their descriptors no longer matched the panel (review). Guard:
+  `present_table_test.cpp` "a piece thawed alone in a still ring freezes again at the ring's
+  moment" (the panel against LVGL's render, and every piece's descriptor where it was; red
+  before, 123,486 pixels differing over ten steps). Pieces
   refused as partly covered are not stopped: LVGL draws each of their frames, so they animate
   with their ring. Guard: `present_table_test.cpp`'s safety-net cases count frozen pieces of the
   rings the card reaches (`frozen_with_ring` > 0) and admitted pieces in a ring with a frozen

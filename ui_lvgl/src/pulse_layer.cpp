@@ -2349,11 +2349,15 @@ const BulkVector<PulseLayer::Still>& PulseLayer::freeze_group(std::size_t slot,
     still_.push_back(Still{slot, first.pc[0].img, view_area(first, 0)});
     return still_;
   }
-  // The moment the frame shows (every piece plays at phase 0): k frames of its set's frame time.
-  const std::size_t px0 = static_cast<std::size_t>(first.w) * static_cast<std::size_t>(first.h);
-  const auto k = static_cast<std::uint32_t>(static_cast<std::size_t>(frame - first.shown.frames()) /
-                                            std::max<std::size_t>(px0, 1));
-  const std::uint32_t moment = k * first.shown.frame_ms;
+  // The moment a frame of `t`'s set shows (every piece plays at phase 0): k frames of its set's
+  // frame time.
+  auto moment_of = [](const Tile& t, const std::uint16_t* f) {
+    const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
+    const auto k = static_cast<std::uint32_t>(static_cast<std::size_t>(f - t.shown.frames()) /
+                                              std::max<std::size_t>(px, 1));
+    return k * t.shown.frame_ms;
+  };
+  std::uint32_t moment = moment_of(first, frame);
   // Every piece reachable from it through shown rings' tiles, a piece at a time (each piece is
   // listed once, so this is bounded by the pieces, with no container grown: D-064).
   std::fill(marked_.begin(), marked_.end(), std::uint8_t{0});
@@ -2371,9 +2375,27 @@ const BulkVector<PulseLayer::Still>& PulseLayer::freeze_group(std::size_t slot,
       }
     }
   }
-  // Each on its frame for that moment (the clock's own arithmetic, frame_index()).
   if (!point_frames) return still_;
+  // A group with a piece already frozen is still at that piece's moment: the rest join it there
+  // (a piece thawed by a change over it alone, its next frame due). A frozen piece's descriptor
+  // is what the panel shows and nothing redraws it, so the group's moment is never moved
+  // (D-082's freeze invariant; D-085: one moment per ring).
+  auto frozen = [this](std::size_t n) { return table_ != nullptr && table_->frozen(n); };
   for (const Still& s : still_) {
+    const Tile& t = pieces_[s.slot].t;
+    const auto* held =
+        static_cast<const std::uint16_t*>(static_cast<const void*>(t.pc[0].dsc.data));
+    if (!frozen(s.slot) || held == nullptr || held < t.shown.frames() ||
+        held >= t.shown.frames() + t.shown.frame_words()) {
+      continue;
+    }
+    moment = moment_of(t, held);
+    break;
+  }
+  // Each on its frame for that moment (the clock's own arithmetic, frame_index()); a frozen
+  // piece already is.
+  for (const Still& s : still_) {
+    if (frozen(s.slot)) continue;
     Tile& t = pieces_[s.slot].t;
     const int index = frame_index(t, moment);
     if (index < 0) continue;

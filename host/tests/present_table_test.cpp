@@ -867,6 +867,122 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "present table: the safety net: a piece thawed alone in a still ring freezes again at the "
+    "ring's moment, and the ring's other pieces keep theirs") {
+  // A frozen ring is several frozen pieces on one moment (D-085). A change over one of them
+  // thaws only it (D-082); its next frame, the detail still open, stops it again with its group.
+  // It must stop at the moment the group already shows: pointing the group at the new frame's
+  // moment would move the other pieces' descriptors without their being redrawn (they are
+  // frozen, so nothing redraws them), so the panel would keep the old moment there while the
+  // thawed piece was drawn at the new one, and the frozen pieces' descriptors would no longer be
+  // what the panel shows (D-082's freeze invariant).
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kFullRateMemory, nullptr,
+          &table);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  PanelPresenter presenter;
+  presenter.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_update_layout(display.screen());
+  lv_obj_set_pos(w.detail, 100, 100);  // over the top row (test-only, as card_over_rings())
+  auto slot_of = [&table](lv_obj_t* img) {
+    lv_area_t a;
+    lv_obj_get_coords(img, &a);
+    for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+      ui::PlanRect f;
+      if (table.watched(slot, &f) && f.x == a.x1 && f.y == a.y1 && f.x + f.w - 1 == a.x2 &&
+          f.y + f.h - 1 == a.y2) {
+        return slot;
+      }
+    }
+    return table.slots();
+  };
+  auto data_of = [](lv_obj_t* img) {
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+    return dsc != nullptr ? dsc->data : nullptr;
+  };
+  auto step = [&](std::uint32_t t) {
+    display.set_time_ms(t);
+    display.run_timers();
+    app.screen().show_due_frames(presenter);
+    player.tick(t);
+    lv_refr_now(display.display());
+  };
+  auto differing = [&display]() {
+    const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+    const std::vector<std::uint16_t>& panel = display.framebuffer();
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < panel.size(); ++i) n += panel[i] != ref[i] ? 1U : 0U;
+    return n;
+  };
+  std::uint32_t t = 0;
+  for (; t <= 1504; t += kTickMs) {
+    if (t == 1008) {
+      display.tap(180, 64 + 120);  // plant 0: its card opens over the top row
+      app.process_events();
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+    }
+    step(t);
+  }
+  REQUIRE(differing() == 0);  // the premise: the panel is LVGL's render with the card open
+  // A shown ring whose every piece is frozen, with at least three pieces: the one the card does
+  // not touch (if any) is the one a change will thaw.
+  std::vector<lv_obj_t*> ring;
+  lv_obj_t* thawed = nullptr;
+  for (std::size_t pin = 0; pin < w.pin_pulse.size() && thawed == nullptr; ++pin) {
+    if (lv_obj_is_hidden(w.pin_pulse[pin])) continue;
+    const std::vector<lv_obj_t*> pieces = app.screen().pulse_ring_pieces(pin);
+    if (pieces.size() < 3) continue;
+    bool all_frozen = true;
+    for (lv_obj_t* img : pieces) all_frozen = all_frozen && table.frozen(slot_of(img));
+    if (!all_frozen) continue;
+    ring = pieces;
+    thawed = pieces.front();
+    for (lv_obj_t* img : pieces) {
+      lv_area_t a;
+      lv_obj_get_coords(img, &a);
+      if (!overlay_touches(w.detail, a)) thawed = img;
+    }
+  }
+  REQUIRE(thawed != nullptr);
+  // What each piece's descriptor holds while the ring is still: one moment, the panel's.
+  std::vector<const std::uint8_t*> held;
+  for (lv_obj_t* img : ring) held.push_back(data_of(img));
+  // Something changed over that piece alone: LVGL repaints it (from its frozen descriptor), and
+  // the invalidation thaws it and nothing else of the ring (the pieces are disjoint).
+  lv_area_t a;
+  lv_obj_get_coords(thawed, &a);
+  lv_obj_invalidate_area(display.screen(), &a);
+  REQUIRE_FALSE(table.frozen(slot_of(thawed)));
+  std::size_t still_frozen = 0;
+  for (lv_obj_t* img : ring) still_frozen += img != thawed && table.frozen(slot_of(img));
+  REQUIRE(still_frozen == ring.size() - 1);
+  // Its next frames come due with the card still open: it stops again, with its ring.
+  std::size_t diff = 0;
+  for (const std::uint32_t end = t + 10 * kTickMs; t <= end; t += kTickMs) {
+    step(t);
+    diff += differing();
+  }
+  REQUIRE(table.frozen(slot_of(thawed)));
+  CHECK(diff == 0);
+  // One moment per ring: every piece holds the frame it held when the ring stopped.
+  for (std::size_t i = 0; i < ring.size(); ++i) {
+    CAPTURE(i);
+    CHECK(table.frozen(slot_of(ring[i])));
+    CHECK(data_of(ring[i]) == held[i]);
+  }
+}
+
 namespace {
 
 // ---- the sidebar (D-083): the detail beside the map, never over it -----------------------------

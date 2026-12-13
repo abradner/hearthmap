@@ -227,8 +227,10 @@ class PulseLayer {
   /// animated or still as a whole (D-085): every piece of every shown ring whose tile holds it,
   /// and so on through the rings those pieces belong to. Each one's descriptor is pointed at its
   /// frame for the moment `frame` (a frame of `slot`'s set, as listed by take_due()) shows,
-  /// unless `point` is false (only the list). An outline cell's slot, or a piece not shown,
-  /// stops alone (just itself, nothing pointed).
+  /// unless `point` is false (only the list). When one of them is already frozen in the present
+  /// table, the moment is instead the one its descriptor holds, and frozen ones are not moved: a
+  /// piece joining a still group stops at the group's moment. An outline cell's slot, or a piece
+  /// not shown, stops alone (just itself, nothing pointed).
   const BulkVector<Still>& freeze_group(std::size_t slot, const std::uint16_t* frame,
                                         bool point = true);
 
