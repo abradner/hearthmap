@@ -94,9 +94,13 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
     CHECK(h.columns.size() == app.screen().history_columns());
     CHECK(h.columns.size() == 312U);                       // the sidebar's plot
     CHECK(h.latest == encode_moisture(29.0 / 55.0) * 10);  // hundredths of a percent
-    // 312 columns over 336 buckets: the last column is the mean of the last bucket or two.
-    CHECK(h.columns.back() >= encode_moisture(28.0 / 55.0) * 10);
-    CHECK(h.columns.back() <= encode_moisture(29.0 / 55.0) * 10);
+    // 312 columns over 336 buckets: the last column spans the last two buckets (334 and 335),
+    // so it is their mean, exactly (a reducer that kept only the latest would read 29's).
+    REQUIRE(h.columns.size() == 312U);
+    const int b28 = encode_moisture(28.0 / 55.0) * 10;
+    const int b29 = encode_moisture(29.0 / 55.0) * 10;
+    REQUIRE(b28 != b29);
+    CHECK(h.columns.back() == (b28 + b29 + 1) / 2);
     CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().overlay_sparkline));
   }
 
