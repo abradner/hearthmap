@@ -28,11 +28,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "app.h"
 #include "headless.h"
+#include "hearthmap/calibration.h"
+#include "hearthmap/severity.h"
 #include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/present.h"
 #include "json_config.h"
@@ -57,22 +60,55 @@ double kib(std::size_t b) {
   return static_cast<double>(b) / 1024.0;
 }
 
-// The readings with exactly the pins in `dry` thirsty, the other plants in their happy range.
+// One reading per entity, whichever pins bind it: a config may bind one entity to two pins
+// (config.cpp allows it), and when they need different values the scene asked for cannot be
+// made, so the tool says so rather than measure another (the later pin's value would win).
+struct Writer {
+  const Config& c;
+  Readings& r;
+  Timestamp now;
+  std::map<std::string, std::pair<double, std::size_t>> set;  // value, and the pin that set it
+  void put(std::size_t pin, const std::string& entity, double v) {
+    const auto it = set.find(entity);
+    if (it != set.end() && it->second.first != v) {
+      std::fprintf(stderr,
+                   "hearthmap_pulse_measure: pins %zu and %zu share an entity but need different "
+                   "readings (%g, %g): this scene cannot be made from this config\n",
+                   it->second.second, pin, it->second.first, v);
+      std::exit(2);
+    }
+    set[entity] = {v, pin};
+    Reading rd;
+    rd.state = ReadingState::Value;
+    rd.value = v;
+    // A minute old, or fresh at the pin's own timeout if that is shorter: a short stale_after_s
+    // (a valid per-pin override) must not turn the scene's readings stale (Severity::Stale, no
+    // pulse) under the tool. The default timeouts keep the minute, so the hashes stand.
+    rd.last_updated = now - std::min<Seconds>(60, effective_stale_after(c.pins[pin], c));
+    r.by_entity[entity] = rd;
+  }
+};
+
+// The readings with exactly the pins in `dry` thirsty, the other plants in their happy range:
+// the middle of their calibration (or of happy_min and happy_max when both are set) when core
+// judges that Ok against the plant's own band, and otherwise the middle of its comfort band (a
+// happy_min alone, say 80 of 0 to 100, makes the calibration's middle thirsty).
 Readings with_dry(const Config& c, Readings r, const std::vector<std::size_t>& dry, Timestamp now) {
+  Writer w{c, r, now, {}};
   for (std::size_t i = 0; i < c.pins.size(); ++i) {
     const Pin& p = c.pins[i];
     if (p.kind != PinKind::Plant) continue;
     const Calibration cal = p.calibration.value_or(Calibration{});
     double v = (cal.dry + cal.wet) / 2.0;
     if (cal.happy_min && cal.happy_max) v = (*cal.happy_min + *cal.happy_max) / 2.0;
+    const Band band = effective_soil_band(c.layer(Layer::Soil).band, cal);
+    const std::optional<double> t = thirst(cal, v);
+    if (t && classify(band, *t) != Severity::Ok) {
+      v = cal.dry + (1.0 - (band.comfort_min + band.comfort_max) / 2.0) * (cal.wet - cal.dry);
+    }
     if (std::find(dry.begin(), dry.end(), i) != dry.end()) v = cal.dry;
     for (const EntityBinding& e : p.entities) {
-      if (e.role != Role::Moisture) continue;
-      Reading rd;
-      rd.state = ReadingState::Value;
-      rd.value = v;
-      rd.last_updated = now - 60;
-      r.by_entity[e.entity_id] = rd;
+      if (e.role == Role::Moisture) w.put(i, e.entity_id, v);
     }
   }
   return r;
@@ -96,6 +132,7 @@ bool candidate(const Config& c, const Pin& p, Layer layer) {
 Readings with_danger(const Config& c, Readings r, Layer layer,
                      const std::vector<std::size_t>& danger, Timestamp now) {
   const Band& b = c.layer(layer).band;
+  Writer w{c, r, now, {}};
   for (std::size_t i = 0; i < c.pins.size(); ++i) {
     const Pin& p = c.pins[i];
     for (const EntityBinding& e : p.entities) {
@@ -104,11 +141,7 @@ Readings with_danger(const Config& c, Readings r, Layer layer,
       if (std::find(danger.begin(), danger.end(), i) != danger.end()) {
         v = b.danger_above ? *b.danger_above + 1.0 : b.danger_below.value_or(b.scale_min) - 1.0;
       }
-      Reading rd;
-      rd.state = ReadingState::Value;
-      rd.value = v;
-      rd.last_updated = now - 60;
-      r.by_entity[e.entity_id] = rd;
+      w.put(i, e.entity_id, v);
     }
   }
   return r;
