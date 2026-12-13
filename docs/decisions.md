@@ -2478,10 +2478,17 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   built, or hidden for another layer's colours) is freed as before, which hides only the rings
   that need it. A refusal does not step the rate down: `need_at()` already fits the budget, so a
   refusal says the port holds less than the budget promised, which is the embedder's to see
-  (`PulseStats::alloc_failures`, D-064's guard pauses builds). Guard: `pulse_pieces_test.cpp`,
+  (`PulseStats::alloc_failures`, D-064's guard pauses builds). The kept set stays described by
+  its own plan: a build plans into the job's own lists (reserved at construction), and a unit's
+  lists change only when a set is adopted with them. The first version swapped the unit's lists
+  into the job, so a refused build left the attempted plan on a unit still playing the old set,
+  and the next recheck that changed nothing (a ring left waiting for memory, a room refused
+  admission) found that plan matching and marked a started ring current on frames that never
+  drew it (Codex, review of PR 55). Guard: `pulse_pieces_test.cpp`,
   a refused rebuild of a shared piece (both rings stay shown on the old set, then rebuilt at the
-  next change; red when `starve()` frees it) and a refused first build (only the starting ring
-  waits).
+  next change; red when `starve()` frees it), a refused first build (only the starting ring
+  waits), and "a refused rebuild leaves the playing set described by its own plan" (red before:
+  the started ring shown on the old frames, 6 frames unlike the per-tile composition).
 - **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
   one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
   per pulsing room reaching it, at most 16 of each): the peak of a rebuild, exactly, with one

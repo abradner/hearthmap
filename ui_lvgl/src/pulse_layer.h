@@ -396,16 +396,19 @@ class PulseLayer {
   /// through LVGL); the tables and every frame are then computed by a WorkJob, on the worker
   /// when there is one (D-069).
   ///
-  /// Hand-off (worker.h's rule, applied here): at submit the unit's captures and its lists of
-  /// tables are swapped into the job (`below`, `full`, `rings`, `rooms`), every table and the new
-  /// set (`next`) are allocated, and the inputs that can change on the main loop (room colours,
-  /// the frame rate, the unit's size and place) are copied in. While `out`, the job owns all of
-  /// that and the main loop touches none of it; it reads only sizes, for accounting. Anything
-  /// that would have dropped the set being built (a change under the unit, a release, a pause, a
-  /// coarser rate) now bumps the unit's `gen` and cancels the lane. When the job is back, its
-  /// captures and lists are swapped back into the unit, the tables are freed (the lists stay:
-  /// at most one unit holds tables at a time), and the set is adopted only if it ran to the end
-  /// and the unit's `gen` is still the one it was built for; otherwise it is freed.
+  /// Hand-off (worker.h's rule, applied here): at submit the unit's captures are swapped into the
+  /// job (`below`, `full`), the pulses reaching it are planned into the job's own lists (`rings`,
+  /// `rooms`, reserved at construction; the unit's keep naming its playing set's pulses), every
+  /// table and the new set (`next`) are allocated, and the inputs that can change on the main loop
+  /// (room colours, the frame rate, the unit's size and place) are copied in. While `out`, the job
+  /// owns all of that and the main loop touches none of it; it reads only sizes, for accounting.
+  /// Anything that would have dropped the set being built (a change under the unit, a release, a
+  /// pause, a coarser rate) now bumps the unit's `gen` and cancels the lane. When the job is back,
+  /// its captures are swapped back into the unit, and the set is adopted, with the job's lists as
+  /// the unit's plan, only if it ran to the end and the unit's `gen` is still the one it was built
+  /// for; otherwise the set and the job's lists are freed, and the unit's plan still names the set
+  /// it plays (a refused or discarded build never changes it: review of PR 55). Either way the
+  /// tables are freed (the lists stay: at most one unit holds tables at a time).
   /// Nothing the job reads besides is ever written after construction (the ring and keyline
   /// tables, every opacity table, phases, ring centres, room segments).
   struct Job final : WorkJob {
@@ -501,7 +504,7 @@ class PulseLayer {
   /// reaching it, colours and rate), and its captures equal the staged ones: nothing to rebuild.
   bool unchanged(Tile& t) const;
   /// The piece's playing set lists exactly the pulses plan_piece() would list now, in order and
-  /// colour (never while a job holds its lists).
+  /// colour (its lists name the playing set's pulses, whatever a job is planning).
   bool plan_matches(const RingPiece& p) const;
   /// The last ring of the piece's cover that pulses now, or rings_.size() when none does.
   std::size_t top_ring(const RingPiece& p) const;
@@ -536,7 +539,7 @@ class PulseLayer {
   void fill_table(RoomRef& ref, std::int32_t x0, std::int32_t y0, std::int32_t w,
                   std::int32_t h) const;
   /// Gives back the unit's tables and keeps its lists (unchanged() reads which pulses and colours
-  /// they name). Main loop only, and never while a job holds the lists.
+  /// they name). Main loop only.
   void free_tables(Tile& t);
   /// Allocates and fills the unit's tables again from its lists: verify_shown()'s reference
   /// frames only. False when the port refused one (the caller frees what was granted).

@@ -762,6 +762,69 @@ TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that w
   REQUIRE(set_bulk_memory(nullptr));
 }
 
+TEST_CASE("ring pieces: a refused rebuild leaves the playing set described by its own plan") {
+  // two_rings(), ring 0 pulsing: a piece both tiles hold plays a set planned for ring 0 alone.
+  // Ring 1 starts and the piece's new set is refused: the old set keeps playing, and ring 1
+  // waits. The piece's plan must still be the old set's (ring 0 alone). If it took the refused
+  // build's plan (rings 1 and 0), the next recheck that changes nothing (here ring 2 starting
+  // and left waiting for memory) would find that plan matching and mark ring 1 current, so
+  // ring 1 would show on frames that never drew it (review of PR 55).
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    const Scene s = two_rings();
+    std::size_t two = 0, three = 0;  // the coarsest step's need with rings 0, 1 and 0, 1, 2
+    {
+      Fixture g(s, kMuch);
+      g.start(s);
+      two = g.stats().need_bytes[4];
+      g.layer->set_ring(2, true);
+      three = g.stats().need_bytes[4];
+    }
+    REQUIRE(two < three);
+    Scene first = s;
+    first.rings_on = {0};
+    Fixture f(s, (two + three) / 2);  // rings 0 and 1 fit; ring 2 is left waiting
+    f.start(first);
+    std::size_t shared = f.layer->piece_count();
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      if (v.cover.size() == 2U && contains(v.near, 2U)) shared = i;
+    }
+    REQUIRE(shared < f.layer->piece_count());
+    const PulsePieceView v = f.layer->piece_view(shared);
+    REQUIRE(v.shown);
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    mem.bytes = (px * v.count + 32U + w) * 2U;
+    mem.armed = true;
+    f.layer->set_ring(1, true);
+    f.settle();
+    REQUIRE(mem.refused >= 1U);
+    CHECK(f.layer->piece_view(shared).frames == v.frames);  // the old set plays on
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));    // ring 1 waits for it
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+    f.layer->set_ring(2, true);  // left waiting: nothing the piece plans changes
+    f.settle();
+    CHECK(f.stats().rings_shown == 1U);
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    const char* why = "";
+    bool ok = f.layer->verify_shown(&why);
+    INFO(why);
+    CHECK(ok);
+    // Memory again: rebuilt with ring 1, and every frame is the per-tile composition.
+    mem.armed = false;
+    f.layer->set_ring(2, false);
+    f.layer->mark_dirty(v.area);
+    f.settle();
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    std::size_t bad = 0;
+    CHECK(compare_with_tiles(f, {0, 1}, bad) > 0U);
+    CHECK(bad == 0U);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("ring pieces: a refused first build of a piece hides only the rings that need it") {
   // Ring 2 of three_rings() starts while 0 and 1 show; a piece only ring 2's tile holds is
   // refused its first set. Ring 2 cannot show (a ring appears whole); 0 and 1 stay shown.

@@ -431,7 +431,14 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
       }
     }
   }
-  for (Cell& c : cells_) c.refs.reserve(c.rooms.size());
+  // The job plans into its own lists (submit_job()): reserved now for the most any unit lists.
+  std::size_t most_rooms = kMaxComposed;
+  for (Cell& c : cells_) {
+    c.refs.reserve(c.rooms.size());
+    most_rooms = std::max(most_rooms, c.rooms.size());
+  }
+  job_.rings.reserve(kMaxComposed);
+  job_.rooms.reserve(most_rooms);
   // Present table slots: one per ring piece, then kMaxPieces per cell.
   for (std::size_t i = 0; i < pieces_.size(); ++i) {
     pieces_[i].t.slot = i;
@@ -578,13 +585,10 @@ void PulseLayer::apply_cut(std::size_t layer) {
     p.cover.clear();
     p.near.clear();
     p.rooms_near.clear();
-    // A job still out on the worker holds the lists: they come back with it (collect_job()),
-    // naming the old cut's pulses, and are never read before the next build plans them again
-    // (the piece's set went with release(), so nothing compares with them).
-    if (!(job_.out && job_.tile == &p.t)) {
-      p.rings.clear();
-      p.rooms.clear();
-    }
+    // Its set went with release(), and its plan goes with it. A job still out on the worker plans
+    // into its own lists, which release() made sure are never adopted (collect_job()).
+    p.rings.clear();
+    p.rooms.clear();
     // A slot past this cut: nothing, nowhere (no ring holds it, so it never needs frames).
     p.t.area = n < cut.size() ? cut[n].a : lv_area_t{0, 0, -1, -1};
     size_tile(p.t, origin_);
@@ -1492,15 +1496,11 @@ bool PulseLayer::submit_job() {
   Tile& t = *job_.tile;
   RingPiece* piece = piece_of(&t);
   Cell* cell = piece == nullptr ? cell_of(&t) : nullptr;
-  // Lend the captures and the lists (their reserved capacity travels with them, D-064).
+  // Lend the captures. The lists are planned into the job's own (reserved at construction): the
+  // unit's stay the playing set's plan until a new set is adopted with the job's (collect_job()),
+  // so a refused or discarded build never leaves the playing set described by another plan.
   job_.below.swap(t.below);
   job_.full.swap(t.full);
-  if (piece != nullptr) {
-    job_.rings.swap(piece->rings);
-    job_.rooms.swap(piece->rooms);
-  } else if (cell != nullptr) {
-    job_.rooms.swap(cell->refs);
-  }
   bool ok = true;
   if (piece != nullptr) {
     ok = plan_piece(*piece);
@@ -1546,16 +1546,27 @@ void PulseLayer::collect_job(bool completed) {
   Cell* cell = piece == nullptr ? cell_of(&t) : nullptr;
   t.below.swap(job_.below);
   t.full.swap(job_.full);
-  if (piece != nullptr) {
-    piece->rings.swap(job_.rings);
-    piece->rooms.swap(job_.rooms);
-  } else if (cell != nullptr) {
-    cell->refs.swap(job_.rooms);
+  const bool adopted = completed && job_.gen == t.gen;
+  // Moved entry by entry, within the unit's capacity reserved at construction (D-064): the
+  // job's lists keep theirs for the next build.
+  auto take = [](auto& to, auto& from) {
+    to.clear();
+    for (auto& ref : from) to.push_back(std::move(ref));
+  };
+  if (adopted && piece != nullptr) {
+    // The new set's plan goes with it; until now the unit's lists named the playing set's.
+    take(piece->rings, job_.rings);
+    take(piece->rooms, job_.rooms);
+  } else if (adopted && cell != nullptr) {
+    take(cell->refs, job_.rooms);
   }
   // Composing is over, built or not: nothing reads the tables until the next build, which
-  // allocates and fills them again (need_at() counts them for one unit in composition).
+  // allocates and fills them again (need_at() counts them for one unit in composition). A plan
+  // not adopted goes with its tables.
+  job_.rings.clear();
+  job_.rooms.clear();
   free_tables(t);
-  if (completed && job_.gen == t.gen) {
+  if (adopted) {
     ++stats_.sets_built;
     finish_job();
     return;
