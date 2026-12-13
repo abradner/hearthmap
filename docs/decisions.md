@@ -2223,9 +2223,15 @@ wider than a week's 336 buckets (728 px here) is given 336 columns, spread and j
 **While it is open the map is not visible, so nothing about it may cost anything:** the
 Screen's top bar, map and HUD are one container (`ScreenWidgets::base`), hidden while the
 takeover is open, so LVGL invalidates and draws none of it whatever changes there (a reading, a
-heat rebuild); every piece in the present table is revoked by the card's own opening, which
-invalidates the whole canvas (D-082's `on_invalidate()`, the one place that enforces it), so the
-player pushes nothing; the pulse
+heat rebuild); every piece in the present table is revoked when the takeover opens
+(`set_map_suspended()` calls `PresentTable::revoke_all()`), so the player pushes nothing from
+that moment. (An earlier version left this to the card's invalidation through D-082's
+`on_invalidate()`; LVGL sends no invalidation event in its FULL render mode, ESPHome's
+`full_refresh: true`, so there the player could push until the next render started. The
+explicit revocation holds whatever events LVGL sends: screen test "opening a takeover revokes
+every admitted piece itself, without LVGL's events", red without it. The card's invalidation
+revokes too, in every mode since D-082's FULL-mode amendment; the takeover does not rely on
+it.) The pulse
 layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
 or adopted, frames already listed dropped); `Screen::prepare_step()` and `show_due_frames()`
 return at once. Closing shows the container again and resumes the pulses at the frame the clock

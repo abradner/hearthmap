@@ -368,14 +368,17 @@ struct Screen::Impl {
   /// A takeover covers the whole canvas while it is open, so nothing under it is drawn, checked,
   /// pushed, built or invalidated (D-083): everything but the card is hidden (LVGL then
   /// invalidates and draws none of it, whatever changes there), and the pulse layer is suspended
-  /// (no frame chosen, nothing captured, composed or adopted). The present table needs no step
-  /// of its own: the card, shown just before, invalidates the whole canvas, and that
-  /// invalidation revokes every piece (on_invalidate(), D-082), so the player pushes nothing.
-  /// Closing shows the rest again and resumes the pulses at the frame the clock says; each piece
-  /// is checked and admitted afresh.
+  /// (no frame chosen, nothing captured, composed or adopted).
+  /// The present table is revoked here, so the player pushes nothing from the moment the
+  /// takeover opens. This is the takeover's own guarantee: the card's invalidation also revokes
+  /// (D-082's display callbacks), but only if LVGL sends an event for it, which depends on the
+  /// render mode and on invalidation being enabled (an earlier version relied on it and was
+  /// wrong in FULL mode until on_refr_request()). Closing shows the rest again and resumes the
+  /// pulses at the frame the clock says; each piece is checked and admitted afresh.
   void set_map_suspended(bool suspend) {
     if (suspend == map_suspended) return;
     map_suspended = suspend;
+    if (suspend && deps.present_table != nullptr) deps.present_table->revoke_all();
     if (pulses) pulses->set_suspended(suspend);
     lv_obj_set_hidden(w.base, suspend);
     count();

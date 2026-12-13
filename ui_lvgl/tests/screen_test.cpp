@@ -2352,6 +2352,33 @@ TEST_CASE("in LVGL's full-refresh mode an invalidation still revokes, and clears
   lv_obj_delete(card);
 }
 
+TEST_CASE("opening a takeover revokes every admitted piece itself, without LVGL's events") {
+  // D-083: the player pushes nothing while a takeover is open. The Screen revokes the table when
+  // the takeover opens, not by way of the card's invalidation: LVGL sends no invalidation event
+  // in some modes (FULL) or at all (invalidation disabled, as here, which isolates this path from
+  // both display callbacks).
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  NoBusLock lock;
+  PresentTable table(lock);
+  Rig rig(c, 0, 1, nullptr, &table);
+  CountingPresenter presenter;
+  std::uint32_t t = 0;
+  const std::size_t slot = admit_ring(rig, table, presenter, t);
+  REQUIRE(slot < table.slots());
+  ViewModel open = test::temperature_vm(rig.config);
+  open.pins[0].active_value = 33.0;
+  open.pins[0].active_severity = Severity::Danger;
+  OverlayView ov;
+  ov.pin_index = 1;
+  open.overlay = ov;
+  lv_display_t* disp = rig.display.display();
+  lv_display_enable_invalidation(disp, false);
+  rig.screen->update(open, rig.header, 1000);
+  for (std::size_t s = 0; s < table.slots(); ++s) CHECK_FALSE(table.published(s));
+  lv_display_enable_invalidation(disp, true);
+}
+
 TEST_CASE("an LVGL invalidation touching an admitted piece revokes it; one elsewhere does not") {
   NoBusLock lock;
   PresentTable table(lock);
