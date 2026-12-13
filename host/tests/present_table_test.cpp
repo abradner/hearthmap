@@ -504,9 +504,13 @@ struct CardRun {
   std::size_t clear_pieces = 0;     ///< pieces admitted (clear of the overlay) at the end of steady
   double clear_rate = 0;            ///< the frames a second those pieces animate at, all together
   std::size_t frozen_touching = 0;  ///< at the end of steady: frozen pieces the overlay reaches
-  std::size_t frozen_clear = 0;     ///< and frozen pieces it does not (none may be)
-  std::size_t frozen_past_box = 0;  ///< frozen pieces wholly outside the overlay's box
-  std::size_t frozen_after_close = 0;       ///< pieces still frozen at the end
+  /// and frozen pieces it does not, nor any ring they stop with (none may be): a piece stops with
+  /// every ring whose tile holds it, and so on through those rings' pieces (D-085)
+  std::size_t frozen_clear = 0;
+  std::size_t frozen_with_ring = 0;    ///< frozen pieces it does not reach, stopped with their ring
+  std::size_t moving_in_still = 0;     ///< pieces admitted in a ring that has a frozen piece (none)
+  std::size_t frozen_past_box = 0;     ///< frozen pieces it reaches wholly outside its box
+  std::size_t frozen_after_close = 0;  ///< pieces still frozen at the end
   std::uint32_t pushes_where_card_was = 0;  ///< after 3200 ms, pushes meeting the card's area
   std::size_t differing = 0;  ///< pixels differing from LVGL's full render, summed over steps
   std::uint32_t compared = 0;
@@ -640,17 +644,60 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
         }
       }
       if (t + kTickMs >= 3008) {
-        // The last steady step: the pieces animating clear of the card, and the frames a second
-        // they should be pushed at (a ring's frame time at this rate, or a room outline's).
+        // The last steady step. Which shown rings stop together, decided here from geometry: a
+        // piece lies inside the tile of every ring that holds it, rings holding one piece are
+        // joined, and a group with a piece the card reaches is still (D-085).
+        std::vector<lv_area_t> tiles;
+        for (lv_obj_t* ring : w.pin_pulse) {
+          lv_area_t a;
+          lv_obj_get_coords(ring, &a);
+          if (!lv_obj_is_hidden(ring)) tiles.push_back(a);
+        }
+        std::vector<std::size_t> group(tiles.size());
+        for (std::size_t i = 0; i < group.size(); ++i) group[i] = i;
+        auto find = [&group](std::size_t i) {
+          while (group[i] != i) i = group[i] = group[group[i]];
+          return i;
+        };
+        auto holders = [&tiles](const lv_area_t& a) {
+          std::vector<std::size_t> v;
+          for (std::size_t i = 0; i < tiles.size(); ++i) {
+            const lv_area_t& b = tiles[i];
+            if (a.x1 >= b.x1 && a.x2 <= b.x2 && a.y1 >= b.y1 && a.y2 <= b.y2) v.push_back(i);
+          }
+          return v;
+        };
+        std::vector<bool> still(tiles.size(), false);
+        for (int pass = 0; pass < 2; ++pass) {
+          for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+            ui::PlanRect f;
+            if (!table.watched(slot, &f)) continue;
+            const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
+            const std::vector<std::size_t> h = holders(fa);
+            for (std::size_t i = 1; pass == 0 && i < h.size(); ++i) group[find(h[i])] = find(h[0]);
+            if (pass == 1 && !h.empty() && overlay_touches(w.detail, fa)) still[find(h[0])] = true;
+          }
+        }
+        // The pieces animating clear of the card, and the frames a second they should be pushed
+        // at (a ring's frame time at this rate, or a room outline's).
         for (std::size_t slot = 0; slot < table.slots(); ++slot) {
           ui::PlanRect f;
-          if (table.frozen(slot) && table.watched(slot, &f)) {
-            const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
-            ++(overlay_touches(w.detail, fa) ? r.frozen_touching : r.frozen_clear);
+          if (!table.watched(slot, &f)) continue;
+          const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
+          const std::vector<std::size_t> h = holders(fa);
+          const bool in_still = !h.empty() && still[find(h[0])];
+          if (table.published(slot) && in_still) ++r.moving_in_still;
+          if (table.frozen(slot)) {
+            if (overlay_touches(w.detail, fa)) {
+              ++r.frozen_touching;
+            } else {
+              ++(in_still ? r.frozen_with_ring : r.frozen_clear);
+            }
             lv_area_t box;
             lv_obj_get_coords(w.detail, &box);
-            if (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1) {
-              ++r.frozen_past_box;
+            if (overlay_touches(w.detail, fa) &&
+                (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1)) {
+              ++r.frozen_past_box;  // reached by a draw margin only
             }
           }
           if (!table.published(slot)) continue;
@@ -743,9 +790,12 @@ TEST_CASE(
   CHECK(r.steady.restarts == 0);
   CHECK(r.steady.fallbacks == 0);
   CHECK(r.steady.frozen > 100);  // the pieces it touches: frames that cost nothing
-  // Frozen are exactly the pieces it touches: none clear of it.
+  // Frozen are exactly the pieces it touches and the rest of the rings they stop with (a ring is
+  // animated or still as a whole, D-085): none clear of both, none of those rings animating.
   CHECK(r.frozen_touching > 0);
+  CHECK(r.frozen_with_ring > 0);  // the rest of the rings under the card's edge
   CHECK(r.frozen_clear == 0);
+  CHECK(r.moving_in_still == 0);
   // Nothing the overlay reaches is admitted or pushed while it is open, steady or opening.
   CHECK(r.steady.touching_published == 0);
   CHECK(r.steady.touching_pushes == 0);
@@ -804,6 +854,7 @@ TEST_CASE(
     const CardRun r = card_over_rings(kFullRateMemory, 0, compare, true);
     CHECK(r.frozen_past_box > 0);  // pieces reached past the box, frozen
     CHECK(r.frozen_clear == 0);
+    CHECK(r.moving_in_still == 0);
     CHECK(r.steady.touching_published == 0);
     CHECK(r.steady.touching_pushes == 0);
     CHECK(r.steady.renders == 0);

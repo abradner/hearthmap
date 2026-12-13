@@ -2578,13 +2578,26 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     if (table != nullptr && impl_->detail_was_open) {
       lv_area_t a;
       lv_obj_get_coords(d.image, &a);
-      if (reaches_into(impl_->w.detail, a)) {
+      bool stop = reaches_into(impl_->w.detail, a);
+      if (!stop) {
+        // A piece of a ring that is still (another of its pieces frozen) stops with it.
+        for (const auto& m : impl_->pulses->freeze_group(d.slot, d.frame, false)) {
+          stop = stop || table->frozen(m.slot);
+        }
+      }
+      if (stop) {
         // The detail touches it: frozen on this frame, drawn once by LVGL so the panel shows
         // exactly what its descriptor holds (the player may have pushed a frame either side of
-        // it), then nothing until the detail closes or something changes over it (D-082).
+        // it), then nothing until the detail closes or something changes over it (D-082). And
+        // every piece of every ring it belongs to with it, on the same moment, so a ring is
+        // animated or still as a whole (D-085: a ring is several pieces now).
         d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
-        impl_->invalidate_own(d.image);
-        table->freeze(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+        for (const auto& m : impl_->pulses->freeze_group(d.slot, d.frame)) {
+          if (table->frozen(m.slot)) continue;
+          impl_->invalidate_own(m.image);
+          table->freeze(m.slot, m.area.x1, m.area.y1, lv_area_get_width(&m.area),
+                        lv_area_get_height(&m.area));
+        }
         if (tally != nullptr) ++tally->frozen;
         continue;
       }

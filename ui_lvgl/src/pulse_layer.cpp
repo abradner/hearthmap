@@ -444,6 +444,8 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   // (requeue() can add one more), and everything capture() may hide.
   due_.reserve(2 * present_slots());
   due_out_.reserve(due_.capacity());
+  still_.reserve(pieces_.size() + 1U);
+  marked_.assign(pieces_.size(), 0);
   capture_hidden_.reserve(pins_.size() + 16);
   // Staging for captures, the largest unit's size, in any layer's cut (a cell only shrinks from
   // its first area).
@@ -2232,6 +2234,65 @@ bool PulseLayer::anim_piece(std::size_t slot, AnimPiece& out) const {
   out.count = t->shown.count;
   out.frame_ms = t->shown.frame_ms;
   return true;
+}
+
+const BulkVector<PulseLayer::Still>& PulseLayer::freeze_group(std::size_t slot,
+                                                              const std::uint16_t* frame,
+                                                              bool point_frames) {
+  still_.clear();
+  auto view_area = [](const Tile& t, std::size_t k) {
+    const Piece& pc = t.pc[k];
+    return lv_area_t{t.area.x1 + pc.ox, t.area.y1 + pc.oy,
+                     t.area.x1 + pc.ox + static_cast<std::int32_t>(pc.dsc.header.w) - 1,
+                     t.area.y1 + pc.oy + static_cast<std::int32_t>(pc.dsc.header.h) - 1};
+  };
+  if (slot >= pieces_.size()) {
+    if (slot - pieces_.size() < cells_.size() * kMaxPieces) {
+      const std::size_t i = slot - pieces_.size();
+      const Tile& t = cells_[i / kMaxPieces].t;
+      still_.push_back(Still{slot, t.pc[i % kMaxPieces].img, view_area(t, i % kMaxPieces)});
+    }
+    return still_;
+  }
+  const Tile& first = pieces_[slot].t;
+  if (!tile_shown(first) || !first.shown.complete || first.shown.frame_ms == 0 ||
+      frame == nullptr) {
+    still_.push_back(Still{slot, first.pc[0].img, view_area(first, 0)});
+    return still_;
+  }
+  // The moment the frame shows (every piece plays at phase 0): k frames of its set's frame time.
+  const std::size_t px0 = static_cast<std::size_t>(first.w) * static_cast<std::size_t>(first.h);
+  const auto k = static_cast<std::uint32_t>(static_cast<std::size_t>(frame - first.shown.frames()) /
+                                            std::max<std::size_t>(px0, 1));
+  const std::uint32_t moment = k * first.shown.frame_ms;
+  // Every piece reachable from it through shown rings' tiles, a piece at a time (each piece is
+  // listed once, so this is bounded by the pieces, with no container grown: D-064).
+  std::fill(marked_.begin(), marked_.end(), std::uint8_t{0});
+  marked_[slot] = 1;
+  still_.push_back(Still{slot, first.pc[0].img, view_area(first, 0)});
+  for (std::size_t at = 0; at < still_.size(); ++at) {
+    for (std::size_t j : pieces_[still_[at].slot].cover) {
+      if (!rings_[j].vis) continue;
+      for (std::size_t n : rings_[j].pieces) {
+        if (marked_[n] != 0U) continue;
+        marked_[n] = 1;
+        Tile& t = pieces_[n].t;
+        if (!tile_shown(t) || !t.shown.complete || t.shown.frame_ms == 0) continue;
+        still_.push_back(Still{n, t.pc[0].img, view_area(t, 0)});
+      }
+    }
+  }
+  // Each on its frame for that moment (the clock's own arithmetic, frame_index()).
+  if (!point_frames) return still_;
+  for (const Still& s : still_) {
+    Tile& t = pieces_[s.slot].t;
+    const int index = frame_index(t, moment);
+    if (index < 0) continue;
+    const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
+    point(t, t.shown.frames() + static_cast<std::size_t>(index) * px);
+    t.shown_index = index;
+  }
+  return still_;
 }
 
 const BulkVector<PulseLayer::Due>& PulseLayer::take_due() {

@@ -2330,6 +2330,18 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
 - **A ring appears whole**: it shows once every piece of its tile plays a set built or kept while
   it pulsed (`ring_ready()`); a piece shows while a shown ring's tile holds it. Outline cells
   are cut against the shown rings' tiles, which their pieces fill exactly, as before.
+- **A ring stops whole** (`freeze_group()`): D-082's freeze rule (a piece the open detail
+  reaches stays on its frame) now stops every piece of every shown ring whose tile holds that
+  piece, and so on through those rings' pieces (a shared piece cannot animate one ring and hold
+  another), all on the same moment; a piece of such a ring whose frame comes due while the
+  detail is open stops too. Per tile a ring was usually one view and froze whole; per piece the
+  card's edge froze only the pieces it touched. Since D-083 nothing in normal operation puts the
+  detail over the map, so this is the safety net's behaviour. A change over one frozen piece
+  still thaws only it (D-082); its next frame, the detail still open, stops it again. Pieces
+  refused as partly covered are not stopped: LVGL draws each of their frames, so they animate
+  with their ring. Guard: `present_table_test.cpp`'s safety-net cases count frozen pieces of the
+  rings the card reaches (`frozen_with_ring` > 0) and admitted pieces in a ring with a frozen
+  piece (`moving_in_still` == 0; 11 and 15 with the group freeze removed).
 - **A refused buffer keeps the old set playing** (`starve()`): a piece is shared by every ring
   whose tile holds it, so freeing it on a refusal would hide all of them (per tile, a refusal
   hid one ring). A piece the port refuses that still plays a complete set it has not stepped

@@ -207,6 +207,20 @@ class PulseLayer {
   /// What the player needs to push slot `slot`'s piece: where it is and the frames it plays, by
   /// the same clock as tick(). False when the slot shows nothing now.
   bool anim_piece(std::size_t slot, AnimPiece& out) const;
+  /// A shown view that must stop with slot `slot` (freeze_group()).
+  struct Still {
+    std::size_t slot;
+    lv_obj_t* image;
+    lv_area_t area;  ///< screen px
+  };
+  /// The shown ring pieces that stop with ring piece slot `slot`, itself included, so a ring is
+  /// animated or still as a whole (D-085): every piece of every shown ring whose tile holds it,
+  /// and so on through the rings those pieces belong to. Each one's descriptor is pointed at its
+  /// frame for the moment `frame` (a frame of `slot`'s set, as listed by take_due()) shows,
+  /// unless `point` is false (only the list). An outline cell's slot, or a piece not shown,
+  /// stops alone (just itself, nothing pointed).
+  const BulkVector<Still>& freeze_group(std::size_t slot, const std::uint16_t* frame,
+                                        bool point = true);
 
   /// Diagnostics, for the perf log: counts, memory, and every rate step's need (need_at() five
   /// times: not for the frame path).
@@ -600,7 +614,9 @@ class PulseLayer {
   Worker* worker_ = nullptr;
   BulkVector<RingRef> no_rings_;  ///< a cell's (empty) ring list, for tile_inputs()
   Job job_;
-  BulkVector<Due> due_;  ///< reserved once: at most two per view
+  BulkVector<Still> still_;          ///< freeze_group()'s answer, reserved once
+  BulkVector<std::uint8_t> marked_;  ///< freeze_group()'s scratch, per piece, reserved once
+  BulkVector<Due> due_;              ///< reserved once: at most two per view
   BulkVector<Due> due_out_;
   BulkBuffer<std::uint16_t> reference_;  ///< verify_shown()'s scratch frame
   /// Captures land here first (the largest unit's size, taken at construction), so a recapture
