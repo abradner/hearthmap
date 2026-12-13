@@ -967,6 +967,41 @@ TEST_CASE("after a reboot, a pot whose history is still arriving raises no dry f
   }
 }
 
+TEST_CASE("a pending pot judged with a valid plateau is not held; one with no plateau is") {
+  // Last night's plateau is 10 %, below the live 15 %, so E = live and `from_plateau` is false:
+  // the exemption is "a usable P exists", not "E came from P". A pot already dry at dawn must
+  // show dry straight after a reboot.
+  Flat f(0.10, 0.0, 0.15);
+  HistorySeries* series = nullptr;
+  for (HistorySeries& s : f.h.series) {
+    if (s.pin == f.basil && s.role == Role::Moisture) series = &s;
+  }
+  REQUIRE(series != nullptr);
+  series->pending = true;
+  std::vector<HistoryCode> fresh(HistoryRing::storage_size(kDefaultHistoryBuckets));
+  SUBCASE("a valid dry plateau below the live reading: not held, shows dry") {
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    const PinView& basil = vm.pins[f.basil];
+    REQUIRE(basil.soil);
+    REQUIRE(basil.soil->plateau);
+    CHECK_FALSE(basil.soil->from_plateau);
+    CHECK_FALSE(basil.soil->held);
+    CHECK(basil.primary.severity == Severity::Warn);
+    bool listed = false;
+    for (const HudItem& item : vm.hud.items) listed |= item.pin_index == f.basil;
+    CHECK(listed);
+  }
+  SUBCASE("no plateau at all: held (positive control)") {
+    series->ring = HistoryRing(fresh.data(), kDefaultHistoryBuckets, kBucket);
+    series->ring.observe(f.now, 0.15);
+    const ViewModel vm = f.build(SoilRule::Plateau);
+    REQUIRE(vm.pins[f.basil].soil);
+    CHECK_FALSE(vm.pins[f.basil].soil->plateau);
+    CHECK(vm.pins[f.basil].soil->held);
+    CHECK(vm.pins[f.basil].primary.severity == Severity::Ok);
+  }
+}
+
 TEST_CASE("heat samples reuse the view model's soil judgement: the rule runs once per refresh") {
   Flat f;
   f.c.soil.rule = SoilRule::Plateau;
