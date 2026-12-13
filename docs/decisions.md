@@ -2355,7 +2355,9 @@ no water, so the panel calls them thirsty every sunny afternoon. **The owner's d
 (2026-12-13): a two-week pilot of one rule, plus one button to record when the panel's
 recommendation for a plant was noticeably wrong; no heat guard, no prediction.** The rule and its
 recommended constants come from an offline study over real history (not in this repo): far
-fewer afternoon false-dry flags, at the cost of noticing a real dry-out up to a day late.
+fewer afternoon false-dry flags, at the cost of noticing a real dry-out up to a day late (up to about 30 hours when the latest
+morning has fewer than four buckets and the rule falls back to the morning before, within its 30 h
+limit).
 (1) **Config:** `soil.rule: raw | plateau` (schema `$defs/soil`, `config.h` `SoilConfig`), default
 `raw`, so every existing config is unchanged; `validate()`, the defaults check, the host parser,
 the codegen, the editor (a select, round-tripped) and the example (`raw`, written out) move
