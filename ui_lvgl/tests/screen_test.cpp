@@ -548,10 +548,10 @@ TEST_CASE("taps become core events through LVGL's input pipeline") {
     CHECK(rig.sink.events.empty());
     rig.display.tap(100, 700);  // on the scrim, over the map
     REQUIRE(rig.sink.events.size() == 1);
-    CHECK(rig.sink.events[0].type == UiEvent::Type::CloseOverlay);
+    CHECK(rig.sink.events[0].type == UiEvent::Type::CloseDetail);
     rig.display.tap(1100, 300);  // on the scrim, over the HUD
     REQUIRE(rig.sink.events.size() == 2);
-    CHECK(rig.sink.events[1].type == UiEvent::Type::CloseOverlay);
+    CHECK(rig.sink.events[1].type == UiEvent::Type::CloseDetail);
   }
 }
 

@@ -522,6 +522,20 @@ void check_scalars(const Config& config, Issues& out) {
   if (config.hud.max_items < 1 || config.hud.max_items > kMaxHudItems) {
     out.error("/hud/max_items", "max_items must be 1..20");
   }
+  // D-083: the detail never covers the visible map. A source that maps an unknown string to
+  // one of the values already refused it; this catches a value no enumerator names.
+  switch (config.detail.presentation) {
+    case DetailPresentation::Auto:
+    case DetailPresentation::Takeover: break;
+    case DetailPresentation::Sidebar:
+      if (!sidebar_fits(config.canvas)) {
+        out.error("/detail/presentation",
+                  "sidebar needs a 360 px column of canvas right of map_area; use auto or "
+                  "takeover");
+      }
+      break;
+    default: out.error("/detail/presentation", "presentation must be auto, sidebar or takeover");
+  }
 }
 
 }  // namespace

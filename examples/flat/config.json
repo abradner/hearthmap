@@ -485,6 +485,9 @@
   "hud": {
     "max_items": 4
   },
+  "detail": {
+    "presentation": "auto"
+  },
   "heat": {
     "grid_cols": 48,
     "grid_rows": 40,

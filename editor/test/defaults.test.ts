@@ -2,15 +2,25 @@
 // keywords and core's default_band() in config.h (parsed here, so a change there turns this red).
 import { describe, expect, it } from "vitest";
 import schema from "../../schema/hearthmap.schema.json";
-import { DEFAULT_BANDS, DEFAULT_HEAT, DEFAULT_HUD_MAX_ITEMS, DEFAULT_LAYER, DEFAULT_STALE_AFTER_S, PANEL_MAP_AREA } from "../src/lib/defaults";
+import {
+  DEFAULT_BANDS,
+  DEFAULT_DETAIL_PRESENTATION,
+  DEFAULT_HEAT,
+  DEFAULT_HUD_MAX_ITEMS,
+  DEFAULT_LAYER,
+  DEFAULT_STALE_AFTER_S,
+  DETAIL_SIDEBAR_WIDTH,
+  PANEL_MAP_AREA,
+} from "../src/lib/defaults";
 import { blankConfig } from "../src/lib/ops";
-import { BAND_FIELDS, LAYERS } from "../src/lib/types";
+import { BAND_FIELDS, DETAIL_PRESENTATIONS, LAYERS } from "../src/lib/types";
 import { repoText } from "./helpers";
 
 const s = schema as unknown as {
   properties: { stale_after_s: { default: number } };
   $defs: {
     hud: { properties: { max_items: { default: number } } };
+    detail: { properties: { presentation: { default: string; enum: string[] } } };
     heat: { properties: Record<string, { default: number }> };
     layers: { properties: { default: { default: string } } };
   };
@@ -24,6 +34,8 @@ describe("defaults match the schema", () => {
     expect(DEFAULT_HEAT.grid_rows).toBe(s.$defs.heat.properties.grid_rows!.default);
     expect(DEFAULT_HEAT.idw_power).toBe(s.$defs.heat.properties.idw_power!.default);
     expect(DEFAULT_LAYER).toBe(s.$defs.layers.properties.default.default);
+    expect(DEFAULT_DETAIL_PRESENTATION).toBe(s.$defs.detail.properties.presentation.default);
+    expect([...DETAIL_PRESENTATIONS]).toEqual(s.$defs.detail.properties.presentation.enum);
   });
 });
 
@@ -69,6 +81,14 @@ describe("new projects' map area is the UI's map region (ui_lvgl/include/hearthm
   it("matches the region constants", () => {
     expect(PANEL_MAP_AREA).toEqual(region);
     expect(blankConfig().canvas.map_area).toEqual(region);
+  });
+
+  it("leaves the detail sidebar's column, so auto picks the sidebar (core's config.h)", () => {
+    const header = repoText("core/include/hearthmap/config.h");
+    const m = /inline constexpr std::int32_t kDetailSidebarWidth = (\d+);/.exec(header);
+    expect(m).not.toBeNull();
+    expect(DETAIL_SIDEBAR_WIDTH).toBe(Number(m![1]));
+    expect(constant("kScreenWidth") - (region.x + region.width)).toBeGreaterThanOrEqual(DETAIL_SIDEBAR_WIDTH);
   });
 
   it("clears the top bar and the HUD column, and stays on the screen", () => {

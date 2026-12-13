@@ -34,13 +34,13 @@ TEST_CASE("end to end: a tap on a plant opens its overlay; the scrim closes it")
 
   display.tap(580, 119);  // basil
   CHECK(app.process_events() == 1);
-  REQUIRE(app.ui_state().overlay_pin.has_value());
-  CHECK(*app.ui_state().overlay_pin == "plant_basil");
+  REQUIRE(app.ui_state().selected_pin.has_value());
+  CHECK(*app.ui_state().selected_pin == "plant_basil");
   CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().scrim));
 
   display.tap(100, 700);  // the scrim
   CHECK(app.process_events() == 1);
-  CHECK_FALSE(app.ui_state().overlay_pin.has_value());
+  CHECK_FALSE(app.ui_state().selected_pin.has_value());
   CHECK(lv_obj_is_hidden(app.screen().widgets().scrim));
 
   app.set_layer(Layer::Soil);

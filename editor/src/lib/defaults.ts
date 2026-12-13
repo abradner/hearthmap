@@ -66,6 +66,11 @@ export function defaultMapArea(canvas: { width: number; height: number }): Canva
  */
 export const PANEL_MAP_AREA: Readonly<CanvasRect> = { x: 0, y: 64, width: 920, height: 736 };
 
+/** The schema's default detail.presentation (docs/decisions.md D-083). */
+export const DEFAULT_DETAIL_PRESENTATION = "auto" as const;
+/** The sidebar's column, px: core's kDetailSidebarWidth (config.h), pinned by test/defaults.test.ts. */
+export const DETAIL_SIDEBAR_WIDTH = 360;
+
 /** Schema maxItems (ruling R3). */
 export const MAX_ROOMS = 64;
 export const MAX_PINS = 256;

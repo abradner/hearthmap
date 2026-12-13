@@ -150,7 +150,14 @@ them into `UiEvent`s. **Amended (contract round 1, R12):** while an overlay is o
 a tap on the scrim sends only `CloseOverlay`, a tap on the card sends nothing, and `TapMap` is sent
 only when no overlay is open (`view_model.h`, `UiEvent`). **Why:** core stays free of widget layout, and every UI behaviour is still
 a pure, tested function. **Would change if:** the overlay grows multiple pages or the map gains
-zoom.
+zoom. **Amended (D-083, issue 49): the overlay is the selected pin's detail, and its modality
+depends on where it is.** `UiState::overlay_pin` is `selected_pin`, and `CloseOverlay` is
+`CloseDetail`. A tap is turned into an event by core's `route_touch()` (`view_model.h`), from
+what LVGL says was touched and whether the detail is open: as a sidebar it is not modal (a tap on
+another pin switches the detail in place, on the selected pin, a room or empty map closes it, a
+HUD row selects, a layer tab keeps the selection, the back pill closes); as a takeover it is
+modal (only its close control closes it, nothing else answers). The scrim and its "tap anywhere
+outside" rule are gone with the card (D-083).
 
 ### D-014 Deferred work is tracked in GitHub issues on this repo (provisional)
 
@@ -2084,3 +2091,36 @@ the panel's capture of 2026-12-03 (`rate /2`, 8,403 KiB) means 15 frames a secon
 and they cost what D-072 describes. 30 frames a second for 18 rings needs about twice the sprite
 memory the panel gives them now (D-053's budget, three quarters of the PSRAM left past the
 reserve and the bake), or frames that cost less to store.
+
+### D-083 The detail never covers the visible map: a sidebar beside it, or a takeover of the whole canvas (provisional)
+
+**Question (issue 49):** a tapped pin opened a card floating over the middle of the map. Anything
+LVGL draws over the map fights the pulse sprites, which are pushed straight to the display
+(D-082): on the panel the card cost the main loop dearly, and the fix (freezing every pulse piece
+the card touches, D-082's amendment) is fast but leaves stills well past the card. **Default (the
+owner's decision): no floating card.** One detail panel with two placements, and the visible map
+is never covered. (1) **Config:** `detail.presentation` (`auto`, `sidebar` or `takeover`, default
+`auto`; schema, `config.h` `DetailConfig`). `sidebar` puts the panel in the HUD column, the
+rightmost 360 px of the canvas below the top bar, in place of the thirsty-plant list while it is
+open; `takeover` gives it the whole canvas. `auto` resolves to `sidebar` when the column fits
+(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`), else
+`takeover` (`detail_placement()`). The number is the mock-up's: a 344 px card 8 px inside a 360
+px slot, every row of its layout drawn for that width. The UI spec's map region (ending at x 920
+on the 1280 px panel, the editor's default for a new project) leaves exactly 360; the example's
+map area (ending at 904) leaves 376. An explicit `sidebar` without the room is refused by
+`validate()` (the panel would cover the map); the editor repeats that check as politeness
+(D-040). (2) **Tap routing** (D-013, amended): core's `route_touch(placement, detail_open,
+touch)` turns what LVGL says was touched (the map, a layer tab, a HUD row, the detail's close
+control, the rest of the detail) into an event or nothing. Sidebar: not modal; a tap on another
+pin switches the detail in place, on the selected pin, a room or empty map closes it (`apply()`
+already did exactly this for `TapMap`), a HUD row selects, the back pill closes. **Layer tabs,
+decided here:** selecting a layer keeps the selection in sidebar mode (the detail's graphs follow
+the active layer where a climate pin keeps both series, D-081; closing it would lose the pin for
+no gain). Takeover: modal; only its close control answers (the map, tabs and HUD are not visible
+under it). Every branch is a test in `core/tests/detail_routing_test.cpp`. **Rejected:** a
+floating card with less freezing (D-082's ladder already showed that anything over the map costs
+refreshes or stills); a sidebar that narrows the map (the map area is the config's, D-001, and a
+heat image of another width is another bake, D-055); `auto` judged on height too (the sidebar's
+layout fits any landscape canvas wide enough). **Would change if:** the panel gains a portrait
+layout with a HUD row below the map (then `auto` needs a second rule), or the owner wants the
+detail and the thirsty list side by side.

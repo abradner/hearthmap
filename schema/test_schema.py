@@ -109,6 +109,20 @@ class ConfigSchema(unittest.TestCase):
     def test_hud_cap_zero(self):
         self.assert_invalid(lambda d: d.update(hud={"max_items": 0}))
 
+    # detail.presentation (docs/decisions.md D-083). Whether a sidebar fits is validate()'s.
+    def test_detail_presentations_are_allowed(self):  # positive control
+        for value in ("auto", "sidebar", "takeover"):
+            with self.subTest(value=value):
+                doc = copy.deepcopy(EXAMPLE)
+                doc["detail"] = {"presentation": value}
+                self.assert_valid(doc)
+
+    def test_detail_presentation_unknown(self):
+        self.assert_invalid(lambda d: d.update(detail={"presentation": "floating"}))
+
+    def test_detail_unknown_key(self):
+        self.assert_invalid(lambda d: d.update(detail={"placement": "sidebar"}))
+
     def test_unknown_layer(self):
         self.assert_invalid(lambda d: d["layers"].update(noise={"warn_above": 60}))
 

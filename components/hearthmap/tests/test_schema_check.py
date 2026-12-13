@@ -90,6 +90,10 @@ def _mutations(example):
     yield m(lambda d: d["canvas"].update(map_rotation=45))
     yield m(lambda d: d["canvas"].update(map_rotation="90"))
     yield m(lambda d: d["canvas"].update(map_rotation=True))  # bool is not 1, nor 90
+    yield m(lambda d: d.update(detail={"presentation": "takeover"}))  # string enum (D-083)
+    yield m(lambda d: d.update(detail={"presentation": "floating"}))
+    yield m(lambda d: d.update(detail={"presentation": None}))
+    yield m(lambda d: d.update(detail={"mode": "auto"}))  # additionalProperties false
 
 
 def test_verdicts_match_reference_validator(gen, schema, example):

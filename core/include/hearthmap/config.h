@@ -263,6 +263,37 @@ struct HudConfig {
   std::int32_t max_items = 6;  ///< Plants listed before "+N more"; >= 1.
 };
 
+/// Where a selected pin's detail is shown (docs/decisions.md D-083). The visible map is never
+/// covered: either the detail takes the HUD column beside the map (Sidebar), or it takes the
+/// whole canvas while it is open (Takeover). Auto picks Sidebar when the column fits it
+/// (sidebar_fits()), else Takeover.
+enum class DetailPresentation : std::uint8_t { Auto, Sidebar, Takeover };
+
+struct DetailConfig {
+  DetailPresentation presentation = DetailPresentation::Auto;
+};
+
+/// The sidebar's slot: the rightmost 360 px of the canvas, below the top bar (on the 1280 px
+/// panel, x 920..1280, the UI spec's HUD column right of its map region). The panel's card is
+/// 344 px wide, 8 px inside it on each side: the width every row of its layout was drawn for
+/// (the approved mock-up, issue 49).
+inline constexpr std::int32_t kDetailSidebarWidth = 360;
+
+/// The canvas right of the map area holds the sidebar's slot, so the panel never covers the
+/// map: canvas.width - (map_area.x + map_area.width) >= kDetailSidebarWidth. The UI spec's map
+/// region (ending at 920, the editor's default for a new project) leaves exactly that; the
+/// example's map area (ending at 904) leaves 16 px more. Width only: the sidebar's layout fits
+/// any height a landscape canvas that wide has.
+inline bool sidebar_fits(const Canvas& canvas) {
+  const std::int64_t right = static_cast<std::int64_t>(canvas.map_area.x) +
+                             static_cast<std::int64_t>(canvas.map_area.width);
+  return static_cast<std::int64_t>(canvas.width) - right >=
+         static_cast<std::int64_t>(kDetailSidebarWidth);
+}
+
+/// The two placements a presentation resolves to.
+enum class DetailPlacement : std::uint8_t { Sidebar, Takeover };
+
 struct Config {
   int version = kSchemaVersion;
   Canvas canvas;
@@ -280,9 +311,22 @@ struct Config {
   Seconds stale_after = 10800;               ///< Global staleness timeout; > 0.
   HeatConfig heat;
   HudConfig hud;
+  DetailConfig detail;
 
   const LayerConfig& layer(Layer l) const { return layers[index_of(l)]; }
 };
+
+/// Where this config shows a selected pin's detail: Sidebar or Takeover as configured; Auto is
+/// Sidebar when sidebar_fits(config.canvas), else Takeover (D-083). A validated config never
+/// asks for a Sidebar that does not fit.
+inline DetailPlacement detail_placement(const Config& config) {
+  switch (config.detail.presentation) {
+    case DetailPresentation::Sidebar: return DetailPlacement::Sidebar;
+    case DetailPresentation::Takeover: return DetailPlacement::Takeover;
+    case DetailPresentation::Auto: break;
+  }
+  return sidebar_fits(config.canvas) ? DetailPlacement::Sidebar : DetailPlacement::Takeover;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Validation and the source seam
@@ -313,7 +357,8 @@ struct ConfigIssue {
 ///   matching ^[a-z0-9_]+\.[a-z0-9_]+$; a photo on a pin that is not a Plant, or a photo id not
 ///   matching ^[a-z0-9][a-z0-9_-]{0,47}$; stale_after or a pin's stale_after < 1; grid_cols or
 ///   grid_rows outside 2..256; idw_power not in (0, 8] (or non-finite); hud.max_items outside
-///   1..20; a non-finite band value.
+///   1..20; detail.presentation not one of the DetailPresentation values; a non-finite band
+///   value.
 /// Errors, semantic rules:
 ///   duplicate room or pin ids; a pin naming an unknown room; a polygon that is not simple
 ///   (edges cross or overlap, a zero-length edge, or zero area); a pin
@@ -325,7 +370,8 @@ struct ConfigIssue {
 ///   happy_max; band ordering violated (see Band) on any layer, enabled or not; a landscape
 ///   canvas with width <= height or portrait with height <= width; default_layer disabled;
 ///   temperature_unit Fahrenheit while layers[Temperature].present != kAllBandFields, reported
-///   once at "/layers/temperature" (the defaults are Celsius, D-011).
+///   once at "/layers/temperature" (the defaults are Celsius, D-011); detail.presentation
+///   Sidebar on a canvas where !sidebar_fits() (the panel would cover the map, D-083).
 /// Warnings: a pin whose position is outside its room's polygon; an enabled layer no pin feeds.
 /// validate() judges rooms and pins in the frame the config stores them in (the plan's own,
 /// before apply_map_rotation()), the frame the editor checks too, so the two agree on every

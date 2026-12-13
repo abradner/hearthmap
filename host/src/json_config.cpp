@@ -335,7 +335,7 @@ class Parser {
     if (!object_at(j, "")) return;
     only(j, "",
          {"$schema", "version", "canvas", "temperature_unit", "rooms", "pins", "layers",
-          "stale_after_s", "hud", "heat"});
+          "stale_after_s", "hud", "detail", "heat"});
     if (auto* v = required(j, "version", "")) {
       if (auto n = integer(*v, "/version", std::numeric_limits<int>::min(),
                            std::numeric_limits<int>::max())) {
@@ -385,6 +385,24 @@ class Parser {
         only(*v, "/hud", {"max_items"});
         if (auto* m = member(*v, "max_items")) {
           if (auto n = integer(*m, "/hud/max_items")) c.hud.max_items = narrow<std::int32_t>(*n);
+        }
+      }
+    }
+    if (auto* v = member(j, "detail")) {
+      if (object_at(*v, "/detail")) {
+        only(*v, "/detail", {"presentation"});
+        if (auto* m = member(*v, "presentation")) {
+          if (auto p = string(*m, "/detail/presentation")) {
+            if (*p == "auto") {
+              c.detail.presentation = DetailPresentation::Auto;
+            } else if (*p == "sidebar") {
+              c.detail.presentation = DetailPresentation::Sidebar;
+            } else if (*p == "takeover") {
+              c.detail.presentation = DetailPresentation::Takeover;
+            } else {
+              error("/detail/presentation", "expected \"auto\", \"sidebar\" or \"takeover\"");
+            }
+          }
         }
       }
     }

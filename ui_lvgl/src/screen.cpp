@@ -518,7 +518,7 @@ struct Screen::Impl {
     }
   }
 
-  static void on_scrim_click(lv_event_t* e) { self(e)->send(UiEvent::close_overlay()); }
+  static void on_scrim_click(lv_event_t* e) { self(e)->send(UiEvent::close_detail()); }
 
   // ---- construction ---------------------------------------------------------------------------
 

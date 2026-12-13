@@ -73,6 +73,23 @@ def test_map_rotation_default_is_read_from_the_schema(gen, schema, minimal):
     assert "c.canvas.map_rotation = 180;" in src
 
 
+def test_detail_presentation_is_emitted_as_written_and_defaults_from_the_schema(
+        gen, schema, minimal):  # D-083
+    import copy
+
+    src = gen.emit_config_source(minimal, schema, "m.json").source
+    assert "c.detail.presentation = DetailPresentation::Auto;" in src
+    for value, enumerator in (("sidebar", "Sidebar"), ("takeover", "Takeover"), ("auto", "Auto")):
+        doc = copy.deepcopy(minimal)
+        doc["detail"] = {"presentation": value}
+        src = gen.emit_config_source(doc, schema, "m.json").source
+        assert f"c.detail.presentation = DetailPresentation::{enumerator};" in src
+    s = copy.deepcopy(schema)
+    s["$defs"]["detail"]["properties"]["presentation"]["default"] = "takeover"
+    src = gen.emit_config_source(minimal, s, "m.json").source
+    assert "c.detail.presentation = DetailPresentation::Takeover;" in src
+
+
 def test_explicit_values_win_over_defaults(gen, schema, example):
     src = gen.emit_config_source(example, schema, "e.json").source
     assert "c.canvas.map_area = CanvasRect{40, 76, 864, 720};" in src

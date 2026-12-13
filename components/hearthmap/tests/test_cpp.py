@@ -910,7 +910,7 @@ int main() {
   p.update(rs, 1000, st3, 57000);
   for (int k = 0; k < 3; ++k) CHECK(!p.heat_step(1, 57000));  // rebuild in flight
   UiState st4 = apply(p.config(), st3, UiEvent::tap_hud_item(p.config().pins[0].id));
-  CHECK(st4.overlay_pin.has_value());
+  CHECK(st4.selected_pin.has_value());
   p.update(rs, 1000, st4, 57010);
   CHECK(p.view().overlay.has_value());
   CHECK(p.view().active_layer == others[1]);
@@ -1340,7 +1340,7 @@ int main() {
   hearthmap_device::apply_state(readings, "sensor.example_monstera_moisture", "unknown", 5000);
   hearthmap_device::restamp(readings, true, 6000);  // R8 must leave a non-value alone
   UiState state = initial_ui_state(c);
-  state.overlay_pin = std::string("plant_monstera");
+  state.selected_pin = std::string("plant_monstera");
   ViewModel vm;
   build_view_model(c, readings, 6000, state, vm);
   if (!vm.overlay) { std::printf("NO OVERLAY\n"); return 1; }

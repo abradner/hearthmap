@@ -43,6 +43,7 @@ SCHEMA_DEFAULTS = {
     "/$defs/layer/properties/enabled": "layers_enabled",
     "/$defs/layers/properties/default": "default_layer",
     "/$defs/hud/properties/max_items": "hud_max_items",
+    "/$defs/detail/properties/presentation": "detail_presentation",
     "/$defs/heat/properties/grid_cols": "grid_cols",
     "/$defs/heat/properties/grid_rows": "grid_rows",
     "/$defs/heat/properties/idw_power": "idw_power",
@@ -130,6 +131,7 @@ def parse_readme_scalars(readme: str) -> dict[str, object]:
     out["temperature_unit"] = _default_in(unit_cells[2]).strip('"')
     hud = _row(readme, "hud")
     out["hud_max_items"] = int(_default_in(hud, "max_items"))
+    out["detail_presentation"] = _default_in(_row(readme, "detail"), "presentation").strip('"')
     heat = _row(readme, "heat")
     out["grid_cols"] = int(_default_in(heat, "grid_cols"))
     out["grid_rows"] = int(_default_in(heat, "grid_rows"))
@@ -258,6 +260,11 @@ def self_test(dump: dict, readme: str, schema: dict) -> int:
         "README band row deleted": (dump, readme_with(_band_row(readme, "air") + "\n", ""), schema),
         "README stale_after_s": (dump, readme_with("`10800` (3 h)", "`10801` (3 h)"), schema),
         "README hud max_items": (dump, readme_with("default `6`", "default `7`"), schema),
+        "README detail presentation": (
+            dump, readme_with("default `auto`", "default `takeover`"), schema),
+        "core detail presentation": (dump_with(["detail_presentation"], "sidebar"), readme, schema),
+        "schema detail presentation": (dump, readme, schema_with(
+            ["$defs", "detail", "properties", "presentation", "default"], "takeover")),
         "README map_area": (
             dump, readme_with("`{0, 0, width, height}`", "`{0, 0, 960, 800}`"), schema),
         "schema map_area": (dump, readme, schema_with(

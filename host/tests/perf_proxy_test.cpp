@@ -479,7 +479,7 @@ TEST_CASE("perf proxy: what a tap costs to answer (informative)") {
   double ms = 0;
   display.tap(x, y);
   REQUIRE(app.process_events() == 1);
-  REQUIRE(app.ui_state().overlay_pin.has_value());
+  REQUIRE(app.ui_state().selected_pin.has_value());
   const std::uint64_t open = answer_px(display, t, largest, ms);
   std::printf(
       "perf proxy [tap answers]: open overlay %.0f kpx (largest refresh %.0f kpx, "

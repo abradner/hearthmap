@@ -110,6 +110,10 @@ export interface Layers {
   air?: LayerBand;
 }
 
+/** detail.presentation: the schema's enum (docs/decisions.md D-083). */
+export type DetailPresentation = "auto" | "sidebar" | "takeover";
+export const DETAIL_PRESENTATIONS: readonly DetailPresentation[] = ["auto", "sidebar", "takeover"];
+
 export interface Config {
   $schema?: string;
   version: 1;
@@ -120,6 +124,8 @@ export interface Config {
   layers?: Layers;
   stale_after_s?: number;
   hud?: { max_items?: number };
+  /** Where a tapped pin's detail is shown (docs/decisions.md D-083). */
+  detail?: { presentation?: DetailPresentation };
   heat?: { grid_cols?: number; grid_rows?: number; idw_power?: number };
 }
 

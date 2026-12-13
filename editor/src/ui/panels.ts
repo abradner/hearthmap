@@ -20,7 +20,7 @@ import { fetchStates } from "../lib/haClient";
 import { ENTITY_ID_PATTERN, ID_PATTERN, NAME_MAX, codePointLength } from "../lib/ids";
 import * as ops from "../lib/ops";
 import { issueTarget, type Issue } from "../lib/validate";
-import { BAND_FIELDS, KINDS, LAYERS, ROLES, THRESHOLD_FIELDS, type Config, type Kind, type LayerName, type Pin, type Role } from "../lib/types";
+import { BAND_FIELDS, DETAIL_PRESENTATIONS, KINDS, LAYERS, ROLES, THRESHOLD_FIELDS, type Config, type DetailPresentation, type Kind, type LayerName, type Pin, type Role } from "../lib/types";
 import { h, numberOrUndefined, renderInto } from "./dom";
 import { toDevicePhoto } from "./photoResize";
 import type { State, Store } from "./store";
@@ -717,6 +717,20 @@ export class Sidebar {
           onchange: (e: Event) => s.edit((x) => ops.setHudMax(x, intOrUndefined((e.target as HTMLInputElement).value))),
         }),
         "Thirsty plants listed before \"+N more\".",
+      ),
+      field(
+        "Pin detail",
+        h(
+          "select",
+          {
+            "data-testid": "detail-presentation",
+            onchange: (e: Event) =>
+              s.edit((x) => ops.setDetailPresentation(x, ((e.target as HTMLSelectElement).value || undefined) as DetailPresentation | undefined)),
+          },
+          h("option", { value: "", selected: c.detail?.presentation === undefined }, "auto (default)"),
+          DETAIL_PRESENTATIONS.map((p) => h("option", { value: p, selected: c.detail?.presentation === p }, p)),
+        ),
+        "Where a tapped pin's detail shows: sidebar (in the HUD column, beside the map; needs 360 px right of the map area), takeover (the whole screen), or auto (sidebar when it fits).",
       ),
       field(
         "Start-up layer",
