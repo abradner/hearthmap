@@ -185,3 +185,16 @@ add_test(NAME host.check_refuses_collinear_room
     "-DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/check/collinear-room.json" -DEXPECT_RC=1
     "-DEXPECT_TEXT=error at /rooms/0/polygon"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+# Millisecond options are a uint32_t clock: a value past 2^32 - 1 is refused, not wrapped (to 0,
+# which would leave the feedback button at "Noted" for a 2^32 ms wait). The parse fails before
+# any file is read.
+foreach(_opt feedback-wait-ms time-ms)
+  add_test(NAME host.refuses_${_opt}_past_uint32
+    COMMAND "${CMAKE_COMMAND}" "-DRENDER=$<TARGET_FILE:hearthmap-render>"
+      "-DARGS=--${_opt};4294967296" -DEXPECT_RC=2 "-DEXPECT_TEXT=--${_opt} takes"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+  add_test(NAME host.accepts_${_opt}_uint32_max
+    COMMAND "${CMAKE_COMMAND}" "-DRENDER=$<TARGET_FILE:hearthmap-render>"
+      "-DARGS=--${_opt};4294967295" -DEXPECT_RC=2 "-DEXPECT_TEXT=--config, --readings"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+endforeach()

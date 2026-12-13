@@ -20,11 +20,14 @@
 // Order of events: build at LVGL time 0, select --layer, deliver each --tap through LVGL's input
 // pipeline (each one's resulting event is applied before the next tap), then advance the LVGL
 // clock to --time-ms so pulses are drawn at that phase, and render.
+#include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -76,6 +79,15 @@ bool parse_int(const std::string& s, long& out) {
   return !s.empty() && end != nullptr && *end == '\0';
 }
 
+// Milliseconds for a uint32_t clock: 0 to 2^32 - 1. A larger value would wrap, not wait.
+bool parse_ms(const std::string& s, long long& out) {
+  char* end = nullptr;
+  errno = 0;
+  out = std::strtoll(s.c_str(), &end, 10);
+  return !s.empty() && end != nullptr && *end == '\0' && errno == 0 && out >= 0 &&
+         out <= static_cast<long long>(std::numeric_limits<std::uint32_t>::max());
+}
+
 }  // namespace
 
 namespace {
@@ -101,13 +113,13 @@ int main(int argc, char** argv) {
   std::optional<Layer> layer;
   hearthmap::ui::theme::ThemeId theme = hearthmap::ui::theme::ThemeId::Dark;
   std::vector<std::pair<int, int>> taps;
-  long time_ms = 0;
+  long long time_ms = 0;
   long utc_offset = 0;
   bool timing = false;
   bool check = false;
   bool feedback = false;
   bool feedback_connected = false;
-  long feedback_wait_ms = 0;
+  long long feedback_wait_ms = 0;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -162,12 +174,12 @@ int main(int argc, char** argv) {
       }
       taps.emplace_back(static_cast<int>(x), static_cast<int>(y));
     } else if (a == "--time-ms") {
-      if (!parse_int(*v, time_ms) || time_ms < 0) return usage("--time-ms takes N >= 0");
+      if (!parse_ms(*v, time_ms)) return usage("--time-ms takes N from 0 to 4294967295");
     } else if (a == "--utc-offset-min") {
       if (!parse_int(*v, utc_offset)) return usage("--utc-offset-min takes an integer");
     } else if (a == "--feedback-wait-ms") {
-      if (!parse_int(*v, feedback_wait_ms) || feedback_wait_ms < 0) {
-        return usage("--feedback-wait-ms takes N >= 0");
+      if (!parse_ms(*v, feedback_wait_ms)) {
+        return usage("--feedback-wait-ms takes N from 0 to 4294967295");
       }
     } else {
       return usage(("unknown option " + a).c_str());
