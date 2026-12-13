@@ -556,6 +556,12 @@ void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
 // whether it could set the present table up (present_plan.h). Each Screen sets the table up
 // afresh, so a switch can gain one the boot's Screen could not have, or lose it.
 void HearthmapComponent::attach_present_() {
+  // Screen::start_table() leaves the table without slots for any of these, and the component
+  // cannot tell which: the memory port refused the table or the planner's buffers, LVGL's heap
+  // refused one of its three display callbacks, or the house has no pulse piece at all.
+  static constexpr const char* kNoTable =
+      "no present table (its memory or LVGL's for its display callbacks refused, or no pulse "
+      "pieces)";
   const PresentPlan plan =
       plan_present(this->presenting_, this->present_table_ ? this->present_table_->slots() : 0U,
                    this->player_ ? this->player_->slots() : 0U, this->presenter_task_ != nullptr);
@@ -567,7 +573,7 @@ void HearthmapComponent::attach_present_() {
     case PresentRoute::OneByOne:
       // No player owns the presenter: the main loop checks and presents frames one by one, as
       // before D-082.
-      ESP_LOGW(TAG, "present: no memory for the present table; frames are checked one by one");
+      ESP_LOGW(TAG, "present: %s; frames are checked one by one", kNoTable);
       this->present_by_ = "main (no present table)";
       break;
     case PresentRoute::Lvgl:
@@ -585,9 +591,8 @@ void HearthmapComponent::attach_present_() {
       // The presenter belongs to the task, which would refuse the main loop's presents: LVGL draws
       // the frames, and the task ticks an empty table (it pushes nothing) until a Screen sets the
       // table up again.
-      ESP_LOGW(TAG,
-               "present: no memory for the present table; pulse frames are drawn by LVGL, the "
-               "presenter task idles");
+      ESP_LOGW(TAG, "present: %s; pulse frames are drawn by LVGL, the presenter task idles",
+               kNoTable);
       this->present_by_ = "LVGL (no present table; presenter task idle)";
       break;
   }
