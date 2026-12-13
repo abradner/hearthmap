@@ -337,6 +337,9 @@ TEST_CASE("the plant detail shows thirst, happy range, the three stats and seen 
       test::row(test::fresh(Role::Moisture, 0.96, Severity::Danger, default_band(Layer::Soil)), "%",
                 1000 - 300));
   ov.rows.push_back(test::row(test::fresh(Role::Battery, 91.0, Severity::Ok), "%", 1000));
+  // Nothing selected first: the thirsty list is shown (the positive control for its hiding).
+  rig.show(vm, 1000);
+  REQUIRE_FALSE(hidden(rig.w().hud_card[0]));
   vm.overlay = ov;
   rig.show(vm, 1000);
   const auto& w = rig.w();

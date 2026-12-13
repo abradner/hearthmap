@@ -2176,7 +2176,9 @@ wider than a week's 336 buckets (728 px here) is given 336 columns, spread and j
 **While it is open the map is not visible, so nothing about it may cost anything:** the
 Screen's top bar, map and HUD are one container (`ScreenWidgets::base`), hidden while the
 takeover is open, so LVGL invalidates and draws none of it whatever changes there (a reading, a
-heat rebuild); the present table revokes every piece (the player pushes nothing); the pulse
+heat rebuild); every piece in the present table is revoked by the card's own opening, which
+invalidates the whole canvas (D-082's `on_invalidate()`, the one place that enforces it), so the
+player pushes nothing; the pulse
 layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
 or adopted, frames already listed dropped); `Screen::prepare_step()` and `show_due_frames()`
 return at once. Closing shows the container again and resumes the pulses at the frame the clock
