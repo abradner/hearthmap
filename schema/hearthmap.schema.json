@@ -338,7 +338,7 @@
       "additionalProperties": false,
       "properties": {
         "rule": {
-          "description": "raw: on the current reading. plateau: the pilot rule, on the higher of the current reading and last night's plateau (the median of the readings from 03:00 to 06:30 local time), so an afternoon dip in the sun that recovers overnight is not called thirst; the current reading is used after a watering, or when the plateau is more than 30 h old or unknown.",
+          "description": "raw: on the current reading. plateau: the pilot rule: a current reading drier than the happy range is judged on the higher of it and last night's plateau (the median of the readings from 03:00 to 06:30 local time), so an afternoon dip in the sun that recovers overnight is not called thirst; the current reading alone when the plateau is more than 30 h old or unknown. A reading in range or too wet is judged as it is.",
           "enum": ["raw", "plateau"],
           "default": "raw"
         }

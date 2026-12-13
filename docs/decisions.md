@@ -2433,8 +2433,9 @@ committed: recorded and "Saved" when the embedder can record (Home Assistant con
 saved" otherwise, never pretending: also when connected but nothing was sent (the record did not
 format, or an entity is missing; `FeedbackButton::not_recorded()`, review round 1), which also
 leaves the plant out of the debounce. A press on a plant saved under 5 minutes ago is not recorded
-again ("Saved"); a press on another plant commits the pending one at once. Plant and soil pins
-only (`show_feedback()`; the view model carries `detail_feedback`, cleared by every build, so an
+again ("Saved"); a press on another plant commits the pending one at once. The button is offered
+under the raw rule too, on purpose: the record says `rule=raw`, so presses under the raw rule are
+the pilot's baseline. Plant and soil pins only (`show_feedback()`; the view model carries `detail_feedback`, cleared by every build, so an
 embedder that does not offer it shows no button). Touch routing: `Touch::detail_feedback` sends
 `UiEvent::Feedback` while the detail is open, in either placement; `apply()` ignores it. Placed
 beside the sidebar's back pill (the pill gives up 156 px and reads "Thirsty"), or left of the
