@@ -558,7 +558,7 @@ void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
 void HearthmapComponent::attach_present_() {
   const PresentPlan plan =
       plan_present(this->presenting_, this->present_table_ ? this->present_table_->slots() : 0U,
-                   this->player_ != nullptr, this->presenter_task_ != nullptr);
+                   this->player_ ? this->player_->slots() : 0U, this->presenter_task_ != nullptr);
   if (plan.start_player) this->start_player_();  // may turn presenting_ off
   const bool deferred = plan.deferred() && this->presenting_;
   switch (plan.route) {
@@ -571,6 +571,17 @@ void HearthmapComponent::attach_present_() {
       this->present_by_ = "main (no present table)";
       break;
     case PresentRoute::Lvgl:
+      if (this->present_table_ && this->present_table_->slots() != 0) {
+        // A table larger than the player was made with (present_plan.h): it would never push
+        // the pieces past its own slots, so LVGL draws every frame and nothing is admitted.
+        ESP_LOGW(TAG,
+                 "present: the present table (%u slots) is larger than the frame player's (%u); "
+                 "pulse frames are drawn by LVGL",
+                 static_cast<unsigned>(this->present_table_->slots()),
+                 static_cast<unsigned>(this->player_->slots()));
+        this->present_by_ = "LVGL (present table larger than the player)";
+        break;
+      }
       // The presenter belongs to the task, which would refuse the main loop's presents: LVGL draws
       // the frames, and the task ticks an empty table (it pushes nothing) until a Screen sets the
       // table up again.

@@ -229,6 +229,9 @@ class FramePlayer {
   FramePlayer& operator=(const FramePlayer&) = delete;
   /// False when the memory port refused the player's copy of the table: tick() does nothing.
   bool ok() const { return ok_; }
+  /// The slots it copies: the table's when it was made. A table set up larger later is read only
+  /// this far (the component then has LVGL draw the frames: present_plan.h).
+  std::size_t slots() const { return pieces_.size(); }
 
   /// Pushes every piece (or batch) whose frame at `now_ms` differs from the one it last pushed.
   void tick(std::uint32_t now_ms);

@@ -12,7 +12,11 @@
 //     task stays up, ticking an empty table, which pushes nothing (the player's copy holds no
 //     slot past the table's end, so nothing of the old Screen's either: FramePlayer::snapshot());
 //   - no slots, and the presenter belongs to the main loop: frames are checked and presented one
-//     by one from loop(), as before D-082.
+//     by one from loop(), as before D-082;
+//   - more slots than the running player was made with (it copies the table it was made over and
+//     is kept across Screens; present_slots() comes from the house, so not expected): the player
+//     reads only its own slots (FramePlayer::snapshot()), and pieces past them would be admitted
+//     and never pushed, so frames are not deferred and LVGL draws them, as with no table.
 #pragma once
 
 #include <cstddef>
@@ -24,7 +28,9 @@ enum class PresentRoute : std::uint8_t {
   Off,       ///< no presenter: LVGL draws every frame
   Table,     ///< the frame player pushes the table's admitted pieces
   OneByOne,  ///< no table: loop() checks and presents each frame
-  Lvgl,      ///< no table, and the presenter is its task's: LVGL draws every frame
+  /// LVGL draws every frame: no table while the presenter is its task's, or a table larger than
+  /// the running player holds.
+  Lvgl,
 };
 
 struct PresentPlan {
@@ -35,8 +41,9 @@ struct PresentPlan {
 };
 
 /// `presenting`: a presenter is up; `table_slots`: the present table's slots after the new
-/// Screen set it up (0: refused, or no table); `player_up`, `task_up`: what is running already.
-inline PresentPlan plan_present(bool presenting, std::size_t table_slots, bool player_up,
+/// Screen set it up (0: refused, or no table); `player_slots`: the running player's
+/// (FramePlayer::slots(), 0 for no player); `task_up`: the player runs on its task.
+inline PresentPlan plan_present(bool presenting, std::size_t table_slots, std::size_t player_slots,
                                 bool task_up) {
   PresentPlan plan;
   if (!presenting) return plan;
@@ -44,7 +51,11 @@ inline PresentPlan plan_present(bool presenting, std::size_t table_slots, bool p
     plan.route = task_up ? PresentRoute::Lvgl : PresentRoute::OneByOne;
     return plan;
   }
-  plan.start_player = !player_up;
+  if (player_slots != 0 && table_slots > player_slots) {
+    plan.route = PresentRoute::Lvgl;
+    return plan;
+  }
+  plan.start_player = player_slots == 0;
   plan.route = PresentRoute::Table;
   return plan;
 }

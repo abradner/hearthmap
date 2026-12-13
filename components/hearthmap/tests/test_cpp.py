@@ -3075,16 +3075,17 @@ struct Component {
   /// A new Screen: it sets the table up as Screen::start_table() does (the table, then its own
   /// planner buffers, all or nothing: release() on any refusal), then the component plans. A
   /// table of the same size keeps its buffers, so a later Screen is refused by its planner's.
-  void new_screen(bool port_refuses, Refusing& port) {
+  void new_screen(bool port_refuses, Refusing& port, std::size_t slots = 8) {
     table.revoke_all();  // rebuild_in_theme()'s step 1 (a no-op at boot)
     planner.release();   // the old Screen's, gone with it
     port.refuse = port_refuses;
-    if (!(table.reserve(8, 8) && planner.resize(8))) {
+    if (!(table.reserve(slots, slots) && planner.resize(slots))) {
       table.release();
       planner.release();
     }
     port.refuse = false;
-    const PresentPlan plan = plan_present(true, table.slots(), player != nullptr, task);
+    const PresentPlan plan =
+        plan_present(true, table.slots(), player != nullptr ? player->slots() : 0U, task);
     if (plan.start_player) {
       player = new ui::FramePlayer(table, presenter);
       task = threaded;
@@ -3096,21 +3097,29 @@ struct Component {
 
 int main() {
   // The pure plan.
-  CHECK(plan_present(false, 8, false, false).route == PresentRoute::Off);
-  CHECK(!plan_present(false, 8, false, false).start_player);
-  CHECK(!plan_present(false, 8, false, false).deferred());
-  CHECK(plan_present(true, 8, false, false).start_player);
-  CHECK(plan_present(true, 8, false, false).route == PresentRoute::Table);
-  CHECK(plan_present(true, 8, false, false).deferred());
-  CHECK(!plan_present(true, 8, true, true).start_player);  // already up: not made twice
-  CHECK(plan_present(true, 8, true, true).route == PresentRoute::Table);
-  CHECK(plan_present(true, 0, false, false).route == PresentRoute::OneByOne);
-  CHECK(plan_present(true, 0, false, false).deferred());
-  CHECK(!plan_present(true, 0, false, false).start_player);
-  CHECK(plan_present(true, 0, true, false).route == PresentRoute::OneByOne);  // inline player
-  CHECK(plan_present(true, 0, true, true).route == PresentRoute::Lvgl);
-  CHECK(!plan_present(true, 0, true, true).deferred());
-  CHECK(!plan_present(true, 0, true, true).start_player);
+  CHECK(plan_present(false, 8, 0, false).route == PresentRoute::Off);
+  CHECK(!plan_present(false, 8, 0, false).start_player);
+  CHECK(!plan_present(false, 8, 0, false).deferred());
+  CHECK(plan_present(true, 8, 0, false).start_player);
+  CHECK(plan_present(true, 8, 0, false).route == PresentRoute::Table);
+  CHECK(plan_present(true, 8, 0, false).deferred());
+  CHECK(!plan_present(true, 8, 8, true).start_player);  // already up: not made twice
+  CHECK(plan_present(true, 8, 8, true).route == PresentRoute::Table);
+  CHECK(plan_present(true, 4, 8, true).route == PresentRoute::Table);  // smaller: read in full
+  CHECK(plan_present(true, 0, 0, false).route == PresentRoute::OneByOne);
+  CHECK(plan_present(true, 0, 0, false).deferred());
+  CHECK(!plan_present(true, 0, 0, false).start_player);
+  CHECK(plan_present(true, 0, 8, false).route == PresentRoute::OneByOne);  // inline player
+  CHECK(plan_present(true, 0, 8, true).route == PresentRoute::Lvgl);
+  CHECK(!plan_present(true, 0, 8, true).deferred());
+  CHECK(!plan_present(true, 0, 8, true).start_player);
+  // A table larger than the running player holds: LVGL draws, on its task or inline, and no
+  // second player is made over it.
+  for (const bool task : {true, false}) {
+    CHECK(plan_present(true, 16, 8, task).route == PresentRoute::Lvgl);
+    CHECK(!plan_present(true, 16, 8, task).deferred());
+    CHECK(!plan_present(true, 16, 8, task).start_player);
+  }
 
   Refusing port;
   CHECK(ui::set_bulk_memory(&port));
@@ -3171,6 +3180,24 @@ int main() {
     CHECK(c.player == first);
     delete c.player;
   }
+  // A later Screen's table larger than the one the player was made over: the player is kept,
+  // frames are not deferred (nothing is admitted past what it holds), and a table that fits
+  // again defers again with the same player.
+  {
+    Component c;
+    c.new_screen(false, port);
+    ui::FramePlayer* first = c.player;
+    CHECK(first != nullptr && first->slots() == 8);
+    c.new_screen(false, port, 16);
+    CHECK(c.table.slots() == 16);
+    CHECK(c.route == PresentRoute::Lvgl);
+    CHECK(!c.deferred);
+    CHECK(c.player == first);
+    c.new_screen(false, port, 8);
+    CHECK(c.route == PresentRoute::Table);
+    CHECK(c.deferred);
+    delete c.player;
+  }
   CHECK(ui::set_bulk_memory(nullptr));
   std::printf("present plan: %d failures\n", failures);
   return failures == 0 ? 0 : 1;
@@ -3184,7 +3211,8 @@ def test_present_plan_follows_each_screens_table(tmp_path):
     later starts the player; a table lost while the player's task owns the presenter undefers the
     frames (LVGL draws them) instead of leaving loop() to present into refusals. A table lost
     after the kept player copied a piece of the old Screen's, with no tick between the revoke and
-    the release, leaves the player pushing nothing, on its task or inline (review of PR 54)."""
+    the release, leaves the player pushing nothing, on its task or inline; a table larger than the
+    kept player holds has LVGL draw the frames (review of PR 54)."""
     (tmp_path / "plan_test.cpp").write_text(PRESENT_PLAN_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "plan_test.cpp"), str(REPO / "ui_lvgl/src/frame_player.cpp"),
                                     str(REPO / "ui_lvgl/src/memory.cpp")],

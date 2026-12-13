@@ -2308,7 +2308,12 @@ table, pushing nothing, the old Screen's pieces included, even with no tick betw
 revoke and the new Screen's release (the player's copy holds no slot past the table's end, D-082;
 `test_cpp.py`'s present-plan case, its player holding a published piece before the switch, on its
 task and inline, red before the fix); gained when the boot's Screen had none, the player and its
-task start then. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+task start then. The player is sized from the table it was made over and kept; a later table
+with more slots (not expected: `present_slots()` comes from the house, the same for every
+Screen) is read only as far as the player holds, a batch naming a slot past that is never pushed
+(`frame_player_test.cpp` "a table that grows past the player's copy...", a heap overflow under
+AddressSanitizer before), and the component has LVGL draw the frames rather than admit pieces the
+player would never push (`present_plan.h`). The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
 the sun from the time and a configured location was not built (one more thing to configure, for
 the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
 construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running

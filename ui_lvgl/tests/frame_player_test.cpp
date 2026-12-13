@@ -351,6 +351,36 @@ TEST_CASE("a piece published after revoke_all() is new to the player, at the sam
   CHECK(presenter.first_px.back() == 150);
 }
 
+TEST_CASE("a table that grows past the player's copy is read only as far as the player holds") {
+  // The player is sized from the first table and kept across Screens (D-084); a later table
+  // with more slots must never make it index past its own buffers (AddressSanitizer would
+  // report it), and pieces it cannot hold are not pushed by it.
+  NoBusLock lock;
+  PresentTable table(lock);
+  REQUIRE(table.reserve(4, 4));
+  RecordingPresenter presenter;
+  presenter.batch_px = 1 << 20;
+  FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  CHECK(player.slots() == 4);
+  REQUIRE(table.reserve(16, 16));
+  std::vector<std::unique_ptr<Frames>> frames;
+  for (std::uint32_t s = 0; s < 16; ++s) {
+    frames.push_back(std::make_unique<Frames>(8, 8, 2, static_cast<std::uint16_t>(1000 + 10 * s)));
+    table.publish(s, piece(static_cast<std::int32_t>(8 * s), 0, 8, 8, *frames.back(), 2, 10));
+  }
+  // Batches: one inside the player's slots, one reaching past them, one wholly past them.
+  const AnimBatch batches[] = {
+      {0, 0, 16, 8, 0, 2, true}, {24, 0, 16, 8, 2, 2, true}, {96, 0, 16, 8, 4, 2, true}};
+  const std::uint32_t list[] = {0, 1, 3, 4, 12, 13};
+  table.set_batches(batches, 3, list, 6);
+  REQUIRE(table.batch_count() == 3);
+  player.tick(0);
+  CHECK(presenter.batches == 1);  // slots 0 and 1
+  CHECK(presenter.singles == 2);  // slots 2 and 3, alone; nothing at slot 4 or past it
+  for (const std::uint16_t v : presenter.first_px) CHECK(v < 1040);
+}
+
 namespace {
 
 /// Set on the player's thread only: the gate below holds back that thread, never the writer.
