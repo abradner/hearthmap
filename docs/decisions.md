@@ -2117,7 +2117,8 @@ is never covered. (1) **Config:** `detail.presentation` (`auto`, `sidebar` or `t
 `auto`; schema, `config.h` `DetailConfig`). `sidebar` puts the panel in the HUD column, the
 rightmost 360 px of the canvas below the top bar, in place of the thirsty-plant list while it is
 open; `takeover` gives it the whole canvas. `auto` resolves to `sidebar` when the column fits
-(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`), else
+(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`, and a
+canvas at least `kDetailSidebarMinHeight`, 692 px, tall: see the height rule below), else
 `takeover` (`detail_placement()`). The number is the mock-up's: a 344 px card 8 px inside a 360
 px slot, every row of its layout drawn for that width. The UI spec's map region (ending at x 920
 on the 1280 px panel, the editor's default for a new project) leaves exactly 360; the example's
@@ -2134,8 +2135,9 @@ no gain). Takeover: modal; only its close control answers (the map, tabs and HUD
 under it). Every branch is a test in `core/tests/detail_routing_test.cpp`. **Rejected:** a
 floating card with less freezing (D-082's ladder already showed that anything over the map costs
 refreshes or stills); a sidebar that narrows the map (the map area is the config's, D-001, and a
-heat image of another width is another bake, D-055); `auto` judged on height too (the sidebar's
-layout fits any landscape canvas wide enough). **Would change if:** the panel gains a portrait
+heat image of another width is another bake, D-055); `auto` judged on height too (on width alone; the
+first version judged width only and its card overflowed canvases 600 to 680 px tall, so height is
+judged too, below). **Would change if:** the panel gains a portrait
 layout with a HUD row below the map (then `auto` needs a second rule), or the owner wants the
 detail and the thirsty list side by side.
 **The panel (issue 49, step 2).** One content builder in the Screen, laid out by
@@ -2167,6 +2169,18 @@ invalidated, 0 checks, 0 admissions, 0 restarts, 0 frozen, pushes at the rate du
 1,642 a second for 1,636 frames due); opening it from a HUD row 1 refresh of 248 kpx, switching
 pins 1 refresh of 103 kpx, a reading for the selected plant 1 refresh of 6.7 kpx, closing 1 of
 260 kpx, none of it on the map, no check or admission in any of them. Not measured on the panel.
+**The sidebar's minimum height (review fix).** `sidebar_fits()` also requires the canvas to be
+`kDetailSidebarMinHeight` = 692 px tall, so `auto` falls back to the takeover and an explicit
+`sidebar` is refused by `validate()` (the editor and `schema/README.md` repeat it). Derivation, the
+layout's worst case: the card is canvas height - 80 tall; a climate pin with six readings and a
+second graph reaches the divider at y 382, the main graph's title and range lines put its image at
+y 440, and both images at their 48 px minimum (`kDetailMinGraphH`) with the axis and the second
+title between them end at y 600; the layout keeps a 12 px margin: 80 + 600 + 12 = 692. A plant
+(moisture block, three readings, one graph) needs 616. The first version's claim that the layout
+"fits any landscape canvas wide enough" was false: 1280 x 640 ran a second graph to y 600 on a 560
+px card, 1280 x 600 ended a plant's axis at 524 on a 520 px card. Held by
+`detail_layout_test.cpp` (every height from the minimum to 900, every shape, every box inside the
+card and above the margin; one pixel less overflows) and `detail_routing_test.cpp`.
 **The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
 function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs
 from x 496 with their scale values in a gutter, a 64 px round close control top right), one

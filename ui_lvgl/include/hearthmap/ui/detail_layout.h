@@ -102,7 +102,9 @@ struct DetailLayout {
   int columns = 0;
 };
 
-/// The panel's layout for `placement` on a canvas_w x canvas_h canvas showing `shape`. Every
+/// The panel's layout for `placement` on a canvas_w x canvas_h canvas showing `shape`. On a
+/// canvas the placement is laid out for (the sidebar: canvas_h >= kDetailSidebarMinHeight, which
+/// core's sidebar_fits() enforces; the takeovers: 480 x 480 up), every
 /// box lies inside the card, rows do not overlap, and each graph image is a multiple of 8 px
 /// tall and wide at a multiple of 8 px in the card (whose canvas position is a multiple of 8
 /// too), at least kDetailMinGraphH tall. Sizes below a 480 x 480 canvas are not laid out for.

@@ -279,16 +279,28 @@ struct DetailConfig {
 /// (the approved mock-up, issue 49).
 inline constexpr std::int32_t kDetailSidebarWidth = 360;
 
+/// The shortest canvas the sidebar's card fits (D-083). Derived from the layout's worst case
+/// (ui_lvgl detail_layout.cpp sidebar()): the card is canvas height - 80 tall; above the graphs
+/// sit the 182 px header, then for a climate pin (no moisture block) six 30 px reading rows and
+/// the divider (to y 382), the main graph's title and range lines, and both graphs at their
+/// 48 px minimum with the axis line and the second graph's title between them: the last image
+/// ends 600 px into the card, and the card keeps a 12 px margin below it: 80 + 600 + 12 = 692.
+/// A plant (three readings and the 94 px moisture block, one graph) needs 616. The test
+/// `detail layout: the sidebar fits the card down to kDetailSidebarMinHeight` sweeps every
+/// shape and height to hold this number to the layout.
+inline constexpr std::int32_t kDetailSidebarMinHeight = 692;
+
 /// The canvas right of the map area holds the sidebar's slot, so the panel never covers the
 /// map: canvas.width - (map_area.x + map_area.width) >= kDetailSidebarWidth. The UI spec's map
 /// region (ending at 920, the editor's default for a new project) leaves exactly that; the
-/// example's map area (ending at 904) leaves 16 px more. Width only: the sidebar's layout fits
-/// any height a landscape canvas that wide has.
+/// example's map area (ending at 904) leaves 16 px more. And the canvas is at least
+/// kDetailSidebarMinHeight tall: below that the card's rows and graphs do not fit it.
 inline bool sidebar_fits(const Canvas& canvas) {
   const std::int64_t right = static_cast<std::int64_t>(canvas.map_area.x) +
                              static_cast<std::int64_t>(canvas.map_area.width);
   return static_cast<std::int64_t>(canvas.width) - right >=
-         static_cast<std::int64_t>(kDetailSidebarWidth);
+             static_cast<std::int64_t>(kDetailSidebarWidth) &&
+         canvas.height >= kDetailSidebarMinHeight;
 }
 
 /// The two placements a presentation resolves to.

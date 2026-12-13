@@ -127,6 +127,38 @@ TEST_CASE("detail layout: the sidebar is the mock-up's, in the HUD column's 360 
   }
 }
 
+TEST_CASE("detail layout: the sidebar fits the card down to kDetailSidebarMinHeight") {
+  // Every height from the minimum core's sidebar_fits() accepts up past the panel's 800, every
+  // shape (plant, and 0..6 readings with one graph or two): every box inside the card.
+  for (int h = static_cast<int>(kDetailSidebarMinHeight); h <= 900; ++h) {
+    CAPTURE(h);
+    for (const DetailShape& shape : all_shapes()) {
+      const DetailLayout l = layout_detail(DetailPlacement::Sidebar, 1280, h, shape);
+      check_sane(l, shape);
+      // Not just inside the card: the layout's 12 px bottom margin holds too.
+      const int limit = l.card.h - 12;
+      if (l.b_image.shown()) {
+        CHECK(l.b_image.bottom() <= limit);
+      } else {
+        CHECK(l.a_axis_y + kDetailLineH <= limit);
+      }
+    }
+  }
+}
+
+TEST_CASE("detail layout: kDetailSidebarMinHeight is tight, one pixel less overflows") {
+  bool overflows = false;
+  const int h = static_cast<int>(kDetailSidebarMinHeight) - 1;
+  for (const DetailShape& shape : all_shapes()) {
+    const DetailLayout l = layout_detail(DetailPlacement::Sidebar, 1280, h, shape);
+    const int limit = l.card.h - 12;
+    if (l.b_image.shown() ? l.b_image.bottom() > limit : l.a_axis_y + kDetailLineH > limit) {
+      overflows = true;
+    }
+  }
+  CHECK(overflows);
+}
+
 TEST_CASE("detail layout: the wide takeover is two columns over the whole canvas") {
   const DetailLayout l =
       layout_detail(DetailPlacement::Takeover, 1280, 800, DetailShape{true, 3, false});

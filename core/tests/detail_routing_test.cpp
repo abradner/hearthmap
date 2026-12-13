@@ -99,6 +99,20 @@ TEST_CASE("placement: sidebar and takeover are taken as configured") {
   CHECK(detail_placement(c) == DetailPlacement::Sidebar);
 }
 
+TEST_CASE("placement: a canvas too short for the sidebar is a takeover and refuses it") {
+  Config c = routing_config();  // 1280 wide, 380 px right of the map area
+  c.canvas.height = kDetailSidebarMinHeight;
+  CHECK(sidebar_fits(c.canvas));
+  CHECK(detail_placement(c) == DetailPlacement::Sidebar);
+  c.canvas.height = kDetailSidebarMinHeight - 1;
+  CHECK_FALSE(sidebar_fits(c.canvas));
+  CHECK(detail_placement(c) == DetailPlacement::Takeover);  // auto falls back
+  c.detail.presentation = DetailPresentation::Sidebar;
+  CHECK(has_error_at(validate(c), "/detail/presentation"));  // explicit sidebar is refused
+  c.detail.presentation = DetailPresentation::Takeover;
+  CHECK_FALSE(has_error_at(validate(c), "/detail/presentation"));
+}
+
 TEST_CASE("placement: sidebar_fits does not overflow on extreme map areas") {
   Canvas cv;
   cv.width = 4096;
