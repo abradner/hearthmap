@@ -71,6 +71,28 @@ bool hidden_or_ancestor(lv_obj_t* o) {
   }
   return false;
 }
+/// Images under `o` showing an RGB565 picture at a size other than its own: the panel cannot
+/// scale or rotate RGB565 (no RGB565A8, AGENTS.md §6.1, D-039), so such an image draws nothing.
+int rgb565_needing_transform(lv_obj_t* o) {
+  if (hidden(o)) return 0;
+  int n = 0;
+  if (lv_obj_check_type(o, &lv_image_class)) {
+    const void* src = lv_image_get_src(o);
+    if (src != nullptr && lv_image_src_get_type(src) == LV_IMAGE_SRC_VARIABLE) {
+      const auto* dsc = static_cast<const lv_image_dsc_t*>(src);
+      lv_obj_update_layout(o);
+      n += dsc->header.cf == LV_COLOR_FORMAT_RGB565 &&
+           (static_cast<std::int32_t>(dsc->header.w) != lv_obj_get_width(o) ||
+            static_cast<std::int32_t>(dsc->header.h) != lv_obj_get_height(o)) &&
+           lv_image_get_inner_align(o) != LV_IMAGE_ALIGN_CENTER;
+    }
+  }
+  const std::uint32_t count = lv_obj_get_child_count(o);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    n += rgb565_needing_transform(lv_obj_get_child(o, static_cast<std::int32_t>(i)));
+  }
+  return n;
+}
 std::uint32_t text_rgb(lv_obj_t* l) {
   return lv_color_to_u32(lv_obj_get_style_text_color(l, LV_PART_MAIN)) & 0xFFFFFFU;
 }
@@ -2887,7 +2909,16 @@ TEST_CASE("a plant overlay opened with the port refusing small blocks falls back
     rig.show(vm, 1000);  // aborted in make_bulk before the holder could fail softly
     CHECK(mem.refused > 0);
     CHECK(text(rig.w().overlay_title) == "Fern");
+    // Without the 96 px round copy the 128 px photo would need scaling, which the panel cannot
+    // do for RGB565: the disc shows the leaf rather than nothing.
+    CHECK(rgb565_needing_transform(rig.w().overlay_card) == 0);
     mem.refuse_small = false;
+    // The positive control: allowed, the round copy is made and shown at its own size.
+    vm.overlay.reset();
+    rig.show(vm, 1000);
+    vm.overlay = ov;
+    rig.show(vm, 1000);
+    CHECK(rgb565_needing_transform(rig.w().overlay_card) == 0);
   }
   CHECK(bulk_stats().in_use == 0);
   REQUIRE(set_bulk_memory(nullptr));

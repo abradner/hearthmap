@@ -2337,6 +2337,16 @@ struct Screen::Impl {
           if (pin.kind == PinKind::Plant) {
             const lv_image_dsc_t* photo = photo_for(pin, 2 * kOverlayDiscRadius);
             const lv_image_dsc_t* round = rounded_overlay_photo(pin, photo, layout.disc.w);
+            // Without the round copy (no memory for it) the photo shows as it is if it is the
+            // disc's size; an RGB565 photo of another size (the 128 px one in the sidebar's
+            // 96 px disc) would need scaling, which the panel cannot do (D-039: it would draw
+            // nothing), so the leaf shows instead.
+            if (round == nullptr && photo != nullptr &&
+                photo->header.cf == LV_COLOR_FORMAT_RGB565 &&
+                (static_cast<int>(photo->header.w) != layout.disc.w ||
+                 static_cast<int>(photo->header.h) != layout.disc.h)) {
+              photo = nullptr;
+            }
             set_disc_image(overlay_disc, round != nullptr ? round : photo,
                            o.stale ? &overlay_leaf_stale : &overlay_leaf);
             // A photo already cut round over the card needs no clipping mask (D-056).
