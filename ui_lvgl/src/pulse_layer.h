@@ -486,6 +486,7 @@ class PulseLayer {
   bool frozen_ = false;
   bool paused_ = false;
   bool suspended_ = false;
+  bool restart_dropped_accounting_ = false;  ///< set on resume: the next tick restarts shown_ms
   lv_timer_t* timer_ = nullptr;
   bool veiled_ = false;
   bool alive_ = true;

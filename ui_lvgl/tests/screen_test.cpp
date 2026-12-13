@@ -1232,6 +1232,43 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   CHECK(after.tile_bytes > 0);
 }
 
+TEST_CASE("a long takeover does not count its suspension as dropped ring frames") {
+  // D-083: while a takeover covers the map the pulse layer ticks nothing. Resumed an hour later,
+  // the frame boundaries of the hour are not "dropped frames": the accounting restarts from now.
+  Config c = test::small_config();
+  c.detail.presentation = DetailPresentation::Takeover;
+  Rig rig(c);
+  ViewModel vm = test::temperature_vm(rig.config);
+  vm.pins[0].active_value = 33.0;
+  vm.pins[0].active_severity = Severity::Danger;
+  rig.show(vm);
+  std::uint32_t t = 0;
+  auto run = [&](std::uint32_t until) {
+    for (; t <= until; t += 16) {
+      rig.display.set_time_ms(t);
+      rig.display.run_timers();
+    }
+  };
+  run(2000);
+  const PulseCounters before = rig.screen->pulse_counters();
+  REQUIRE(before.frames > 0);
+  ViewModel open = vm;
+  OverlayView ov;
+  ov.pin_index = 1;
+  ov.rows.push_back(test::row(
+      test::fresh(Role::Moisture, 0.5, Severity::Ok, default_band(Layer::Soil)), "%", 900));
+  open.overlay = ov;
+  rig.screen->update(open, rig.header, 1000);
+  run(2100);
+  t = 3600U * 1000U;  // an hour under the takeover
+  run(t + 100);
+  rig.screen->update(vm, rig.header, 1000);  // closed
+  run(t + 2000);
+  const PulseCounters after = rig.screen->pulse_counters();
+  CHECK(after.frames > before.frames);  // the rings run again
+  CHECK(after.dropped - before.dropped <= 1);
+}
+
 TEST_CASE("bisect modes: still pulses keep one frame; off pulses capture and compose nothing") {
   ViewModel vm;
   auto pulsing = [&vm](const Config& c) {
