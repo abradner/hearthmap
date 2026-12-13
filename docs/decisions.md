@@ -2155,11 +2155,20 @@ corner); "Soil moisture" shortens to "Moisture" when the verdict beside it is lo
 soon" and the label do not both fit 312 px at the approved sizes); a range sharing its title's
 line shortens to "19.6° to 22.8°" when both would not fit ("Temperature" with "low 19.6°   high
 22.8°" in 312 px). **Icons:** "‹" and "×" are drawn lines (a draw callback), not glyphs: the
-panel's fonts are made by ESPHome from the glyphs a build names and the host's are Montserrat, so
-a glyph would show on one and not the other; drawn, both draw the same pixels, which the goldens
-compare. **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
+component uses `builtin_fonts()`, the same Montserrat as the host's, and its glyph set is ASCII
+plus the degree sign (`ui_lvgl/README.md`), which has neither character, so a glyph would draw a
+missing-character box on both; drawn, both draw the same pixels, which the goldens compare. (An
+earlier version of this entry said the panel's fonts are made by ESPHome from named glyphs:
+wrong, the component takes no ESPHome fonts.) **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
 already generates, cut round once per photo (the panel cannot scale RGB565, D-039), so the
-codegen's photo sizes are unchanged. **Graph columns:** `Screen::history_columns()` (an instance
+codegen's photo sizes are unchanged. **Graph buffers:** each graph's image buffer is as large as the tallest shape needs: the
+sidebar's 328 x (392 + 128) x 2 = 341,120 B (the main graph's 392 is a one-reading pin on 1280 x
+800, the second graph's 128 its cap); the wide takeover's (504 + 136) x 744 x 2 = 952,320 B
+(computed from `layout_detail()` at 1280 x 800, every shape). Both are PSRAM bulk memory
+(`BulkBuffer`, `ui/memory.h`), allocated when a graph is first drawn, kept for the Screen's
+lifetime (a redraw reuses it), and released only when an allocation for a graph fails (the
+graph then reads "History not shown: out of memory"). A smaller canvas needs less.
+**Graph columns:** `Screen::history_columns()` (an instance
 method now: it depends on the placement) is the plot's width capped at a week's 336 buckets; a
 wider plot (the takeover's) spreads the 336 columns and joins them straight (`graph_column_x()`),
 where asking core for 728 columns would repeat buckets into stairs. **Measured on the host**
