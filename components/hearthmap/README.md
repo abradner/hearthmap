@@ -245,7 +245,7 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 | History samples (D-081): 674 B per series (337 two-byte buckets; each plant's moisture, each climate pin's temperature and humidity), one block | 31,004 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
 | History bookkeeping: one 80 B record per series, the two graphs' columns (`Screen::history_columns()`: 312 in the sidebar, 336 in a takeover; 2 x 624 B or 2 x 672 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |
 | Detail graph images (D-083), RGB565, sized for the tallest shape: sidebar 328 x 392 and 328 x 128; wide takeover 744 wide, as tall as the canvas leaves | sidebar 257,152 B + 83,968 B, when first shown | PSRAM (memory port) |
-| Detail disc photo, the sidebar's 96 px cut from the 128 px photo, once per plant opened | 18,432 B each | PSRAM (memory port) |
+| Detail disc photo cut round from the 128 px photo at the disc's size (the sidebar's 96 px; a wide takeover's 128 px, a compact one's 72 px), once per distinct photo opened (plants sharing a photo share it) | 18,432 B each in the sidebar (32,768 B or 10,368 B in a takeover) | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
 | Presenter task stack (`present: true` on two cores, D-082) | 8,192 B | internal, taken only above the RAM floor plus margin |
 | Present table and the player's copy of it (`present: true`, D-082): a few dozen bytes per tile piece | about 20 KiB at 30 pulsing pins | PSRAM (memory port) |
