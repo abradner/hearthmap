@@ -359,7 +359,9 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   // pulses on a layer does not cut its rings into more, smaller pieces. The pieces, their images
   // and their present slots are made once for the largest cut; every list a piece or ring keeps
   // is reserved now for the most any layer puts in it, so a layer change grows nothing (D-064).
-  std::size_t layers = 1;
+  // Every layer the config has gets a cut, empty for one no pin feeds (an enabled layer with no
+  // pins, say Air): switching to it lays out no pieces rather than keep the last layer's cut.
+  std::size_t layers = pin_layers_.empty() ? 1U : kLayerCount;
   for (std::uint8_t m : pin_layers_) {
     for (std::size_t b = 0; b < 8; ++b)
       layers = ((m >> b) & 1U) != 0U ? std::max(layers, b + 1) : layers;

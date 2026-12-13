@@ -736,6 +736,33 @@ TEST_CASE("ring pieces: each layer's tiles are cut only by the pins that can pul
   CHECK(ok);
 }
 
+TEST_CASE("ring pieces: a layer no pin feeds has an empty cut, and switching to it lays none out") {
+  // Pins on layer 0 only (Temperature, say), and layer 3 (Air) enabled with no pin feeding it:
+  // set_layer(3) must leave no piece of layer 0's cut in place (the pieces, their images and
+  // pieces_of_ring() would otherwise keep describing layer 0 under the Air tab).
+  Scene s = two_rings();
+  s.layers = {1, 1, 1};
+  Fixture f(s, kMuch);
+  f.start(s);
+  REQUIRE(f.layer->piece_count() > 0U);
+  REQUIRE_FALSE(f.layer->pieces_of_ring(0).empty());
+  for (std::size_t r : s.rings_on) f.layer->set_ring(r, false);
+  f.layer->set_layer(3);
+  f.settle();
+  CHECK(f.layer->piece_count() == 0U);
+  CHECK(f.layer->pieces_of_ring(0).empty());
+  CHECK(f.stats().ring_pieces == 0U);
+  CHECK(f.stats().ring_units == 0U);
+  // And back: layer 0's cut again, its rings shown and right.
+  f.layer->set_layer(0);
+  for (std::size_t r : s.rings_on) f.layer->set_ring(r, true);
+  f.settle();
+  CHECK(f.stats().rings_shown == s.rings_on.size());
+  std::size_t bad = 0;
+  CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
+  CHECK(bad == 0U);
+}
+
 namespace {
 /// Refuses, while armed, every allocation of exactly `bytes` (one piece's frame set), or with
 /// `all`, every pixel-sized one (a container's growth cannot fail softly, so those are let by).
