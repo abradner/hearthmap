@@ -2323,6 +2323,7 @@ struct Rig {
   std::vector<std::vector<Rgb565>> bufs;
   std::atomic<std::uint32_t> hooked{0};
   std::atomic<bool> hold{false}, held{false};
+  std::atomic<bool> returned{false};  ///< a held hook call has left the hold and returned
   std::thread::id main_id = std::this_thread::get_id();
   /// Boots until `stop_in_prepare` colour tables are built (-1: to Ready).
   Rig(ui::Worker* worker, const Palette& palette, int stop_in_prepare = -1) {
@@ -2353,6 +2354,7 @@ struct Rig {
       if (hold.load() && std::this_thread::get_id() != main_id) {
         held.store(true);
         while (hold.load()) std::this_thread::yield();
+        returned.store(true);
       }
       return true;
     }, [] { return true; });
@@ -2419,12 +2421,22 @@ int main() {
   while (!rig.held.load()) std::this_thread::yield();
   CHECK(rig.p->heat_in_flight());
   const std::uint32_t cancelled = worker.stats().cancelled;
+  // The hook is released from another thread while quiesce() waits, and what is checked is the
+  // state at the moment quiesce() returns, before that thread is joined: the hook must already
+  // have returned (this is what lets apply_theme_() destroy the Screen whose bake it reads). A
+  // quiesce() that did not wait returns while the hook is still held: `returned` is false.
+  std::atomic<bool> released{false};
   std::thread release([&] {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    released.store(true);
     rig.hold.store(false);
   });
   rig.p->quiesce();
+  const bool hook_returned = rig.returned.load();
+  const bool was_released = released.load();
   release.join();
+  CHECK(was_released);   // quiesce() really waited for the release
+  CHECK(hook_returned);  // and returned only once the hook had
   CHECK(!rig.p->heat_in_flight());
   CHECK(worker.poll(ui::WorkLane::Heat) == ui::Worker::Poll::Idle);
   CHECK(worker.stats().cancelled == cancelled + 1);
