@@ -969,7 +969,10 @@ TEST_CASE("heat samples reuse the view model's soil judgement: the rule runs onc
   heat_samples(f.c, f.readings, f.now, Layer::Soil, reused, HistorySource{}, &vm);
   REQUIRE(reused.size() == with_history.size());
   for (std::size_t i = 0; i < reused.size(); ++i) {
-    CHECK(reused[i].value == doctest::Approx(with_history[i].value));
+    // An explicit cast: with libstdc++, doctest has only Approx(double), and the implicit
+    // float -> double trips -Wdouble-promotion (CI's Linux clang; libc++ takes a template).
+    CHECK(static_cast<double>(reused[i].value) ==
+          doctest::Approx(static_cast<double>(with_history[i].value)));
   }
   // Positive control: with no history and no view model, basil's sample is its live thirst.
   std::vector<HeatSample> bare;

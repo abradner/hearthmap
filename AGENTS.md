@@ -310,6 +310,15 @@ add rather than rewrite.
   the ESP32-P4's GCC 14 ("deduced conflicting types for parameter '_Tp' ('int' and 'long int')",
   seen 2026-12-03 in `frame_player.cpp`). Type the literal (`std::int32_t{0}`) wherever an
   `int32_t` meets a literal in a template argument deduction; only the firmware compile catches it.
+- **`doctest::Approx(<a float>)` fails only on Linux clang.** doctest turns on its template
+  `Approx(const T&)` when the standard library is libc++, so on macOS (Apple clang, or Homebrew
+  LLVM, which also uses libc++) the float converts inside doctest's system header and nothing
+  warns; with libstdc++ only `Approx(double)` exists, the promotion happens in the test, and CI's
+  clang fails it under `-Wdouble-promotion` (seen 2026-12-13, PR 56; GCC did not warn either).
+  Cast to `double` explicitly. To see libstdc++-only diagnostics on a Mac, compile a TU with
+  Homebrew LLVM against GCC's headers, `-fsyntax-only -nostdinc++ -isystem
+  /opt/homebrew/opt/gcc/include/c++/16 -isystem /opt/homebrew/opt/gcc/include/c++/16/aarch64-apple-darwin27`
+  plus the TU's flags from `compile_commands.json`.
 
 ## 7. CI & Deployment
 
