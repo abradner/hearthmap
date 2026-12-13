@@ -1571,8 +1571,16 @@ void PulseLayer::collect_job(bool completed) {
   }
   if (job_.stage == Job::Stage::Work) ++stats_.sets_discarded;
   t.captures_match = false;  // the captures it took back are newer than the playing set
-  // Not wanted any more (released while out): its captures and lists go back too.
+  // Not wanted any more (released while out): its captures and lists go back too. Captures of
+  // another size (the unit was re-laid while the job was out: a layer change, a cell refitted)
+  // go as well: need_at() counts the unit at its size now, so keeping them would hold more than
+  // the need until the unit was next captured (D-085, Memory).
   const bool needed = piece != nullptr ? piece_live(*piece) : (cell != nullptr && cell_live(*cell));
+  const std::size_t px = static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h);
+  if (needed && (t.below.size() != px || t.full.size() != px)) {
+    t.below.release();
+    t.full.release();
+  }
   if (!needed) {
     t.below.release();
     t.full.release();

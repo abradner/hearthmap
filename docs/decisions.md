@@ -2519,7 +2519,15 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   until the main loop polls it back (within one of the worker's steps): for that window
   `bytes_in_use()` can pass `need_at()` by at most that one job's bytes, and only on a threaded
   worker (inline, the cancel collects it at once). Not counted in the need: it would charge every
-  step of the ladder for a window one step long. Jobs, the worker hand-off,
+  step of the ladder for a window one step long. The same window opens when the layer changes
+  (or a cell is refitted) with a job out: every piece is released and laid out again, the job
+  is cancelled, and it holds the old size's captures, tables and set until polled back, within
+  the same one job's bytes. A second case followed from it and is closed: the job's captures
+  came back into the re-laid unit, still live at its new size, and stayed there until it was
+  next captured, more than the need counts for it (64 KiB over for a 128 x 128 piece cut
+  smaller). `collect_job()` now releases captures of another size (review of PR 55; guard:
+  `pulse_pieces_test.cpp` "a threaded job out across a layer change returns no captures of the
+  old size", red before: 131,072 bytes held against 65,536 of staging). Jobs, the worker hand-off,
   `verify_shown()` and the canaries are D-069's and D-053's, with the piece as the unit;
   `verify_shown()` also checks that a shown piece belongs to a shown ring's tile and that a shown
   ring's tile has no piece hidden.

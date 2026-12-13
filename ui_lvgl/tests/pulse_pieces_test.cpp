@@ -1131,6 +1131,61 @@ TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the 
   REQUIRE(set_bulk_memory(nullptr));
 }
 
+TEST_CASE(
+    "ring pieces: a threaded job out across a layer change returns no captures of the old size") {
+  // Pin 0 pulses on both layers; pin 1 only on layer 1, where its tile cuts pin 0's. On layer 0
+  // piece 0 is pin 0's whole tile. Its rebuild is out on a threaded worker when the layer
+  // changes: the pieces are laid out again (piece 0 is now a smaller part of the same tile, still
+  // live) and the job is cancelled, still out. When it comes back its captures, taken for the old
+  // whole tile, must not stay with the re-laid piece: the need counts that piece at its new size,
+  // so the layer would hold more than the need until the piece was next built.
+  CountingMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    ManualWorker worker;
+    Scene s;
+    s.pins = {{200, 200}, {244, 214}};
+    s.layers = {3, 2};
+    s.rings_on = {0};
+    Fixture f(s, kMuch, 1, PulseLayer::kMaxInvalidationsPerTick, &worker);
+    const std::size_t idle = f.stats().tile_bytes;
+    const std::size_t held0 = mem.held;
+    f.layer->set_ring(0, true);
+    for (int i = 0; i < 100000 && f.layer->prepare_step(); ++i) worker.run_all();
+    REQUIRE(f.stats().rings_shown == 1U);
+    REQUIRE(f.layer->piece_count() == 1U);
+    const lv_area_t whole = f.layer->piece_view(0).area;
+    // Its rebuild goes out (two captures, then the job) and stays out.
+    f.recolour();
+    f.layer->mark_dirty(whole);
+    REQUIRE(f.layer->prepare_step());
+    REQUIRE(f.layer->prepare_step());
+    REQUIRE(worker.busy(WorkLane::Sprites));
+    f.layer->set_layer(1);
+    REQUIRE(worker.busy(WorkLane::Sprites));
+    const PulsePieceView v = f.layer->piece_view(0);
+    REQUIRE(v.live);
+    REQUIRE(lv_area_get_size(&v.area) < lv_area_get_size(&whole));
+    // Back: collected by one prepare step, before anything is captured again.
+    worker.run_all();
+    (void)f.layer->prepare_step();
+    const PulseStats st = f.stats();
+    MESSAGE("held " << st.tile_bytes << ", idle " << idle << ", need " << st.need_bytes[0]);
+    CHECK(mem.held - held0 == st.tile_bytes - idle);
+    // Nothing is built on layer 1 yet, so nothing but the staging is held: no captures of the
+    // old whole tile (the need counts the piece at its new size).
+    CHECK(st.tile_bytes == idle);
+    CHECK(st.tile_bytes <= st.need_bytes[0]);
+    // And it builds and shows as usual afterwards.
+    for (int i = 0; i < 100000 && f.layer->prepare_step(); ++i) worker.run_all();
+    CHECK(f.stats().rings_shown == 1U);
+    const char* why = "";
+    CHECK(f.layer->verify_shown(&why));
+    INFO(why);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
 TEST_CASE("ring pieces: more rings than a piece composes are counted and hold no table") {
   // Eighteen pins within one ring's reach of each other: some pieces are reachable by more than
   // kMaxComposed rings. The layer says so (crowded_pieces), plans and holds tables for at most
