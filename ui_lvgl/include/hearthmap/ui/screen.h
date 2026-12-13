@@ -121,6 +121,10 @@ struct PulseCounters {
   std::uint32_t sets_built = 0;      ///< frame sets composed and adopted
   std::uint32_t sets_discarded = 0;  ///< built for inputs that changed meanwhile, thrown away
   std::uint32_t sets_kept = 0;       ///< recaptures that changed nothing: no set rebuilt
+  std::uint64_t composed_px = 0;     ///< pixels of every frame composed since construction
+  std::uint64_t captured_px = 0;     ///< pixels rendered by sprite captures since construction
+  std::size_t ring_units = 0;        ///< sprite units that hold ring frames now (D-084)
+  std::size_t ring_unit_px = 0;      ///< and their pixels
 };
 
 /// Raw pointers to the widgets, for tests and for embedders that want to restyle. Owned by the

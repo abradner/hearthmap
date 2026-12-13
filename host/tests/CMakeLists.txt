@@ -162,3 +162,11 @@ add_test(NAME host.check_refuses_collinear_room
     "-DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/check/collinear-room.json" -DEXPECT_RC=1
     "-DEXPECT_TEXT=error at /rooms/0/polygon"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+
+# The pulse sprites' measuring tool (D-084): built with the tests so it keeps compiling, never run
+# by ctest. Any config it measures is given at run time.
+add_executable(hearthmap_pulse_measure pulse_measure.cpp)
+target_link_libraries(hearthmap_pulse_measure PRIVATE hearthmap_host)
+target_compile_definitions(hearthmap_pulse_measure PRIVATE
+  HEARTHMAP_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+hearthmap_strict_warnings(hearthmap_pulse_measure)

@@ -971,6 +971,7 @@ bool PulseLayer::capture(Tile& t, bool with_pins) {
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, true);
   // Where nothing in the map draws, the screen's background shows: capture that, not black.
   const bool ok = render_area(map_, t.area, out.data(), rgb565(theme::kBackground));
+  stats_.captured_px += px;
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, false);
   lv_display_enable_invalidation(disp, true);
   if (!with_pins) ++stats_.captures;
@@ -1188,6 +1189,8 @@ bool PulseLayer::submit_job() {
 void PulseLayer::collect_job(bool completed) {
   Tile& t = *job_.tile;
   job_.out = false;
+  stats_.composed_px += static_cast<std::uint64_t>(job_.frame) *
+                        static_cast<std::uint64_t>(job_.w) * static_cast<std::uint64_t>(job_.h);
   Ring* ring = ring_of(&t);
   Cell* cell = ring == nullptr ? cell_of(&t) : nullptr;
   t.below.swap(job_.below);
@@ -1948,6 +1951,8 @@ PulseStats PulseLayer::stats() const {
   s.paused = paused_;
   for (const Ring& r : rings_) {
     if (!r.allocated) continue;
+    ++s.ring_units;
+    s.ring_unit_px += static_cast<std::size_t>(r.t.w) * static_cast<std::size_t>(r.t.h);
     s.rings_shown += (r.on && r.t.shown.count > 0) ? 1U : 0U;
     s.pending = s.pending || r.t.dirty;
   }

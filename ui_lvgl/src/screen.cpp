@@ -2650,6 +2650,10 @@ PulseCounters Screen::pulse_counters() const {
   c.sets_built = s.sets_built;
   c.sets_discarded = s.sets_discarded;
   c.sets_kept = s.sets_kept;
+  c.composed_px = s.composed_px;
+  c.captured_px = s.captured_px;
+  c.ring_units = s.ring_units;
+  c.ring_unit_px = s.ring_unit_px;
   return c;
 }
 

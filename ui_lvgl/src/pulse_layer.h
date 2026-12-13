@@ -75,6 +75,10 @@ struct PulseStats {
   std::uint32_t sets_built = 0;      ///< frame sets composed and adopted
   std::uint32_t sets_discarded = 0;  ///< sets whose inputs changed while being built (D-069)
   std::uint32_t sets_kept = 0;       ///< recaptures that found nothing changed (no new set)
+  std::uint64_t composed_px = 0;     ///< pixels of every frame composed (frames x unit px)
+  std::uint64_t captured_px = 0;     ///< pixels rendered by captures (two per unit built)
+  std::size_t ring_units = 0;        ///< units holding ring frames, or needing them, now
+  std::size_t ring_unit_px = 0;      ///< their pixels
 };
 
 class PulseLayer {
