@@ -83,9 +83,11 @@ struct SoilRuleResult {
 /// non-positive span detects no watering. A detached ring, or windows.count 0, gives no P.
 ///
 /// "Watered today" is looked for in every bucket since today's local midnight up to the ring's
-/// present, the bucket in progress included. A bucket's lookback is the buckets in the
-/// kWateringLookbackSeconds before it (ring.bucket_seconds() decides how many); buckets outside
-/// the window the ring holds count as empty, so a lookback reaching them is not contiguous.
+/// present, the bucket in progress included, and never past the bucket holding `now` (after a
+/// clock correction backwards the ring's present can be ahead of it). A bucket's lookback is the
+/// buckets in the kWateringLookbackSeconds before it (ring.bucket_seconds() decides how many);
+/// buckets outside the window the ring holds count as empty, so a lookback reaching them is not
+/// contiguous.
 SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
                             const MorningWindows& windows, Timestamp now, double span_points);
 

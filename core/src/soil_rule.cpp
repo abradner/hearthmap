@@ -90,7 +90,9 @@ SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
     const std::int64_t lookback =
         std::max<std::int64_t>(1, static_cast<std::int64_t>(kWateringLookbackSeconds) / bs);
     const HistoryEncoding& e = ring.encoding();
-    const std::int64_t last = *present;
+    // Up to the bucket holding `now`: after the clock steps back the ring keeps its later present
+    // (HistoryRing::advance()), and buckets ahead of now have not happened yet.
+    const std::int64_t last = std::min(*present, mornings_detail::floor_div(now, bs));
     // Today's buckets only: the first starting at or after local midnight.
     for (std::int64_t k = mornings_detail::floor_div(windows.day_start - 1, bs) + 1; k <= last;
          ++k) {

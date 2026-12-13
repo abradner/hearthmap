@@ -766,3 +766,16 @@ TEST_CASE("the rule leaves stale pins stale, and non-pot pins have no soil resul
   const std::size_t climate = pin_index(f.c, "clim_living");
   CHECK_FALSE(vm.pins[climate].soil);
 }
+
+TEST_CASE("after the clock steps back, buckets ahead of now are not looked at") {
+  // The ring has run to 16:00 with a watering at 15:00; the clock is then corrected to 14:00.
+  // HistoryRing keeps its later present (history.h), so the 15:00 bucket is still in it, but at
+  // 14:00 it has not happened yet.
+  auto model = [](Timestamp t) -> std::optional<double> { return t >= at(3, 15) ? 0.60 : 0.20; };
+  Pot pot;
+  pot.fill(at(0, 0), at(3, 16), model);
+  REQUIRE(judge(pot, at(3, 16), 0.60).watered_today);  // positive control
+  pot.ring.advance(at(3, 14));
+  REQUIRE(*pot.ring.present_bucket() == at(3, 16) / kBucket);
+  CHECK_FALSE(judge(pot, at(3, 14), 0.20).watered_today);
+}
