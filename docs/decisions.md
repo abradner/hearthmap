@@ -2212,7 +2212,7 @@ pulse piece under it is revoked by the invalidation and checked and admitted aga
 /1, 18 rings in 90 pieces, the press held for four ticks): 79.1 kpx of the map invalidated, 3
 refreshes, 10 checks, 8 admissions, 4 fallbacks, no restart, nothing frozen, and the pulses push
 at their rate again afterwards (the next 600 ms: no check, no map invalidation, pushes within
-10% of the injected run's). The test holds those numbers, with a little room. The press ring's
+10% of the injected run's). The run is deterministic (five runs alike); the test holds those numbers plus 1 kpx and one of each count, with the injected run's 0 px on the map as its control. The press ring's
 behaviour is unchanged; the cost is accepted, one burst per tap. Not measured on the panel.
 **The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
 function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs

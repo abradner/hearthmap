@@ -1127,15 +1127,17 @@ TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") 
   // The ring's own box is a plant's radius plus 6 (56 px square, 3.1 kpx), drawn at the press
   // and cleared at the release; every piece it touches is revoked by that invalidation and
   // checked and admitted again. Measured (soil, /1, 18 rings in 90 pieces): 79.1 kpx of the map
-  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen. The
-  // bounds are those numbers with a little room: the cost is the pieces under the ring, not
-  // the ring.
+  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen, the
+  // same in five runs (the run is deterministic). The bounds are those numbers plus a fixed
+  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring.
+  // The injected run is the control: the same switch with no press draws nothing on the map.
+  CHECK(injected.switching.map_invalidated == 0);
   CHECK(r.switching.map_invalidated > 0);  // positive control: the ring is on the map
-  CHECK(r.switching.map_invalidated <= 100000U);
+  CHECK(r.switching.map_invalidated <= 80200U);
   CHECK(r.switching.renders <= 4);
-  CHECK(r.switching.checks <= 12);
-  CHECK(r.switching.admitted <= 10);
-  CHECK(r.switching.fallbacks <= 6);
+  CHECK(r.switching.checks <= 11);
+  CHECK(r.switching.admitted <= 9);
+  CHECK(r.switching.fallbacks <= 5);
   CHECK(r.switching.restarts == 0);
   CHECK(r.switching.frozen == 0);
   CHECK(r.steady.map_invalidated == 0);
