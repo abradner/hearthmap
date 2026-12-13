@@ -83,6 +83,10 @@ int main() {
   if (c.detail.presentation == hearthmap::DetailPresentation::Sidebar) presentation = "sidebar";
   if (c.detail.presentation == hearthmap::DetailPresentation::Takeover) presentation = "takeover";
   std::printf("  \"detail_presentation\": \"%s\",\n", presentation);
+  std::printf("  \"detail_sidebar_width\": %d,\n",
+              static_cast<int>(hearthmap::kDetailSidebarWidth));
+  std::printf("  \"detail_sidebar_min_height\": %d,\n",
+              static_cast<int>(hearthmap::kDetailSidebarMinHeight));
   std::printf("  \"grid_cols\": %d,\n", static_cast<int>(c.heat.grid_cols));
   std::printf("  \"grid_rows\": %d,\n", static_cast<int>(c.heat.grid_rows));
   std::printf("  \"idw_power\": %.17g,\n", c.heat.idw_power);
