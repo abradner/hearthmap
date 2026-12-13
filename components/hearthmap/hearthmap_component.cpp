@@ -485,8 +485,8 @@ std::unique_ptr<hm::ui::Screen> HearthmapComponent::make_screen_(std::size_t pul
 // Screen exists (booting) a select and the pipeline's palette only, after it a rebuild.
 void HearthmapComponent::follow_theme_() {
   const hm::ui::theme::ThemeId wanted = this->theme_follow_.wanted();
-  switch (
-      this->theme_policy_.decide(wanted, hm::ui::theme::current().id, this->screen_ != nullptr)) {
+  switch (this->theme_policy_.decide(wanted, hm::ui::theme::current().id, this->screen_ != nullptr,
+                                     millis())) {
     case ThemeSwitchPolicy::Action::None: return;
     case ThemeSwitchPolicy::Action::Rebuild: this->apply_theme_(wanted); return;
     case ThemeSwitchPolicy::Action::Select: break;
@@ -494,7 +494,8 @@ void HearthmapComponent::follow_theme_() {
   const bool selected =
       select_before_screen(wanted, *this->pipeline_,
                            [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
-  if (this->theme_policy_.attempted(wanted, selected)) {
+  if (this->theme_policy_.attempted(ThemeSwitchPolicy::Action::Select, wanted, selected,
+                                    millis())) {
     ESP_LOGE(TAG, "theme: %s refused before the screen was built; staying %s",
              hm::ui::theme::theme_for(wanted).name, hm::ui::theme::current().name);
     return;
@@ -519,7 +520,7 @@ void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
       want, this->present_table_.get(), *this->pipeline_, this->screen_, this->pulse_budget_,
       [this](std::size_t budget) { return this->make_screen_(budget); },
       [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
-  if (this->theme_policy_.attempted(want, selected)) {
+  if (this->theme_policy_.attempted(ThemeSwitchPolicy::Action::Rebuild, want, selected, millis())) {
     // Only if a Screen were still alive, which the steps rule out. Rebuilt in the old colours,
     // and not tried again until the wanted theme changes (ThemeSwitchPolicy): logged once.
     ESP_LOGE(TAG,

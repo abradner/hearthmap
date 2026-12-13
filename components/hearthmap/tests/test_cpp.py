@@ -2879,16 +2879,17 @@ struct Panel {
   int built = 0, rebuilds = 0, selects = 0, refusals_logged = 0;
   ThemeId built_in = ThemeId::Dark;
   bool refuse = false;  ///< the injected select() refuses
+  std::uint32_t now = 0;  ///< the injected millisecond clock
   bool select_ok(ThemeId id) { return refuse ? false : theme::select(id); }
   /// One loop() pass, as HearthmapComponent::follow_theme_() runs it.
   void pass(ThemeId wanted) {
-    const Action a = policy.decide(wanted, theme::current().id, screen != nullptr);
+    const Action a = policy.decide(wanted, theme::current().id, screen != nullptr, now);
     if (a == Action::None) return;
     if (a == Action::Select) {
       ++selects;
       const bool selected = esphome::hearthmap_panel::select_before_screen(
           wanted, pipeline, [this](ThemeId id) { return select_ok(id); });
-      if (policy.attempted(wanted, selected)) ++refusals_logged;
+      if (policy.attempted(Action::Select, wanted, selected, now)) ++refusals_logged;
       return;
     }
     ++rebuilds;
@@ -2896,7 +2897,7 @@ struct Panel {
         wanted, nullptr, pipeline, screen, 1024,
         [this](std::size_t) { return std::make_unique<Screen>(*this); },
         [this](ThemeId id) { return select_ok(id); });
-    if (policy.attempted(wanted, selected)) ++refusals_logged;
+    if (policy.attempted(Action::Rebuild, wanted, selected, now)) ++refusals_logged;
   }
   /// The end of boot: the first Screen.
   void boot_done() { screen = std::make_unique<Screen>(*this); }
@@ -2919,6 +2920,7 @@ int main() {
     for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);
     CHECK(p.rebuilds == 1);
     p.refuse = false;
+    p.now += esphome::hearthmap_panel::kThemeRebuildIntervalMs;  // past the rate limit (L2)
     for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
     CHECK(p.rebuilds == 2);
     CHECK(p.refusals_logged == 1);
@@ -2963,6 +2965,57 @@ int main() {
     p.screen.reset();
     CHECK(theme::select(ThemeId::Dark));
   }
+  // L2: at most one rebuild per kThemeRebuildIntervalMs; a change inside it waits, and the theme
+  // wanted when it has passed is applied; a change and its reversal inside it rebuild nothing.
+  {
+    constexpr std::uint32_t kI = esphome::hearthmap_panel::kThemeRebuildIntervalMs;
+    static_assert(kI == 10000, "the interval D-084 names");
+    constexpr std::uint32_t kT0 = 0xFFFFF000U;  // the clock wraps inside the first interval
+    Panel p;
+    p.now = kT0;
+    p.boot_done();
+    p.pass(ThemeId::Light);  // the first rebuild is not held back
+    CHECK(p.rebuilds == 1);
+    CHECK(theme::current().id == ThemeId::Light);
+    // Flapping every pass for the rest of the interval: nothing rebuilt.
+    for (std::uint32_t t = 1; t < kI; t += 7) {
+      p.now = kT0 + t;
+      p.pass(t % 2 == 0 ? ThemeId::Light : ThemeId::Dark);
+    }
+    CHECK(p.rebuilds == 1);
+    // Just before the interval, wanting dark: still held; at it, applied once.
+    p.now = kT0 + kI - 1;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 1);
+    p.now = kT0 + kI;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    CHECK(theme::current().id == ThemeId::Dark);
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    // A change and its reversal inside the next interval: nothing, then or after.
+    p.now += 100;
+    p.pass(ThemeId::Light);
+    p.now += 100;
+    p.pass(ThemeId::Dark);
+    p.now += kI;
+    p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 2);
+    p.screen.reset();
+    // The interval is the policy's constructor argument.
+    Panel q;
+    q.policy = Policy(500);
+    q.boot_done();
+    q.pass(ThemeId::Light);
+    q.now = 499;
+    q.pass(ThemeId::Dark);
+    CHECK(q.rebuilds == 1);
+    q.now = 500;
+    q.pass(ThemeId::Dark);
+    CHECK(q.rebuilds == 2);
+    q.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
   std::printf("theme policy: %d failures\n", failures);
   return failures == 0 ? 0 : 1;
 }
@@ -2972,7 +3025,8 @@ int main() {
 def test_theme_switch_policy(tmp_path):
     """D-084: when loop() switches. A refused select() is tried once and logged once, then left
     until the wanted theme changes. While booting (no Screen) the theme is selected without a
-    rebuild, so the first Screen is built in it; once a Screen exists, a change rebuilds."""
+    rebuild, so the first Screen is built in it; once a Screen exists, a change rebuilds, at most
+    once per kThemeRebuildIntervalMs (injected clock, across its wrap)."""
     (tmp_path / "policy_test.cpp").write_text(THEME_POLICY_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "policy_test.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                                     str(REPO / "ui_lvgl/src/frame_player.cpp"),

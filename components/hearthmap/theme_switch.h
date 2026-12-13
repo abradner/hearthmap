@@ -57,7 +57,14 @@ bool select_before_screen(::hearthmap::ui::theme::ThemeId want, Pipeline& pipeli
   return selected;
 }
 
-/// When loop() runs a switch. Pure; the caller passes the wanted and current themes each pass.
+/// At least this long between two rebuilds: a flapping theme_entity cannot keep the panel
+/// rebuilding (each rebuild costs about a boot's screen-and-sprites time). A change inside it
+/// waits, and the theme wanted when it has passed is the one applied (a change and its reversal
+/// inside it rebuild nothing). Selects before the first Screen are not limited.
+inline constexpr std::uint32_t kThemeRebuildIntervalMs = 10000;
+
+/// When loop() runs a switch. Pure; the caller passes the wanted and current themes and its
+/// millisecond clock (wrapping) each pass.
 class ThemeSwitchPolicy {
  public:
   using ThemeId = ::hearthmap::ui::theme::ThemeId;
@@ -67,8 +74,11 @@ class ThemeSwitchPolicy {
     Rebuild,  ///< rebuild_in_theme(wanted), then attempted()
   };
 
+  explicit ThemeSwitchPolicy(std::uint32_t min_rebuild_interval_ms = kThemeRebuildIntervalMs)
+      : interval_ms_(min_rebuild_interval_ms) {}
+
   /// Called once per pass, booting or not. `screen_alive`: the component has a Screen.
-  Action decide(ThemeId wanted, ThemeId current, bool screen_alive) {
+  Action decide(ThemeId wanted, ThemeId current, bool screen_alive, std::uint32_t now_ms) {
     // A refusal is retried only once the wanted theme has changed since (a refused select() would
     // otherwise rebuild the Screen, about half a second each, on every pass for ever).
     if (refused_ && wanted != refused_for_) refused_ = false;
@@ -77,11 +87,17 @@ class ThemeSwitchPolicy {
     // While booting nothing is built in theme colours but the pipeline's colour tables: the
     // first Screen is then built in the wanted theme, never built dark and rebuilt light.
     if (!screen_alive) return Action::Select;
+    if (rebuilt_ && now_ms - last_rebuild_ms_ < interval_ms_) return Action::None;
     return Action::Rebuild;
   }
-  /// What the Select or Rebuild for `wanted` did: `selected` is what it returned. True when it
-  /// was refused, which happens once per wanted theme (the caller logs it then).
-  bool attempted(ThemeId wanted, bool selected) {
+  /// What the `done` (Select or Rebuild) for `wanted` did at `now_ms`: `selected` is what it
+  /// returned. True when it was refused, which happens once per wanted theme (the caller logs it
+  /// then). A Rebuild counts towards the interval, refused or not.
+  bool attempted(Action done, ThemeId wanted, bool selected, std::uint32_t now_ms) {
+    if (done == Action::Rebuild) {
+      rebuilt_ = true;
+      last_rebuild_ms_ = now_ms;
+    }
     if (selected) return false;
     refused_ = true;
     refused_for_ = wanted;
@@ -89,6 +105,9 @@ class ThemeSwitchPolicy {
   }
 
  private:
+  std::uint32_t interval_ms_;
+  bool rebuilt_ = false;
+  std::uint32_t last_rebuild_ms_ = 0;
   bool refused_ = false;
   ThemeId refused_for_ = ThemeId::Dark;
 };

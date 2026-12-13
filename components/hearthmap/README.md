@@ -122,6 +122,8 @@ config is proven to be refused, and the example proven to load.
   boot (background and widgets at once, the heat image once the shown layer is redrawn, pulses as
   their sprites are built) for about the time boot takes for those. The layer, an open detail,
   readings and history are kept. Logged as `theme: light (sun.sun); Screen rebuilt in N ms`.
+  Rebuilds come at most once per 10 s: an entity that flaps is followed to the theme it wants
+  when the 10 s have passed.
   For the owner's panel:
 
   ```yaml

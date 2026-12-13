@@ -2289,7 +2289,10 @@ theme is dark; while it is unreachable, or the entity reads `unavailable` or `un
 theme stays. An answer that arrives while the panel is still booting (no Screen yet) selects the
 theme and sets the pipeline's heat colours there and then (`select_before_screen()`), so the
 first Screen is built in it: a daytime boot no longer builds a dark Screen only to tear it down.
-An answer after the first Screen runs the switch. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+An answer after the first Screen runs the switch. Rebuilds are at most one per 10 s
+(`kThemeRebuildIntervalMs`, theme_switch.h): a change inside that waits, and whatever theme is
+wanted when it has passed is applied, so a flapping `theme_entity` cannot keep the panel
+rebuilding (a change and its reversal inside it rebuild nothing). The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
 the sun from the time and a configured location was not built (one more thing to configure, for
 the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
 construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running
