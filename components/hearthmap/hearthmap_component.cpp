@@ -217,8 +217,8 @@ void HearthmapComponent::setup() {
   hearthmap_device::PanelPipeline::Builder builder;
   builder.steps = this->source_.build_steps();
   builder.step = [this](hm::Config& c, std::size_t k) { this->source_.build_step(c, k); };
-  this->pipeline_ = std::make_unique<hearthmap_device::PanelPipeline>(std::move(builder),
-                                                                      hm::ui::theme::kHeatPalette);
+  this->pipeline_ = std::make_unique<hearthmap_device::PanelPipeline>(
+      std::move(builder), hm::ui::theme::current().heat_palette);
   this->pipeline_->set_heat_refresh_interval_ms(this->heat_refresh_interval_ms_);
   this->pipeline_->set_worker(this->worker_.get());
   hook_lvgl_log();  // after the lvgl component's setup, whose callback this takes over
@@ -1170,9 +1170,10 @@ void HearthmapComponent::show_status_(const char* text) {
     this->status_ = lv_label_create(
         lv_display_get_layer_top(lv_obj_get_display(this->lvgl_->get_screen_active())));
     lv_obj_set_size(this->status_, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(this->status_, lv_color_hex(hm::ui::theme::kBackground), 0);
+    lv_obj_set_style_bg_color(this->status_, lv_color_hex(hm::ui::theme::current().background), 0);
     lv_obj_set_style_bg_opa(this->status_, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(this->status_, lv_color_hex(hm::ui::theme::kTextPrimary), 0);
+    lv_obj_set_style_text_color(this->status_, lv_color_hex(hm::ui::theme::current().text_primary),
+                                0);
     lv_obj_set_style_text_font(this->status_, &lv_font_montserrat_24, 0);
     lv_obj_set_style_pad_all(this->status_, 48, 0);
     lv_obj_set_clickable(this->status_, true);  // swallow taps while shown

@@ -40,15 +40,19 @@ int sparkline_row(int value, int scale_min, int scale_max, int height);
 
 /// Writes `view` into `px` (`width` x `height`, tightly packed, every pixel written). In order:
 /// - the card colour;
-/// - a faint vertical line (theme::kTrack) at each day tick;
-/// - the band's rows, where they fall inside the scale: theme::kOk at theme::kHappyRangeOpa over
+/// - a faint vertical line (theme::current().track) at each day tick;
+/// - the band's rows, where they fall inside the scale: theme::current().ok at
+/// theme::current().happy_range_opa over
 ///   the card, its top and bottom edge rows (where inside) at theme::kBandEdgeOpa, so dry and
 ///   wet edges read;
-/// - a tick (theme::kTextMuted, 6 rows) at the bottom of each day tick;
-/// - the line in theme::kTextPrimary, `line_px` rows thick, each column joined to the one before
+/// - a tick (theme::current().text_muted, 6 rows) at the bottom of each day tick;
+/// - the line in theme::current().text_primary, `line_px` rows thick, each column joined to the one
+/// before
 ///   it unless that one is a gap (kSparkGap columns draw no line, so gaps stay gaps);
-/// - with markers, a dot (radius 3, theme::kTextSecondary) on the low and the high sample;
-/// - the newest sample as a dot of `latest_radius` in theme::kTextPrimary inside a card-coloured
+/// - with markers, a dot (radius 3, theme::current().text_secondary) on the low and the high
+/// sample;
+/// - the newest sample as a dot of `latest_radius` in theme::current().text_primary inside a
+/// card-coloured
 ///   ring two pixels wide.
 /// Column c of the view is at graph_column_x(c, columns, width); between two columns the line
 /// runs straight from one's row to the next's, one pixel column at a time.

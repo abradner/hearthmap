@@ -39,8 +39,8 @@ App::App(lv_obj_t* parent, Config config, Readings readings, Timestamp now, int 
       raster_(config_) {
   build_room_mask(config_, mask_);
   for (std::size_t i = 0; i < kLayerCount; ++i) {
-    build_colour_lut(config_.layers[i].band, ui::theme::kHeatPalette, kDefaultColourLutSize,
-                     luts_[i]);
+    build_colour_lut(config_.layers[i].band, ui::theme::current().heat_palette,
+                     kDefaultColourLutSize, luts_[i]);
   }
   heat_pixels_.assign(raster_.pixel_count(), 0);
   // One ring per kept series (plants' moisture, climate pins' temperature and humidity), all in

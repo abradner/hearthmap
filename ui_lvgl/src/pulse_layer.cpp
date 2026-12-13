@@ -970,7 +970,7 @@ bool PulseLayer::capture(Tile& t, bool with_pins) {
   }
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, true);
   // Where nothing in the map draws, the screen's background shows: capture that, not black.
-  const bool ok = render_area(map_, t.area, out.data(), rgb565(theme::kBackground));
+  const bool ok = render_area(map_, t.area, out.data(), rgb565(theme::current().background));
   for (lv_obj_t* o : hidden) lv_obj_set_hidden(o, false);
   lv_display_enable_invalidation(disp, true);
   if (!with_pins) ++stats_.captures;
@@ -1359,7 +1359,7 @@ PulseLayer::Cell* PulseLayer::cell_of(const Tile* t) {
 void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32_t frame_ms,
                                std::uint16_t* out) const {
   const std::uint32_t t_ms = (k * frame_ms + kCycleMs - in.phase_ms % kCycleMs) % kCycleMs;
-  const std::uint16_t dark = rgb565(theme::kKeyline);
+  const std::uint16_t dark = rgb565(theme::current().keyline);
   Overlay overlays[32];
   RingLayer layers[32];
   std::size_t no = 0, nr = 0;
@@ -1369,7 +1369,7 @@ void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32
     overlays[no++] = Overlay{ref.halo.data(), opa_lut(halo_opa(opa)), dark, ref.box};
     overlays[no++] = Overlay{ref.coverage.data(), opa_lut(opa), ref.colour, ref.box};
   }
-  const std::uint16_t danger = rgb565(theme::kDanger);
+  const std::uint16_t danger = rgb565(theme::current().danger);
   for (const RingRef& ref : *in.rings) {
     if (nr + 2 > 32) break;
     const auto f = static_cast<std::size_t>(ring_frame_at(ref.ring, t_ms));
