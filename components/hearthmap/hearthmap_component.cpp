@@ -23,7 +23,6 @@
 #include "psram_memory.h"
 #include "readings_ingest.h"
 #include "sdkconfig.h"
-#include "theme_switch.h"
 
 namespace esphome::hearthmap_panel {
 
@@ -286,7 +285,13 @@ void HearthmapComponent::loop() {
     case Phase::WaitingForTime:
     case Phase::Running: break;
   }
-  if (this->theme_follow_.wanted() != hm::ui::theme::current().id) this->apply_theme_();
+  {
+    const hm::ui::theme::ThemeId wanted = this->theme_follow_.wanted();
+    if (this->theme_policy_.decide(wanted, hm::ui::theme::current().id) ==
+        ThemeSwitchPolicy::Action::Rebuild) {
+      this->apply_theme_(wanted);
+    }
+  }
   if (!this->clock_->now().is_valid()) {
     if (this->phase_ != Phase::WaitingForTime) {
       this->phase_ = Phase::WaitingForTime;
@@ -490,16 +495,18 @@ std::unique_ptr<hm::ui::Screen> HearthmapComponent::make_screen_(std::size_t pul
 // new background and widgets at once, hides the heat image until the shown layer is drawn again,
 // and prepares its bake and sprites in loop() slices, as at boot.
 // UiState (layer, selected pin), readings and history live here and in the pipeline: kept.
-void HearthmapComponent::apply_theme_() {
-  const hm::ui::theme::ThemeId want = this->theme_follow_.wanted();
+void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
   const uint32_t t0 = millis();
   const bool selected = rebuild_in_theme(
       want, this->present_table_.get(), *this->pipeline_, this->screen_, this->pulse_budget_,
       [this](std::size_t budget) { return this->make_screen_(budget); },
       [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
-  if (!selected) {
-    // Only if a Screen were still alive: cannot happen here. Rebuilt in the old colours.
-    ESP_LOGE(TAG, "theme: refused (a Screen is alive); staying %s", hm::ui::theme::current().name);
+  if (this->theme_policy_.attempted(want, selected)) {
+    // Only if a Screen were still alive, which the steps rule out. Rebuilt in the old colours,
+    // and not tried again until the wanted theme changes (ThemeSwitchPolicy): logged once.
+    ESP_LOGE(TAG,
+             "theme: %s refused (a Screen is alive); staying %s until the wanted theme changes",
+             hm::ui::theme::theme_for(want).name, hm::ui::theme::current().name);
   }
   this->style_status_();
   if (this->present_table_ && this->present_table_->slots() == 0) {

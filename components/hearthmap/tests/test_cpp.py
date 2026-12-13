@@ -2843,3 +2843,92 @@ def test_theme_switch_steps_with_a_presenter_and_worker_thread(gen, schema, exam
                          env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1"})
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
     assert "0 failures" in run.stdout, run.stdout
+
+
+THEME_POLICY_TEST = r"""
+#include <cstdio>
+#include <memory>
+#include "hearthmap/ui/theme.h"
+#include "theme_switch.h"
+using hearthmap::ui::theme::ThemeId;
+namespace theme = hearthmap::ui::theme;
+using Policy = esphome::hearthmap_panel::ThemeSwitchPolicy;
+using Action = Policy::Action;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+/// What loop() drives: a Screen (counted as one), a pipeline that records its palette.
+struct Panel {
+  struct Screen {
+    explicit Screen(Panel& p) : panel(p) {
+      ++panel.built;
+      panel.built_in = theme::current().id;
+      theme::detail::screen_born();
+    }
+    ~Screen() { theme::detail::screen_died(); }
+    Panel& panel;
+  };
+  struct Pipeline {
+    const hearthmap::Palette* palette = &theme::kDark.heat_palette;
+    void quiesce() {}
+    void set_palette(const hearthmap::Palette& p) { palette = &p; }
+  };
+  Policy policy;
+  Pipeline pipeline;
+  std::unique_ptr<Screen> screen;
+  int built = 0, rebuilds = 0, refusals_logged = 0;
+  ThemeId built_in = ThemeId::Dark;
+  bool refuse = false;  ///< the injected select() refuses
+  /// One loop() pass, as HearthmapComponent::loop() runs it.
+  void pass(ThemeId wanted) {
+    if (policy.decide(wanted, theme::current().id) != Action::Rebuild) return;
+    ++rebuilds;
+    const bool selected = esphome::hearthmap_panel::rebuild_in_theme(
+        wanted, nullptr, pipeline, screen, 1024,
+        [this](std::size_t) { return std::make_unique<Screen>(*this); },
+        [this](ThemeId id) { return refuse ? false : theme::select(id); });
+    if (policy.attempted(wanted, selected)) ++refusals_logged;
+  }
+};
+
+int main() {
+  // M3: a refused select() is tried once, logged once, and not again until the wanted theme
+  // changes; then it is tried again.
+  {
+    Panel p;
+    p.screen = std::make_unique<Panel::Screen>(p);
+    p.refuse = true;
+    for (int i = 0; i < 100; ++i) p.pass(ThemeId::Light);
+    CHECK(p.rebuilds == 1);
+    CHECK(p.refusals_logged == 1);
+    CHECK(theme::current().id == ThemeId::Dark);
+    CHECK(p.built_in == ThemeId::Dark);  // rebuilt in the old colours
+    // The wanted theme goes back to the current one (nothing to do), then to light again: one more
+    // attempt, now taken.
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);
+    CHECK(p.rebuilds == 1);
+    p.refuse = false;
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.rebuilds == 2);
+    CHECK(p.refusals_logged == 1);
+    CHECK(theme::current().id == ThemeId::Light);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  std::printf("theme policy: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_theme_switch_policy(tmp_path):
+    """D-084: when loop() switches. A refused select() is tried once and logged once, then left
+    until the wanted theme changes."""
+    (tmp_path / "policy_test.cpp").write_text(THEME_POLICY_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "policy_test.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
+                                    str(REPO / "ui_lvgl/src/frame_player.cpp"),
+                                    str(REPO / "ui_lvgl/src/memory.cpp")],
+                         [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out

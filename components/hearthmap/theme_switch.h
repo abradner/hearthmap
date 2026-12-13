@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <utility>
 
@@ -44,5 +45,37 @@ bool rebuild_in_theme(::hearthmap::ui::theme::ThemeId want, ::hearthmap::ui::Pre
   screen = std::forward<MakeScreen>(make_screen)(pulse_budget);  // 5
   return selected;
 }
+
+/// When loop() runs a switch. Pure; the caller passes the wanted and current themes each pass.
+class ThemeSwitchPolicy {
+ public:
+  using ThemeId = ::hearthmap::ui::theme::ThemeId;
+  enum class Action : std::uint8_t {
+    None,     ///< nothing to do this pass
+    Rebuild,  ///< rebuild_in_theme(wanted), then attempted()
+  };
+
+  /// Called once per pass.
+  Action decide(ThemeId wanted, ThemeId current) {
+    // A refusal is retried only once the wanted theme has changed since (a refused select() would
+    // otherwise rebuild the Screen, about half a second each, on every pass for ever).
+    if (refused_ && wanted != refused_for_) refused_ = false;
+    if (wanted == current) return Action::None;
+    if (refused_) return Action::None;
+    return Action::Rebuild;
+  }
+  /// What the rebuild for `wanted` did: `selected` is rebuild_in_theme()'s result. True when it
+  /// was refused, which happens once per wanted theme (the caller logs it then).
+  bool attempted(ThemeId wanted, bool selected) {
+    if (selected) return false;
+    refused_ = true;
+    refused_for_ = wanted;
+    return true;
+  }
+
+ private:
+  bool refused_ = false;
+  ThemeId refused_for_ = ThemeId::Dark;
+};
 
 }  // namespace esphome::hearthmap_panel

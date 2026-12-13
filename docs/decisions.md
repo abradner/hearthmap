@@ -2275,7 +2275,10 @@ pin. Meanwhile the panel shows what it shows at boot: the new background and wid
 the heat image hidden until the shown layer is drawn again (D-052's reveal), walls and labels as
 objects until the new bake is ready, pulses as their sprites are built. `theme::select()` is
 refused while any Screen exists (Screens count themselves), so no Screen can ever hold colours
-from two themes. **Why a rebuild:** everything the Screen pre-renders is in theme colours: widget
+from two themes. Should a switch's `select()` ever be refused (no path reaches that: the steps
+destroy the Screen first), the Screen is rebuilt in the old colours, the refusal is logged once,
+and no switch is tried again until the wanted theme changes (`ThemeSwitchPolicy`), rather than a
+rebuild on every pass. **Why a rebuild:** everything the Screen pre-renders is in theme colours: widget
 styles (about a hundred `lv_obj_set_style_*` calls), the map bake, heat images, sprite captures and
 every frame composed over them, round photo copies, graph rasters, keylines. Restyling in place
 would need a second path through every one of them, kept in step with the build path forever,

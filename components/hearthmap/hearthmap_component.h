@@ -33,6 +33,7 @@
 #include "sprite_budget.h"
 #include "task_worker.h"
 #include "theme_follow.h"
+#include "theme_switch.h"
 #ifdef USE_TOUCHSCREEN
 #include "esphome/components/touchscreen/touchscreen.h"
 #endif
@@ -122,8 +123,8 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// A Screen over the heat image and the present table, with `pulse_budget` for its sprites
   /// (the boot's figure, pulse_budget_, every time).
   std::unique_ptr<hm::ui::Screen> make_screen_(std::size_t pulse_budget);
-  /// Tears the Screen down and builds it again in the theme theme_follow_ wants (D-084).
-  void apply_theme_();
+  /// Tears the Screen down and builds it again in `want` (D-084), when theme_policy_ says so.
+  void apply_theme_(hm::ui::theme::ThemeId want);
   void style_status_();
   /// The frame player over the Screen's present table, on its task when it can run (D-082).
   void start_player_();
@@ -173,6 +174,7 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   uint32_t sprite_memory_share_ = 75;  ///< percent; 75 was the fixed share before D-082's option
   std::size_t pulse_budget_ = 0;       ///< the sprites' budget, set at boot, kept across themes
   ThemeFollower theme_follow_;
+  ThemeSwitchPolicy theme_policy_;  ///< when loop() switches (theme_switch.h)
   const char* theme_entity_ = "sun.sun";
   PresentGate present_gate_;  ///< closed while LVGL is paused (D-082)
   const char* present_by_ = "main";
