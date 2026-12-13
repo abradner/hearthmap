@@ -2451,7 +2451,8 @@ the commit 1 of 4.4 kpx, all inside the card. Not measured on the panel. (6) **R
 (`event.new_event(..., event_types=...)`, `text_sensor.new_text_sensor()`, both domains
 auto-loaded) an event entity "Plant feedback" whose event types are the plant and soil pins' ids
 (from the config at build time; the native API sends an event's type as a byte index with 255
-meaning none, so at most 254, refused at config time beyond that) and a text sensor "Plant
+meaning none, so indices 0 to 254: at most 255, refused at config time beyond that; corrected
+in review round 2 from 254, one short) and a text sensor "Plant
 feedback detail". On a committed press it sets the text sensor to a record of what the panel
 showed at the press, then fires the event with the pin's id: `pin=...;seq=3;at=2026-12-14T15:04:05;
 boot=5e1f02a7;rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0`

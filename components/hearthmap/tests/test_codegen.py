@@ -121,10 +121,12 @@ def test_feedback_event_types_are_the_pot_pins_ids(gen, example):  # D-086
         gen.feedback_event_types(none)
     many = copy.deepcopy(example)
     pot = next(p for p in many["pins"] if p["kind"] == "plant")
-    many["pins"] = [dict(pot, id=f"p{i}") for i in range(gen.MAX_FEEDBACK_EVENT_TYPES)]
-    assert len(gen.feedback_event_types(many)) == 254  # the most the native API can index
+    # ESPHome 2026.11.0 indexes the types in a uint8_t with 255 as "none": indices 0..254, so 255
+    # types; a 256th makes the size wrap to 0 in get_last_event_type_index().
+    many["pins"] = [dict(pot, id=f"p{i}") for i in range(255)]
+    assert len(gen.feedback_event_types(many)) == 255  # the most the native API can index
     many["pins"].append(dict(pot, id="one_more"))
-    with pytest.raises(gen.ConfigError, match="at most 254"):
+    with pytest.raises(gen.ConfigError, match="at most 255"):
         gen.feedback_event_types(many)
 
 

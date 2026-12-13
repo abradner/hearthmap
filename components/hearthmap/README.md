@@ -145,7 +145,7 @@ config is proven to be refused, and the example proven to load.
 - **Feedback button** (D-086): `feedback: true` puts a "Wrong?" button on plant and soil details
   and creates two entities, no Home Assistant configuration needed: an event, "Plant feedback",
   whose event types are the plant and soil pins' ids (from the config, at build time; ESPHome's
-  API indexes them in a byte, so at most 254), and a text sensor, "Plant feedback detail". A
+  API indexes them in a byte with 255 meaning none, so at most 255), and a text sensor, "Plant feedback detail". A
   press shows "Noted, undo" for 5 s (a second tap undoes it); then, if Home Assistant is
   connected, the text sensor is set to the record of what the panel showed at the press
   (`feedback_record.h`: pin, press number, local time, boot id, rule version, verdict, E, live,

@@ -61,8 +61,9 @@ SOIL_RULES = {"raw": "Raw", "plateau": "Plateau"}
 
 # The feedback event's types are the pot pins' ids (D-086). ESPHome 2026.11.0's native API sends
 # an event's type as its index in a uint8_t, 255 meaning "none" (event.h,
-# get_last_event_type_index(); api_connection.cpp, send_event), so an event can have at most 254.
-MAX_FEEDBACK_EVENT_TYPES = 254
+# get_last_event_type_index(); api_deferred_batch.h, AUX_DATA_UNUSED): indices 0..254, so an
+# event can have at most 255 types. A 256th wraps the size to 0 and every index reads "none".
+MAX_FEEDBACK_EVENT_TYPES = 255
 FEEDBACK_EVENT_NAME = "Plant feedback"
 FEEDBACK_DETAIL_NAME = "Plant feedback detail"
 
