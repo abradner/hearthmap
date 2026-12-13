@@ -17,11 +17,10 @@ delivered through LVGL's input pipeline and applied with core's `apply()` before
 render times and buffer sizes). `now` is the readings fixture's `now`; timestamps are used as
 given.
 
-**Trial light theme.** Colours are compile-time (`ui_lvgl/include/hearthmap/ui/theme.h`).
-`-DHEARTHMAP_THEME_LIGHT=ON -DHEARTHMAP_BUILD_TESTS=OFF` builds the whole renderer in the light
-set (the goldens are dark, so a light build carries no tests); a dark build with tests also
-builds `hearthmap-render-light`, and `host.theme_light_differs` checks it renders differently.
-On the panel: `hearthmap: theme: light`. Renders: `docs/img/light-trial/`.
+`--theme dark|light` picks the colour set (dark by default; D-084). The golden images are dark
+except the `light-*` cases; `theme_switch_test.cpp` checks that switching an App's theme at
+runtime (`App::set_theme()`) draws exactly what a fresh build in that theme draws. The owner's
+side-by-side renders from the trial are in `docs/img/light-trial/`.
 
 `hearthmap-render --check --config <json>` only loads the config (the JSON source, then core's
 `validate()`), prints each issue with its JSON path and exits 1 on any error: the step before

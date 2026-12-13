@@ -973,18 +973,28 @@ def sprite_memory_share(value: Any) -> int:
     return value
 
 
-# `theme`: the UI's colour set, chosen at build time (ui_lvgl/include/hearthmap/ui/theme.h). dark
-# is the approved one and compiles exactly as before; light is a trial. A build flag rather than a
-# define in ESPHome's defines.h, because ui_lvgl's sources never include an ESPHome header, and
-# every translation unit must see the same theme.
-THEMES = ("dark", "light")
+# `theme`: the UI's colour set (ui_lvgl/include/hearthmap/ui/theme.h), chosen at runtime (D-084).
+# dark (the default, as before) and light are fixed; auto follows a Home Assistant entity,
+# `theme_entity` (sun.sun by default): light while it reads above_horizon, dark below, dark until
+# it first answers (components/hearthmap/theme_follow.h).
+THEMES = ("auto", "dark", "light")
 THEME_DEFAULT = "dark"
+THEME_ENTITY_DEFAULT = "sun.sun"
+_ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
 
-def theme_build_flags(theme: str) -> list[str]:
-    """Compiler flags for `theme`: none for dark, -DHEARTHMAP_THEME_LIGHT for light."""
-    if theme == "dark":
-        return []
-    if theme == "light":
-        return ["-DHEARTHMAP_THEME_LIGHT"]
-    raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+def theme_settings(theme: str, entity: str | None) -> tuple[str, str | None]:
+    """`theme` and `theme_entity` as the component takes them: (mode, entity to follow or None).
+
+    The entity applies to auto only (default sun.sun); naming one with dark or light is refused
+    rather than ignored, so a typo in `theme` cannot quietly pin the panel to one theme."""
+    if theme not in THEMES:
+        raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+    if theme != "auto":
+        if entity is not None:
+            raise ValueError(f"theme_entity is followed only with theme: auto (theme is {theme})")
+        return theme, None
+    entity = THEME_ENTITY_DEFAULT if entity is None else entity
+    if not isinstance(entity, str) or not _ENTITY_ID.match(entity):
+        raise ValueError(f"theme_entity {entity!r} is not an entity id (domain.object_id)")
+    return theme, entity

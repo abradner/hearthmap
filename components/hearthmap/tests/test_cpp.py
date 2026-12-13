@@ -502,7 +502,7 @@ def test_both_device_paths_hand_over_the_turned_config(gen, schema, minimal, tmp
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "driver.cpp").write_text(ROTATION_DRIVER)
     sources = [str(tmp_path / "driver.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     stdout = _build_and_run(tmp_path, sources,
                             [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
@@ -688,7 +688,7 @@ def _pipeline(gen, schema, doc, tmp_path) -> dict:
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "driver.cpp").write_text(PIPELINE_DRIVER)
     sources = [str(tmp_path / "driver.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     exe = tmp_path / "pipeline"
     cmd = [_cxx(), *FLAGS, "-O2", f"-I{tmp_path}", f"-I{COMPONENT}", f"-I{REPO / 'core/include'}",
@@ -956,7 +956,7 @@ def test_heat_rebuild_policy_and_immediate_taps(gen, schema, example, tmp_path):
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1097,7 +1097,7 @@ def test_layer_images_are_kept_and_shown_at_once(gen, schema, example, tmp_path)
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
          str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1243,7 +1243,7 @@ def test_heat_rebuilds_on_a_worker_thread_match_inline_and_cancel_cleanly(gen, s
     (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
     (tmp_path / "t.cpp").write_text(WORKER_PIPELINE_TEST)
     sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core]
     exe = tmp_path / "t"
     # HEARTHMAP_TSAN=1 builds it under ThreadSanitizer (where the compiler has it).
@@ -1317,7 +1317,7 @@ def test_a_bake_request_during_the_first_image_is_not_lost(gen, schema, example,
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+         str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
          str(REPO / "ui_lvgl/src/worker.cpp"), str(REPO / "ui_lvgl/src/memory.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
@@ -1369,7 +1369,7 @@ def test_entity_that_stays_unknown_without_a_unit_renders_as_unknown(gen, schema
     text = _build_and_run(
         tmp_path,
         [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
-         str(COMPONENT / "readings_ingest.cpp"), str(REPO / "ui_lvgl/src/format.cpp"), *core],
+         str(COMPONENT / "readings_ingest.cpp"), str(REPO / "ui_lvgl/src/format.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"), *core],
         [tmp_path, COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"],
     )
     # Freshness::Unknown == 3, Severity::Stale == 3; no value, no raw, empty unit, time as given.
@@ -2298,3 +2298,250 @@ def test_seed_response_template_keeps_only_the_newest_rows(tmp_path):
     assert tokens[2].startswith(f"{first + 3600 * (5000 - keep)}:")  # the newest ones
     assert len(out.encode()) < 8 * 1024
     assert _parse_on_device(tmp_path, out) == f"1 {keep} sensor.example_basil_moisture"
+
+
+THEME_PIPELINE_TEST = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <vector>
+#include "hearthmap/ui/theme.h"
+#include "hearthmap/ui/worker_thread.h"
+#include "hearthmap_gen/generated_config.h"
+#include "panel_pipeline.h"
+using namespace hearthmap;
+using Pipeline = hearthmap_device::PanelPipeline;
+using ui::theme::ThemeId;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+struct Rig {
+  hearthmap_gen::GeneratedConfigSource source;
+  std::unique_ptr<Pipeline> p;
+  std::vector<std::vector<Rgb565>> bufs;
+  std::atomic<std::uint32_t> hooked{0};
+  std::atomic<bool> hold{false}, held{false};
+  std::thread::id main_id = std::this_thread::get_id();
+  /// Boots until `stop_in_prepare` colour tables are built (-1: to Ready).
+  Rig(ui::Worker* worker, const Palette& palette, int stop_in_prepare = -1) {
+    Pipeline::Builder builder;
+    builder.steps = source.build_steps();
+    builder.step = [this](Config& c, std::size_t k) { source.build_step(c, k); };
+    p = std::make_unique<Pipeline>(builder, palette);
+    while (p->stage() != Pipeline::Stage::Ready && p->stage() != Pipeline::Stage::Refused) {
+      if (p->stage() == Pipeline::Stage::Prepare && p->stage_done() == stop_in_prepare) return;
+      p->boot_step(4);
+    }
+    finish(worker);
+  }
+  void boot_rest(ui::Worker* worker) {
+    while (p->stage() != Pipeline::Stage::Ready && p->stage() != Pipeline::Stage::Refused) p->boot_step(4);
+    finish(worker);
+  }
+  void finish(ui::Worker* worker) {
+    const std::size_t n = p->rasterizer().pixel_count();
+    bufs.assign(5, std::vector<Rgb565>(n, 0));
+    std::vector<Rgb565*> ptrs;
+    for (auto& b : bufs) ptrs.push_back(b.data());
+    p->set_heat_buffers(ptrs);
+    p->set_heat_refresh_interval_ms(15000);
+    p->set_worker(worker);
+    p->set_row_hook([this](Rgb565*, std::int32_t, std::int32_t, std::int32_t) {
+      hooked.fetch_add(1);
+      if (hold.load() && std::this_thread::get_id() != main_id) {
+        held.store(true);
+        while (hold.load()) std::this_thread::yield();
+      }
+      return true;
+    }, [] { return true; });
+  }
+  int drain(std::uint32_t mono) {
+    int published = 0, calls = 0;
+    for (;;) {
+      const bool idle = p->heat_step(1, mono);
+      ++calls;
+      published += p->take_published() ? 1 : 0;
+      if (idle && !p->heat_in_flight()) break;
+      if (calls > 50000000) { std::printf("NEVER SETTLED\n"); break; }
+      std::this_thread::yield();
+    }
+    return published;
+  }
+  std::vector<Rgb565> front() const {
+    const Rgb565* f = p->front();
+    return std::vector<Rgb565>(f, f + p->rasterizer().pixel_count());
+  }
+};
+
+int main() {
+  Readings rs;
+  for (std::size_t i = 0; i < hearthmap_gen::kSubscribedEntityCount; ++i) {
+    Reading r; r.state = ReadingState::Value; r.value = 20.0 + double(i % 5) * 1.7; r.last_updated = 1000;
+    rs.by_entity.emplace(hearthmap_gen::kSubscribedEntities[i].entity_id, r);
+  }
+  CHECK(ui::theme::current().id == ThemeId::Dark);
+  // References: each theme's humidity image from a fresh, inline pipeline.
+  std::vector<Rgb565> dark_ref, light_ref;
+  UiState hum;
+  {
+    Rig ref(nullptr, ui::theme::kDark.heat_palette);
+    hum = initial_ui_state(ref.p->config());
+    hum.active_layer = Layer::Humidity;
+    ref.p->update(rs, 1000, hum, 0);
+    ref.drain(0);
+    dark_ref = ref.front();
+  }
+  CHECK(ui::theme::select(ThemeId::Light));
+  {
+    Rig ref(nullptr, ui::theme::kLight.heat_palette);
+    ref.p->update(rs, 1000, hum, 0);
+    ref.drain(0);
+    light_ref = ref.front();
+  }
+  CHECK(ui::theme::select(ThemeId::Dark));
+  CHECK(dark_ref != light_ref);  // the two palettes really draw differently
+
+  ui::ThreadWorker worker;
+  Rig rig(&worker, ui::theme::kDark.heat_palette);
+  UiState temp = hum;
+  temp.active_layer = Layer::Temperature;
+  rig.p->update(rs, 1000, temp, 0);
+  CHECK(rig.drain(0) == 1);
+  CHECK(!rig.p->heat_behind());
+
+  // 1. quiesce() with a rebuild held mid-way on the worker: it is cancelled and waited for, and
+  //    afterwards nothing of it runs (the hook is never called again) until the next heat_step().
+  rig.hold.store(true);
+  rig.p->update(rs, 1000, hum, 2000);
+  (void)rig.p->heat_step(1, 2000);  // handed over
+  while (!rig.held.load()) std::this_thread::yield();
+  CHECK(rig.p->heat_in_flight());
+  const std::uint32_t cancelled = worker.stats().cancelled;
+  std::thread release([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    rig.hold.store(false);
+  });
+  rig.p->quiesce();
+  release.join();
+  CHECK(!rig.p->heat_in_flight());
+  CHECK(worker.poll(ui::WorkLane::Heat) == ui::Worker::Poll::Idle);
+  CHECK(worker.stats().cancelled == cancelled + 1);
+  const std::uint32_t hooked = rig.hooked.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK(rig.hooked.load() == hooked);
+
+  // 2. set_palette(): every kept image forgotten (the map is behind until it is drawn again), the
+  //    shown layer's rebuilt at the next update() without waiting for the refresh interval, in
+  //    the new colours: exactly a fresh light pipeline's.
+  CHECK(ui::theme::select(ThemeId::Light));
+  rig.p->set_palette(ui::theme::kLight.heat_palette);
+  CHECK(rig.p->heat_behind());
+  CHECK(rig.p->cached_layers() == 0);
+  CHECK(!rig.p->take_published());
+  rig.p->update(rs, 1000, hum, 2001);
+  CHECK(rig.p->heat_in_flight());
+  CHECK(rig.drain(2001) == 1);
+  CHECK(!rig.p->heat_behind());
+  CHECK(rig.front() == light_ref);
+  // And the temperature layer, kept before, is drawn again too (not shown from the dark copy).
+  rig.p->update(rs, 1000, temp, 2002);
+  CHECK(rig.p->heat_behind());
+
+  // 3. Mid-boot: two colour tables built in dark, then the palette changes; the rest are built
+  //    from the new one and the image is exactly a fresh light pipeline's.
+  {
+    Rig mid(nullptr, ui::theme::kDark.heat_palette, 2);
+    CHECK(mid.p->stage() == Pipeline::Stage::Prepare);
+    CHECK(mid.p->stage_done() == 2);
+    mid.p->set_palette(ui::theme::kLight.heat_palette);
+    mid.boot_rest(nullptr);
+    mid.p->update(rs, 1000, hum, 0);
+    mid.drain(0);
+    CHECK(mid.front() == light_ref);
+  }
+  CHECK(ui::theme::select(ThemeId::Dark));
+  std::printf("theme pipeline: %d failures\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+"""
+
+
+def test_a_theme_switch_quiesces_the_heat_job_and_redraws_in_the_new_palette(gen, schema, example, tmp_path):
+    """D-084: quiesce() takes a rebuild back from the worker thread and nothing of it runs after;
+    set_palette() forgets every kept image and redraws in the new colours, pixel for pixel a fresh
+    pipeline's, also when it lands mid-boot."""
+    core = _core_sources()
+    out = gen.emit_config_source(example, schema, "example.json")
+    (tmp_path / "hearthmap_gen").mkdir()
+    (tmp_path / "hearthmap_gen/generated_config.h").write_text(out.header)
+    (tmp_path / "hearthmap_gen/generated_config.cpp").write_text(out.source)
+    (tmp_path / "t.cpp").write_text(THEME_PIPELINE_TEST)
+    sources = [str(tmp_path / "t.cpp"), str(tmp_path / "hearthmap_gen/generated_config.cpp"),
+               str(COMPONENT / "panel_pipeline.cpp"), str(REPO / "ui_lvgl/src/heat_image.cpp"),
+               str(REPO / "ui_lvgl/src/theme.cpp"), str(REPO / "ui_lvgl/src/worker.cpp"),
+               str(REPO / "ui_lvgl/src/memory.cpp"), *core]
+    exe = tmp_path / "t"
+    extra = ["-fsanitize=thread", "-g"] if os.environ.get("HEARTHMAP_TSAN") == "1" else []
+    cmd = [_cxx(), *FLAGS, "-O1", "-pthread", *extra, f"-I{tmp_path}", f"-I{COMPONENT}",
+           f"-I{REPO / 'core/include'}", f"-I{REPO / 'ui_lvgl/include'}", *sources, "-o", str(exe)]
+    build = subprocess.run(cmd, capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr[-4000:]
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1"})
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
+    assert "0 failures" in run.stdout, run.stdout
+
+
+THEME_FOLLOW_TEST = r"""
+#include <cstdio>
+#include "theme_follow.h"
+using esphome::hearthmap_panel::ThemeFollower;
+using esphome::hearthmap_panel::ThemeMode;
+using hearthmap::ui::theme::ThemeId;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+int main() {
+  // auto: dark until a state is understood (never received: dark).
+  ThemeFollower f(ThemeMode::Auto);
+  CHECK(f.mode() == ThemeMode::Auto);
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(!f.heard());
+  // Not understood before any sun state: still dark, still nothing heard.
+  CHECK(!f.on_state("unavailable"));
+  CHECK(!f.on_state("unknown"));
+  CHECK(f.wanted() == ThemeId::Dark && !f.heard());
+  CHECK(f.on_state("above_horizon"));
+  CHECK(f.wanted() == ThemeId::Light && f.heard());
+  // unavailable / unknown / anything else keep the last theme.
+  for (const char* s : {"unavailable", "unknown", "", "Above_Horizon", "above_horizon ", "on", "day"}) {
+    CHECK(!f.on_state(s));
+    CHECK(f.wanted() == ThemeId::Light);
+  }
+  CHECK(f.on_state("below_horizon"));
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(!f.on_state("unavailable"));
+  CHECK(f.wanted() == ThemeId::Dark);
+  CHECK(f.on_state("above_horizon"));
+  CHECK(f.wanted() == ThemeId::Light);
+  // Fixed modes ignore the entity.
+  ThemeFollower dark(ThemeMode::Dark), light(ThemeMode::Light), def;
+  CHECK(def.mode() == ThemeMode::Dark && def.wanted() == ThemeId::Dark);
+  dark.on_state("above_horizon");
+  light.on_state("below_horizon");
+  CHECK(dark.wanted() == ThemeId::Dark);
+  CHECK(light.wanted() == ThemeId::Light);
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_theme_follows_the_sun_entity(tmp_path):
+    """D-084: above_horizon is light, below_horizon dark; unavailable, unknown and anything else
+    keep the last theme; dark before any state; fixed modes ignore the entity."""
+    (tmp_path / "follow_test.cpp").write_text(THEME_FOLLOW_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "follow_test.cpp")],
+                         [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out

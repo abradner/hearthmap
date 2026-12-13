@@ -530,13 +530,44 @@ def test_sprite_memory_share_bounds(gen):
         gen.sprite_memory_share(True)
 
 
-def test_theme_light_emits_the_define_and_dark_emits_nothing(gen):
+def test_theme_settings_auto_follows_an_entity_and_fixed_themes_take_none(gen):
+    """D-084: dark stays the default; auto follows sun.sun unless theme_entity names another;
+    an entity with a fixed theme is refused, not ignored."""
     assert gen.THEME_DEFAULT == "dark"
-    assert gen.theme_build_flags("dark") == []
-    assert gen.theme_build_flags("light") == ["-DHEARTHMAP_THEME_LIGHT"]
+    assert gen.THEMES == ("auto", "dark", "light")
+    assert gen.theme_settings("dark", None) == ("dark", None)
+    assert gen.theme_settings("light", None) == ("light", None)
+    assert gen.theme_settings("auto", None) == ("auto", "sun.sun")
+    assert gen.theme_settings("auto", "binary_sensor.example_daylight") == (
+        "auto", "binary_sensor.example_daylight")
+    for fixed in ("dark", "light"):
+        with pytest.raises(ValueError, match="only with theme: auto"):
+            gen.theme_settings(fixed, "sun.sun")
+    for bad in ("sun", "sun.sun.sun", "Sun.Sun", "sun.", ".sun", "sun sun", ""):
+        with pytest.raises(ValueError, match="not an entity id"):
+            gen.theme_settings("auto", bad)
     with pytest.raises(ValueError):
-        gen.theme_build_flags("sepia")
-    # The flag names the macro theme.h actually switches on.
-    theme_h = Path(__file__).resolve().parents[3] / "ui_lvgl/include/hearthmap/ui/theme.h"
-    assert "#if defined(HEARTHMAP_THEME_LIGHT)" in theme_h.read_text()
+        gen.theme_settings("sepia", None)
+
+
+def test_theme_wiring_names_what_the_component_declares(gen):
+    """The YAML's modes reach the component through ThemeMode's members and two setters; the
+    build flag of the build-time trial is gone everywhere (D-084)."""
+    root = Path(__file__).resolve().parents[3]
+    init = (root / "components/hearthmap/__init__.py").read_text()
+    header = (root / "components/hearthmap/hearthmap_component.h").read_text()
+    follow = (root / "components/hearthmap/theme_follow.h").read_text()
+    assert "gen.theme_settings(config[CONF_THEME], config.get(CONF_THEME_ENTITY))" in init
+    assert "cg.add(var.set_theme_mode(THEME_MODES[theme]))" in init
+    assert "cg.add(var.set_theme_entity(theme_entity))" in init
+    assert "_validate_theme," in init
+    modes = dict(re.findall(r'"(\w+)": ThemeMode\.(\w+)', init))
+    assert set(modes) == set(gen.THEMES)
+    declared = re.search(r"enum class ThemeMode : std::uint8_t \{([^}]*)\}", follow).group(1)
+    assert {m.strip() for m in declared.split(",")} == set(modes.values())
+    assert "void set_theme_mode(ThemeMode mode)" in header
+    assert "void set_theme_entity(const char* entity)" in header
+    for path in ("components/hearthmap/__init__.py", "components/hearthmap/hearthmap_codegen.py",
+                 "ui_lvgl/include/hearthmap/ui/theme.h", "ui_lvgl/CMakeLists.txt"):
+        assert "HEARTHMAP_THEME_LIGHT" not in (root / path).read_text(), path
 

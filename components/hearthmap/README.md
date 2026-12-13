@@ -35,6 +35,8 @@ hearthmap:
   # diagnostics: false      true: a 10 s hosted Wi-Fi link report on the UART (D-063)
   # pulse_sprites: animated still or off: bisecting aids for the Wi-Fi link fault (D-063)
   # history_seed: true      false: never ask Home Assistant for plants' past week (D-081)
+  # theme: dark             light, or auto: light while theme_entity is above the horizon (D-084)
+  # theme_entity: sun.sun   with auto: the entity followed (states above_horizon / below_horizon)
 ```
 
 A full example device is `examples/flat/esphome/flat-panel.yaml`.
@@ -108,6 +110,22 @@ config is proven to be refused, and the example proven to load.
   once. ESPHome reports "a client with a state subscription", not "Home Assistant" in
   particular, so a second native-API client subscribed to states hides a Home Assistant
   disconnect (D-046, known limit).
+- **Theme** (D-084): `theme: auto` subscribes to `theme_entity` (`sun.sun` unless named) like
+  any other state and shows the light theme while it reads `above_horizon`, the dark one while
+  `below_horizon`. Until it first answers (every boot, and while Home Assistant has not connected)
+  the panel is dark; `unavailable`, `unknown` and any other state keep the theme it has; a reboot
+  forgets it (kept in RAM, never written to flash). A change rebuilds the screen on the main loop:
+  pulse frames stop being pushed, the heat rebuild and the sprite job are taken back from the
+  worker, the screen is destroyed and built again in the new colours, then shows what it shows at
+  boot (background and widgets at once, the heat image once the shown layer is redrawn, pulses as
+  their sprites are built) for about the time boot takes for those. The layer, an open detail,
+  readings and history are kept. Logged as `theme: light (sun.sun); Screen rebuilt in N ms`.
+  For the owner's panel:
+
+  ```yaml
+  hearthmap:
+    theme: auto          # follows sun.sun
+  ```
 - **Time**: until the `time_id` source is valid the screen says "Waiting for time" and nothing is
   judged, rather than marking every sensor stale.
 - **Nothing blocks** (D-038). `setup()` only subscribes, takes over LVGL's log output (to count
