@@ -28,8 +28,8 @@ HistoryCode code_of(const HistoryRing& ring, std::int64_t k) {
   return ring.code_at(static_cast<std::size_t>(age));
 }
 
-// The median of the completed, non-empty buckets starting in [w.start, w.end), as a fraction;
-// nullopt with fewer than kPlateauMinBuckets of them.
+// The median of the non-empty buckets starting in [w.start, w.end) that have ended by `now`, as
+// a fraction; nullopt with fewer than kPlateauMinBuckets of them.
 std::optional<double> window_plateau(const HistoryRing& ring, const MorningWindow& w,
                                      Timestamp now) {
   const auto bs = static_cast<std::int64_t>(ring.bucket_seconds());
@@ -44,8 +44,11 @@ std::optional<double> window_plateau(const HistoryRing& ring, const MorningWindo
   std::array<HistoryCode, kMaxWindowBuckets> codes{};
   std::size_t n = 0;
   for (std::int64_t k = first; k <= last; ++k) {
-    // Completed buckets only: the one in progress is not yet the night's value.
-    if (k >= *present || (k + 1) * bs > now) continue;
+    // Buckets that have ended by `now` only: one still in progress is not yet the night's value.
+    // Judged by `now`, not by the ring's present, which the embedder may advance a moment later
+    // (the panel refreshes before the minute's observation): so P does not change between two
+    // refreshes a second apart at 06:30.
+    if ((k + 1) * bs > now) continue;
     const HistoryCode c = code_of(ring, k);
     if (c == kHistoryMissing) continue;
     codes[n++] = c;

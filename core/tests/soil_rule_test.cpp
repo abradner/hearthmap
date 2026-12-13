@@ -978,3 +978,26 @@ TEST_CASE("heat samples reuse the view model's soil judgement: the rule runs onc
   for (std::size_t i = 0; i < bare.size(); ++i) differs |= bare[i].value != reused[i].value;
   CHECK(differs);
 }
+
+TEST_CASE("at 06:30 the window's last bucket counts before the ring has advanced past it") {
+  // The panel's refresh can come before the minute's observation advances the rings: at 06:30
+  // the ring's present is still the 06:00 bucket. That bucket has ended, so P must count it, or
+  // P would change between two refreshes a second apart.
+  auto model = [](Timestamp t) -> std::optional<double> {
+    if (t >= at(3, 3) && t < at(3, 6.5)) {
+      return t >= at(3, 4.5) ? std::optional<double>(0.50) : std::nullopt;  // 04:30 to 06:30
+    }
+    return 0.40;
+  };
+  Pot pot;
+  pot.fill(at(0, 0), at(3, 6.5) - 60, model);  // last observed 06:29
+  REQUIRE(*pot.ring.present_bucket() == at(3, 6) / kBucket);
+  const SoilRuleResult before = judge(pot, at(3, 6.5), 0.2);  // refreshed at 06:30, not advanced
+  REQUIRE(before.plateau);
+  CHECK(before.plateau_from == at(3, 6.5));
+  CHECK(*before.plateau == doctest::Approx(0.50));
+  pot.ring.advance(at(3, 6.5));
+  const SoilRuleResult after = judge(pot, at(3, 6.5), 0.2);
+  REQUIRE(after.plateau);
+  CHECK(*after.plateau == doctest::Approx(*before.plateau));
+}
