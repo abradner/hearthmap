@@ -1296,11 +1296,10 @@ its own `BulkMemory` (PSRAM if it has some, a bounded pool if not). **Not verifi
 panel:** everything here; the device soak is next. **Would change if:** core's working set takes
 an allocator (D-037 could then go), or ESP-IDF registers the P4's PSRAM as DMA-capable.
 
-**Amended by D-085 (2026-12-13):** a refused rebuild of a unit still playing a complete set keeps
-that set (a ring piece is shared, so releasing it would hide several rings), counted as stale,
-and every refused unit a pulse needs is asked again 5 s later as well as at the next change under
-it; a kept set that draws a stopped pulse is released once a retry is refused too. D-085, "A
-refused buffer keeps the old set playing", has the rule.
+**Amended by D-085 (2026-12-13):** a refused unit is freed as before, and while a pulse needs it
+it is asked again 5 s later as well as at the next change under it; a ring piece is shared, so
+its refusal hides every ring whose tile holds it. D-085, "A refused buffer frees the unit", has
+the rule and why the kept set of the first round was withdrawn.
 
 ### D-065 The component turns on esp-hosted's SDIO packet pool (provisional)
 
@@ -2475,42 +2474,36 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   with their ring. Guard: `present_table_test.cpp`'s safety-net cases count frozen pieces of the
   rings the card reaches (`frozen_with_ring` > 0) and admitted pieces in a ring with a frozen
   piece (`moving_in_still` == 0; 11 and 15 with the group freeze removed).
-- **A refused buffer keeps the old set playing** (`starve()`): a piece is shared by every ring
-  whose tile holds it, so freeing it on a refusal would hide all of them (per tile, a refusal
-  hid one ring). A piece the port refuses that still plays a complete set it has not stepped
-  aside from keeps it: rings it was current for stay shown, and a ring that started since waits
-  as for any rebuild. **The rule for a kept set (review of PR 55):** it is stale (not what would
-  be built: a ring started or stopped, a room's colour or the map under it changed) and says so
-  (`PulseStats::stale_units`, the `stale` count on the `perf work` line); it is asked again
-  `kStarveRetryMs` (5 s) after the refusal while a pulse needs it, or sooner if something changes
-  under it, never at once (under steady pressure it would only be refused again); and if the
-  retry is refused too while the set draws a ring or room that has stopped, the piece is freed,
-  hiding the rings it is shared with until it is rebuilt (a ring appears whole), rather than
-  animate a pulse that is off. One refusal's worth (at most 5 s and a build) of a stopped ring's
-  arc is the price of not hiding its neighbours at the first refusal. The first version waited
-  only for a change under the piece: a stopped ring's arc could animate indefinitely, and a heat
-  change within the layer stayed stale the same way. A piece with no such set (never
-  built, or hidden for another layer's colours) is freed as before, which hides only the rings
-  that need it, and is asked again on the same schedule. `verify_shown()` checks the rule: a
-  settled shown piece (not dirty, not being built, not refused) plays a set whose plan matches
-  what would be planned now, and none refused twice draws a stopped pulse. A refusal does not step the rate down: `need_at()` already fits the budget, so a
-  refusal says the port holds less than the budget promised, which is the embedder's to see
-  (`PulseStats::alloc_failures`, D-064's guard pauses builds). The kept set stays described by
-  its own plan: a build plans into the job's own lists (reserved at construction), and a unit's
-  lists change only when a set is adopted with them. The first version swapped the unit's lists
-  into the job, so a refused build left the attempted plan on a unit still playing the old set,
-  and the next recheck that changed nothing (a ring left waiting for memory, a room refused
-  admission) found that plan matching and marked a started ring current on frames that never
-  drew it (Codex, review of PR 55). Guard: `pulse_pieces_test.cpp`,
-  a refused rebuild of a shared piece (both rings stay shown on the old set, then rebuilt at the
-  next change; red when `starve()` frees it), a refused first build (only the starting ring
-  waits), and "a refused rebuild leaves the playing set described by its own plan" (red before:
-  the started ring shown on the old frames, 6 frames unlike the per-tile composition), and "a
-  refused rebuild after a ring stops is retried on time, and freed when refused again" (at once
-  the old set and ring 0 shown, stale counted, nothing pending; not asked before 5 s; given
-  memory then, rebuilt without ring 1 and equal to the per-tile composition; refused again,
-  freed with ring 0 hidden, then rebuilt after another 5 s: red with the retry removed and with
-  the freeing removed).
+- **A refused buffer frees the unit** (`starve()`): whatever it played is no longer what would
+  be built (a ring started or stopped, a room's colour or the map under it changed), so nothing
+  old is left on screen to say otherwise. Every ring whose tile holds a refused ring piece waits
+  for it, hidden (a ring appears whole); a refused cell hides its room's outline (an outline
+  appears whole). Per tile a refusal hid one ring; per piece it hides every ring sharing the
+  piece, a wider blast radius accepted here because a refusal should not happen: `need_at()`
+  fits the budget, so a refusal says the port holds less than the budget promised, which is the
+  embedder's to see (`PulseStats::alloc_failures`, and `starved_units`, the `starved` count on
+  the `perf work` line: units refused and waiting), and D-064's guard pauses builds. A refused
+  unit is asked again `kStarveRetryMs` (5 s) after the refusal while a pulse needs it, or sooner
+  if something changes under it, never at once (under steady pressure it would only be refused
+  again). A refusal does not step the rate down, for the same reason. **Withdrawn (review of
+  PR 55):** the first rounds kept a refused unit's old set playing so the rings sharing it stayed
+  shown, then counted it as stale, retried it on a timer and freed it once a retry was refused
+  while it drew a stopped pulse. Each round found another state the kept set showed wrongly: a
+  stopped ring's arc animating indefinitely, a started ring marked current on frames that never
+  drew it, and last a room outline cell keeping a Danger colour after its room turned Warn
+  (the same keep applied to cells, which draws no stopped pulse, so it was never freed). The
+  freeing rule has none of these by construction, and its cost falls only where the port breaks
+  its promise. A build plans into the job's own lists (reserved at construction), and a unit's
+  lists change only when a set is adopted with them, so a discarded build (its unit changed
+  while it was composed) leaves the playing set described by its own plan (Codex, review of
+  PR 55: the first version swapped the unit's lists into the job). Guard: `pulse_pieces_test.cpp`,
+  a refused rebuild of a shared piece (both rings hidden, the piece freed and counted, nothing
+  pending; rebuilt at the next change and equal to the per-tile composition), a refused rebuild
+  for a starting ring (both hidden; rebuilt with it, equal), a refused rebuild after a ring stops
+  (freed at once, so no stopped arc; not asked before 5 s; given memory then, rebuilt without it;
+  refused again, still freed and asked again 5 s later), a room's colour change refused in every
+  cell (no cell shown in the old colour, the cells counted; rebuilt at the retry), and a refused
+  first build (only the starting ring waits). All but the last are red on the keep rule.
 - **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
   one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
   per pulsing room reaching it, at most 16 of each): the peak of a rebuild, exactly, with one

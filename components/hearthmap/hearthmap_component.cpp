@@ -1047,7 +1047,8 @@ void HearthmapComponent::log_perf_() {
     k.sets_built = c.sets_built - this->last_sets_built_;
     k.sets_kept = c.sets_kept - this->last_sets_kept_;
     k.sets_discarded = c.sets_discarded - this->last_sets_discarded_;
-    k.sets_stale = static_cast<std::uint32_t>(c.stale_units);  // now, not a count since the last
+    k.sets_starved =
+        static_cast<std::uint32_t>(c.starved_units);  // now, not a count since the last
     this->last_sets_built_ = c.sets_built;
     this->last_sets_kept_ = c.sets_kept;
     this->last_sets_discarded_ = c.sets_discarded;

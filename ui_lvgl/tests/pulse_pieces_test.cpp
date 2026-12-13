@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -283,6 +284,24 @@ struct CountingMemory final : BulkMemory {
     if (p != nullptr) held -= bytes;
     system_bulk_memory().deallocate(p, bytes);
   }
+};
+
+/// Installs a memory port for one test. restore() puts the system's back and says whether it
+/// could (nothing still held from the port); if a fatal assertion skips it, the destructor puts
+/// it back, so no later test allocates through a port that has gone. Declare it before the
+/// fixtures, so they release their buffers first.
+struct InstalledPort {
+  explicit InstalledPort(BulkMemory* m) { REQUIRE(set_bulk_memory(m)); }
+  ~InstalledPort() {
+    if (!restored) (void)set_bulk_memory(nullptr);
+  }
+  InstalledPort(const InstalledPort&) = delete;
+  InstalledPort& operator=(const InstalledPort&) = delete;
+  bool restore() {
+    restored = set_bulk_memory(nullptr);
+    return restored;
+  }
+  bool restored = false;
 };
 
 }  // namespace
@@ -718,13 +737,15 @@ TEST_CASE("ring pieces: each layer's tiles are cut only by the pins that can pul
 }
 
 namespace {
-/// Refuses every allocation of exactly `bytes` while armed (one piece's frame set).
+/// Refuses, while armed, every allocation of exactly `bytes` (one piece's frame set), or with
+/// `all`, every pixel-sized one (a container's growth cannot fail softly, so those are let by).
 struct RefuseSize final : BulkMemory {
   std::size_t bytes = 0;
   bool armed = false;
+  bool all = false;
   std::size_t refused = 0;
   void* allocate(std::size_t n, std::size_t align) override {
-    if (armed && n == bytes) {
+    if (armed && (n == bytes || (all && n >= 1024U))) {
       ++refused;
       return nullptr;
     }
@@ -732,15 +753,27 @@ struct RefuseSize final : BulkMemory {
   }
   void deallocate(void* p, std::size_t n) override { system_bulk_memory().deallocate(p, n); }
 };
+
+/// The outline cell images shown now.
+std::size_t outline_cells_shown(const Fixture& f) {
+  std::size_t n = 0;
+  lv_obj_t* box = f.layer->outline_object();
+  for (std::uint32_t i = 0; i < lv_obj_get_child_count(box); ++i) {
+    n += lv_obj_is_hidden(lv_obj_get_child(box, static_cast<std::int32_t>(i))) ? 0U : 1U;
+  }
+  return n;
+}
 }  // namespace
 
-TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that was showing") {
-  // Both rings of two_rings() hold the pieces where their tiles overlap. One of those is
-  // rebuilt (the map under it changed) and the port refuses its new frame set: the old set
-  // keeps playing, so both rings stay shown (a refusal used to free the piece and hide every
-  // ring whose tile holds it). The piece waits for the next change under it, then is rebuilt.
+TEST_CASE(
+    "ring pieces: a refused rebuild of a shared piece frees it, hiding the rings sharing it") {
+  // Both rings of two_rings() hold the pieces where their tiles overlap. One of those is rebuilt
+  // (the map under it changed) and the port refuses its new frame set: the piece is freed, so
+  // both rings wait for it, hidden (a ring appears whole), rather than show frames that are no
+  // longer what would be built. It is counted as starved, nothing spins, and the next change
+  // under it (or the retry) builds it, both rings back and right.
   RefuseSize mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     const Scene s = two_rings();
     Fixture f(s, kMuch);
@@ -765,11 +798,12 @@ TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that w
     CHECK(mem.refused >= 1U);
     CHECK(st.alloc_failures > before.alloc_failures);
     CHECK(st.sets_built == before.sets_built);
-    CHECK(st.rings_shown == 2U);
-    for (std::size_t r : s.rings_on) CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[r]));
+    CHECK(st.rings_shown == 0U);
+    CHECK(st.starved_units == 1U);
+    for (std::size_t r : s.rings_on) CHECK(lv_obj_is_hidden(f.layer->ring_objects()[r]));
     const PulsePieceView after = f.layer->piece_view(shared);
-    CHECK(after.shown);
-    CHECK(after.frames == v.frames);  // the old set, still playing
+    CHECK_FALSE(after.shown);
+    CHECK(after.frames == nullptr);  // the old set, no longer what would be built, is gone
     const char* why = "";
     bool ok = f.layer->verify_shown(&why);
     INFO(why);
@@ -781,6 +815,8 @@ TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that w
     f.settle();
     st = f.stats();
     CHECK(st.sets_built == before.sets_built + 1U);
+    CHECK(st.rings_shown == 2U);
+    CHECK(st.starved_units == 0U);
     f.layer->mark_all_dirty(false);  // the rest of the map was recoloured too
     f.settle();
     std::size_t bad = 0;
@@ -789,18 +825,18 @@ TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that w
     ok = f.layer->verify_shown(&why);
     CHECK(ok);
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
-TEST_CASE("ring pieces: a refused rebuild leaves the playing set described by its own plan") {
+TEST_CASE(
+    "ring pieces: a refused rebuild for a starting ring hides both rings, then both show right") {
   // two_rings(), ring 0 pulsing: a piece both tiles hold plays a set planned for ring 0 alone.
-  // Ring 1 starts and the piece's new set is refused: the old set keeps playing, and ring 1
-  // waits. The piece's plan must still be the old set's (ring 0 alone). If it took the refused
-  // build's plan (rings 1 and 0), the next recheck that changes nothing (here ring 2 starting
-  // and left waiting for memory) would find that plan matching and mark ring 1 current, so
-  // ring 1 would show on frames that never drew it (review of PR 55).
+  // Ring 1 starts and the piece's new set is refused: the piece is freed, so ring 0 waits for it
+  // too, and ring 1 never shows on frames that do not draw it. A recheck that changes nothing
+  // (ring 2 starting and left waiting for memory) asks for it again and is refused again. Once
+  // memory is back it is rebuilt with ring 1, and every frame is the per-tile composition.
   RefuseSize mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     const Scene s = two_rings();
     std::size_t two = 0, three = 0;  // the coarsest step's need with rings 0, 1 and 0, 1, 2
@@ -831,13 +867,12 @@ TEST_CASE("ring pieces: a refused rebuild leaves the playing set described by it
     f.layer->set_ring(1, true);
     f.settle();
     REQUIRE(mem.refused >= 1U);
-    CHECK(f.layer->piece_view(shared).frames == v.frames);  // the old set plays on
-    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));    // ring 1 waits for it
-    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+    CHECK(f.layer->piece_view(shared).frames == nullptr);
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[0]));  // it shares the freed piece
     f.layer->set_ring(2, true);  // left waiting: nothing the piece plans changes
     f.settle();
-    CHECK(f.stats().rings_shown == 1U);
-    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    CHECK(f.stats().rings_shown == 0U);
     const char* why = "";
     bool ok = f.layer->verify_shown(&why);
     INFO(why);
@@ -847,25 +882,27 @@ TEST_CASE("ring pieces: a refused rebuild leaves the playing set described by it
     f.layer->set_ring(2, false);
     f.layer->mark_dirty(v.area);
     f.settle();
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
     CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[1]));
     std::size_t bad = 0;
     CHECK(compare_with_tiles(f, {0, 1}, bad) > 0U);
     CHECK(bad == 0U);
+    ok = f.layer->verify_shown(&why);
+    CHECK(ok);
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
 TEST_CASE(
-    "ring pieces: a refused rebuild after a ring stops is retried on time, and freed when refused "
-    "again rather than animate the stopped ring") {
+    "ring pieces: a refused rebuild after a ring stops frees the piece and is retried on time") {
   // two_rings(), both pulsing. Ring 1 stops; a piece both tiles hold must be rebuilt without it,
-  // and the port refuses the new set. At once: the old set keeps playing (ring 0 stays shown;
-  // the piece still draws ring 1's arc), counted as stale, and nothing is asked again at once.
-  // kStarveRetryMs later it is asked again whether or not anything changed under it: given
-  // memory, it is rebuilt without ring 1; refused again, it is freed (ring 0 waits for it,
-  // hidden) rather than animate a ring that is off, and is asked again after another period.
+  // and the port refuses the new set. At once the piece is freed: the stopped ring's arc is not
+  // animated in it, ring 0 waits for it (hidden), the unit counts as starved, and nothing is
+  // asked again at once. kStarveRetryMs later it is asked again whether or not anything changed
+  // under it: given memory it is rebuilt without ring 1; refused again it stays freed and is
+  // asked again after another period.
   RefuseSize mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     const Scene s = two_rings();
     Fixture f(s, kMuch);
@@ -888,11 +925,11 @@ TEST_CASE(
     const char* why = "";
     auto verified = [&f, &why]() { return f.layer->verify_shown(&why); };
     REQUIRE(mem.refused >= 1U);
-    CHECK(f.layer->piece_view(shared).shown);
-    CHECK(f.layer->piece_view(shared).frames == v.frames);  // the old set, ring 1's arc in it
-    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+    CHECK_FALSE(f.layer->piece_view(shared).shown);  // no stopped ring animated
+    CHECK(f.layer->piece_view(shared).frames == nullptr);
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[0]));  // it waits for the piece, whole
     CHECK(lv_obj_is_hidden(f.layer->ring_objects()[1]));
-    CHECK(f.stats().stale_units >= 1U);
+    CHECK(f.stats().starved_units >= 1U);
     CHECK_FALSE(f.layer->pending());
     CHECK(verified());
     INFO(why);
@@ -909,25 +946,23 @@ TEST_CASE(
       CHECK(f.layer->pending());
       f.settle();
       CHECK(f.layer->piece_view(shared).shown);
-      CHECK(f.layer->piece_view(shared).frames != v.frames);
-      CHECK(f.stats().stale_units == 0U);
+      CHECK(f.stats().starved_units == 0U);
       CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
       std::size_t bad = 0;
       CHECK(compare_with_tiles(f, {0}, bad) > 0U);
       CHECK(bad == 0U);
       CHECK(verified());
     }
-    SUBCASE("the retry is refused too: freed, then rebuilt once memory comes back") {
+    SUBCASE("the retry is refused too: still freed, asked again after another period") {
       const std::size_t refused = mem.refused;
       f.display.set_time_ms(t);
       f.layer->tick(t);
       CHECK(f.layer->pending());
       f.settle();
       CHECK(mem.refused > refused);
-      CHECK_FALSE(f.layer->piece_view(shared).shown);  // no stopped ring animated
-      CHECK(f.layer->piece_view(shared).frames == nullptr);
-      CHECK(lv_obj_is_hidden(f.layer->ring_objects()[0]));  // it waits for the piece, whole
-      CHECK(f.stats().stale_units == 0U);
+      CHECK_FALSE(f.layer->piece_view(shared).shown);
+      CHECK(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+      CHECK(f.stats().starved_units >= 1U);
       CHECK_FALSE(f.layer->pending());
       CHECK(verified());
       mem.armed = false;
@@ -942,14 +977,65 @@ TEST_CASE(
       CHECK(verified());
     }
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
+}
+
+TEST_CASE(
+    "room outlines: a refused rebuild after a colour change hides the outline, not old colours") {
+  // Two rooms share a wall, both pulsing. Room 0 turns from Danger's colour to Warn's: every cell
+  // its outline passes through is rebuilt (the strokes are where they were, the colour is not),
+  // and the port refuses every pixel buffer. Each refused cell is freed, so the outline shows no
+  // cell in the old colour (an outline appears whole: it hides until every cell has frames); the
+  // cells count as starved. At the retry, given memory, every cell is built in the new colour.
+  RefuseSize mem;
+  InstalledPort port(&mem);
+  {
+    Scene s;
+    s.pins = {{150, 400}};
+    s.rooms = {rect_outline(300, 220, 420, 380), rect_outline(420, 220, 560, 380)};
+    s.rooms_on = {0, 1};
+    Fixture f(s, kMuch);
+    std::uint32_t t = 10000;
+    f.display.set_time_ms(t);
+    f.start(s);
+    const std::size_t cells = outline_cells_shown(f);
+    REQUIRE(cells > 0U);
+    REQUIRE(f.stats().rooms_animated == 2U);
+    const std::uint32_t built = f.stats().sets_built;
+    mem.all = true;
+    mem.armed = true;
+    f.layer->set_room(0, true, 0xE0A030);  // Warn's colour now, same strokes
+    f.settle();
+    CHECK(mem.refused >= 1U);
+    CHECK(f.stats().sets_built == built);
+    CHECK(outline_cells_shown(f) == 0U);  // no cell keeps the old colour on screen
+    CHECK(f.stats().starved_units > 0U);
+    CHECK_FALSE(f.layer->pending());
+    mem.armed = false;  // verify_shown() composes reference frames: it needs memory
+    const char* why = "";
+    bool ok = f.layer->verify_shown(&why);
+    INFO(std::string(why));
+    CHECK(ok);
+    CHECK_FALSE(f.layer->pending());  // nothing asked for before the retry
+    t += PulseLayer::kStarveRetryMs;
+    f.display.set_time_ms(t);
+    f.layer->tick(t);
+    f.settle();
+    CHECK(f.stats().sets_built > built);
+    CHECK(f.stats().starved_units == 0U);
+    CHECK(f.stats().rooms_animated == 2U);
+    CHECK(outline_cells_shown(f) == cells);
+    ok = f.layer->verify_shown(&why);
+    CHECK(ok);
+  }
+  CHECK(port.restore());
 }
 
 TEST_CASE("ring pieces: a refused first build of a piece hides only the rings that need it") {
   // Ring 2 of three_rings() starts while 0 and 1 show; a piece only ring 2's tile holds is
   // refused its first set. Ring 2 cannot show (a ring appears whole); 0 and 1 stay shown.
   RefuseSize mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     const Scene s = three_rings();
     Scene first = s;
@@ -983,7 +1069,7 @@ TEST_CASE("ring pieces: a refused first build of a piece hides only the rings th
     f.settle();
     CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[2]));
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
 namespace {

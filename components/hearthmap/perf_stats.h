@@ -26,8 +26,8 @@ struct PerfWork {
   std::uint32_t sets_built = 0;         ///< sprite frame sets composed and adopted
   std::uint32_t sets_kept = 0;          ///< recaptures that changed nothing (no set rebuilt)
   std::uint32_t sets_discarded = 0;     ///< sets built for inputs that changed meanwhile
-  /// Sets playing on after a refused rebuild, at the window's end: not what would be built (D-085).
-  std::uint32_t sets_stale = 0;
+  /// Units refused memory and freed, waiting to be asked again, at the window's end (D-085).
+  std::uint32_t sets_starved = 0;
   /// How long the previous window's perf lines took to format and log, in the main loop: the
   /// suspected cause of a once-per-window loop gap, measured rather than assumed.
   std::uint32_t log_us = 0;

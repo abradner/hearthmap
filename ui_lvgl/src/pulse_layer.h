@@ -24,9 +24,9 @@
 //
 // Memory (D-064): the layer itself, every frame set, capture, table and the containers holding
 // them come from the embedder's memory port (hearthmap/ui/memory.h), never the default heap. A
-// buffer the port refuses fails that unit's preparation (counted in PulseStats::alloc_failures);
-// the unit is asked again at the next change under it or kStarveRetryMs later, whichever is
-// first (starve(), D-085).
+// buffer the port refuses frees that unit (counted in PulseStats::alloc_failures); it is asked
+// again at the next change under it or kStarveRetryMs later, whichever is first (starve(),
+// D-085).
 #pragma once
 
 #include <array>
@@ -92,10 +92,10 @@ struct PulseStats {
   /// with all of them pulsing, the piece draws the top ring and the next ones in config order up
   /// to the limit, which the per-tile layer did not do the same way (D-085). Fixed per config.
   std::size_t crowded_pieces = 0;
-  /// Units playing a set kept after a refused rebuild, now (D-085): what they show is not what
-  /// would be built (a ring started or stopped, the map under them changed). Each is asked again
-  /// every PulseLayer::kStarveRetryMs; one drawing a stopped ring is freed after a second refusal.
-  std::size_t stale_units = 0;
+  /// Units the memory port refused a buffer, waiting to be asked again, now (D-085): each was
+  /// freed (the rings sharing a ring piece, or the room outline through a cell, hidden) and is
+  /// asked again every PulseLayer::kStarveRetryMs while a pulse needs it.
+  std::size_t starved_units = 0;
 };
 
 /// One ring piece as the layer holds it now (PulseLayer::piece_view(), for tests and tools).
@@ -340,11 +340,11 @@ class PulseLayer {
     bool captures_match = false;
     bool dirty = true;    ///< needs a capture and new frames
     bool hidden = false;  ///< step aside until new frames exist
-    /// The port refused a buffer for its last build (starve()): asked again at starved_at +
-    /// kStarveRetryMs while a pulse needs it, whether or not anything changes under it.
+    /// The port refused a buffer for its last build, and it was freed (starve()): asked again
+    /// at starved_at + kStarveRetryMs while a pulse needs it, whether or not anything changes
+    /// under it.
     bool starved = false;
     std::uint32_t starved_at = 0;  ///< lv_tick_get() at the refusal, or at the last retry
-    std::uint8_t refusals = 0;     ///< in a row, since a set it played was last what it needed
   };
   /// A pulse reaching a unit, and its table. The table is allocated when the unit's set is
   /// planned and freed once composing ends (collect_job()); the entry itself stays, naming the
@@ -518,10 +518,8 @@ class PulseLayer {
   /// Gives up a room's memory (it stays on, waiting); its cells no other room holds are freed.
   void drop_room(std::size_t room);
   void release(Tile& t);
-  /// The memory port refused one of `t`'s buffers (D-064).
+  /// The memory port refused one of `t`'s buffers (D-064): it is freed and asked again later.
   void starve(Tile& t);
-  /// The unit's playing set draws a ring or room that does not pulse now (its plan names one).
-  bool draws_stopped(Tile& t);
   /// Marks dirty every starved unit a pulse still needs whose retry time has come (tick()).
   void retry_starved(std::uint32_t now_ms);
   bool any_starved_ = false;  ///< some unit is starved: retry_starved() has work

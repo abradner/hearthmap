@@ -830,7 +830,6 @@ void PulseLayer::release(Tile& t) {
   t.dirty = true;
   t.hidden = false;
   t.starved = false;
-  t.refusals = 0;
   (void)drop_due(t);
 }
 
@@ -1853,7 +1852,6 @@ void PulseLayer::finish_job() {
   reset_job();
   t.hidden = false;
   t.starved = false;
-  t.refusals = 0;
   // Planned from the rings' state now: nothing that changed it since let the set be adopted
   // (a ring it holds or reaches starting or stopping drops the job, mark_ring_neighbours()).
   if (RingPiece* p = piece_of(&t)) mark_current(*p);
@@ -1874,50 +1872,22 @@ void PulseLayer::finish_job() {
   }
 }
 
-bool PulseLayer::draws_stopped(Tile& t) {
-  // The unit's lists name the pulses its playing set was planned with (collect_job()).
-  auto room_off = [this](const RoomRef& ref) {
-    return !(rooms_[ref.room].on && rooms_[ref.room].allocated);
-  };
-  if (const RingPiece* p = piece_of(&t)) {
-    for (const RingRef& ref : p->rings) {
-      const Ring& r = rings_[ref.ring];
-      if (!(r.on && r.allocated && r.in_cut)) return true;
-    }
-    return std::any_of(p->rooms.begin(), p->rooms.end(), room_off);
-  }
-  if (const Cell* c = cell_of(&t)) return std::any_of(c->refs.begin(), c->refs.end(), room_off);
-  return false;
-}
-
 void PulseLayer::starve(Tile& t) {
-  // The port refused a buffer for this unit. It is asked again kStarveRetryMs later while a
-  // pulse needs it (retry_starved()), or sooner if something changes under it, not at once
-  // (under steady pressure that would refuse again every step).
+  // The port refused a buffer for this unit (D-064, D-085). Its set goes: whatever it showed is
+  // no longer what would be built (a ring started or stopped, a room's colour or the map under
+  // it changed), and nothing old is kept on screen to say otherwise. Every ring whose tile holds
+  // a ring piece waits for it, hidden (a ring appears whole); a cell's room outline hides with
+  // it (an outline appears whole). It is asked again kStarveRetryMs later while a pulse needs it
+  // (retry_starved()), or sooner if something changes under it, not at once (under steady
+  // pressure that would refuse again every step). need_at() fits the budget, so a refusal says
+  // the port holds less than the budget promised: rare, and the embedder's to see
+  // (PulseStats::alloc_failures, starved_units).
   ++stats_.alloc_failures;
-  const std::uint8_t refusals =
-      t.refusals < 255U ? static_cast<std::uint8_t>(t.refusals + 1U) : t.refusals;
-  // A complete set plays and may go on playing (the map under it is the same layer's, not
-  // stepped aside for): it keeps playing (D-085). A ring piece is shared by every ring whose
-  // tile holds it, so freeing it would hide them all; kept, a ring it was current for stays
-  // shown with the frames it had, and a ring it is not current for (one that started since)
-  // waits as it would for any rebuild. But a kept set that draws a ring or room that has
-  // stopped shows a pulse that is off: allowed until one retry has been refused too, then the
-  // unit is freed (the rings it is shared with wait for it, hidden) rather than animate a
-  // stopped pulse indefinitely. A set that has stepped aside (another layer's colours under
-  // it) is of no use and goes, as before.
-  const bool keep =
-      t.shown.complete && t.shown.count > 0 && !t.hidden && !(refusals > 1U && draws_stopped(t));
-  if (!keep) {
-    release(t);
-    update_visibility();
-  }
-  // Its captures may be newer than the set now, so they no longer vouch for it (D-071).
-  t.captures_match = false;
+  release(t);
+  update_visibility();
   t.dirty = false;
   t.starved = true;
   t.starved_at = lv_tick_get();
-  t.refusals = refusals;
   any_starved_ = true;
 }
 
@@ -1929,12 +1899,11 @@ void PulseLayer::retry_starved(std::uint32_t now_ms) {
     if (!needed) {
       // No pulse needs it any more: nothing to ask for (its set, if any, goes with the pulse).
       t.starved = false;
-      t.refusals = 0;
       return;
     }
     left = true;
     if (now_ms - t.starved_at < kStarveRetryMs) return;
-    t.dirty = true;  // asked again: rebuilt, kept as unchanged, or starved again
+    t.dirty = true;  // asked again: built, or starved again
     t.starved_at = now_ms;
   };
   for (RingPiece& p : pieces_) retry(p.t, piece_live(p));
@@ -2330,16 +2299,11 @@ bool PulseLayer::verify_shown(const char** why) {
       bool any = false;
       for (std::size_t j : p.cover) any = any || rings_[j].vis;
       if (!any) return fail("a ring piece is shown with no shown ring's tile holding it");
-      // Settled (nothing to rebuild, nothing being built, not refused memory), it plays the set
-      // that would be planned now: its plan, which names the playing set's pulses, matches.
-      if (!p.t.dirty && job_.tile != &p.t && !p.t.starved && !plan_matches(p)) {
+      // Settled (nothing to rebuild, nothing being built), it plays the set that would be planned
+      // now: its plan, which names the playing set's pulses, matches. A refused unit has no set
+      // (starve()), so it is never shown.
+      if (!p.t.dirty && job_.tile != &p.t && !plan_matches(p)) {
         return fail("a settled ring piece plays a set planned for other pulses");
-      }
-      // Refused memory, it may play an older set, but never draws a stopped pulse after a retry
-      // was refused too (starve()).
-      if (!p.t.dirty && job_.tile != &p.t && p.t.starved && p.t.refusals > 1U &&
-          draws_stopped(p.t)) {
-        return fail("a ring piece refused twice still draws a pulse that has stopped");
       }
     }
   }
@@ -2565,9 +2529,8 @@ PulseStats PulseLayer::stats() const {
   for (const Room& room : rooms_) {
     s.rooms_animated += (room.on && room.allocated && room_ready(room)) ? 1U : 0U;
   }
-  auto stale = [](const Tile& t) { return t.starved && t.shown.complete && t.shown.count > 0; };
-  for (const RingPiece& p : pieces_) s.stale_units += stale(p.t) ? 1U : 0U;
-  for (const Cell& c : cells_) s.stale_units += stale(c.t) ? 1U : 0U;
+  for (const RingPiece& p : pieces_) s.starved_units += p.t.starved ? 1U : 0U;
+  for (const Cell& c : cells_) s.starved_units += c.t.starved ? 1U : 0U;
   return s;
 }
 
