@@ -2107,7 +2107,10 @@ void PulseLayer::tick(std::uint32_t now_ms) {
     restart_dropped_accounting_ = false;
     for (RingPiece& p : pieces_) p.t.shown_ms = now_ms;
     for (Cell& c : cells_) c.t.shown_ms = now_ms;
-    for (Ring& r : rings_) r.shown_ms = now_ms;
+    for (Ring& r : rings_) {
+      r.shown_ms = now_ms;
+      r.shown_moment = -1;  // its pieces move to the clock's frame now: counted, nothing dropped
+    }
   }
   struct Timed {
     PulseLayer& self;
@@ -2185,23 +2188,35 @@ void PulseLayer::tick(std::uint32_t now_ms) {
   for (Cell& c : cells_) {
     if (cell_live(c)) step(c.t, true);
   }
-  // Frames are counted per pulse (a ring, or a room's outline), not per unit: a ring's frame by
-  // the clock while it shows, and frame boundaries it skipped as dropped.
+  // Frames are counted per pulse (a ring, or a room's outline), not per unit: a ring's frame
+  // when its pieces move to it (a group that waited this tick has not, D-085), and frame
+  // boundaries it skipped as dropped. Its pieces play at phase 0, all on one moment, so the
+  // first shown one says which.
   const std::uint32_t ring_fm = kRingFrameMs * rate3_ / 3U;
   for (Ring& r : rings_) {
-    if (!r.vis) {
-      r.shown_step = -1;
+    const Tile* lead = nullptr;
+    for (std::size_t i = 0; r.vis && i < r.pieces.size() && lead == nullptr; ++i) {
+      const Tile& t = pieces_[r.pieces[i]].t;
+      if (tile_shown(t) && t.shown_index >= 0 && t.shown.frame_ms != 0) lead = &t;
+    }
+    if (lead == nullptr) {
+      r.shown_moment = -1;
       continue;
     }
-    const auto s = static_cast<int>(((now_ms + r.phase_ms) % kCycleMs) / ring_fm);
-    if (s == r.shown_step && now_ms - r.shown_ms < ring_fm) continue;
-    if (r.shown_step >= 0) {
-      const std::uint32_t passed = (now_ms - r.shown_ms + ring_fm / 2U) / ring_fm;
-      if (passed > 1U) stats_.dropped += passed - 1U;
+    const std::uint32_t moment =
+        static_cast<std::uint32_t>(lead->shown_index) * lead->shown.frame_ms;
+    if (r.shown_moment >= 0 && moment == static_cast<std::uint32_t>(r.shown_moment)) continue;
+    if (r.shown_moment >= 0) {
+      // Frames of the clock's rate from the last one counted to this one, and whole cycles
+      // passed besides (a stall of a cycle or more ends on a moment it had already shown).
+      const std::uint32_t ahead =
+          (moment + kCycleMs - static_cast<std::uint32_t>(r.shown_moment)) % kCycleMs / ring_fm +
+          (now_ms - r.shown_ms) / kCycleMs * (kCycleMs / ring_fm);
+      if (ahead > 1U) stats_.dropped += ahead - 1U;
     }
     r.shown_ms = now_ms;
-    if (s != r.shown_step) ++stats_.frames;
-    r.shown_step = s;
+    ++stats_.frames;
+    r.shown_moment = static_cast<int>(moment);
   }
   for (Room& room : rooms_) {
     if (!room.on || !room.allocated || room.cells.empty()) continue;

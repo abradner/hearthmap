@@ -377,7 +377,9 @@ class PulseLayer {
     /// On, allocated, in the cut, not veiled, and every piece of its tile plays a set that shows
     /// it: its pieces are shown (the ring appears whole).
     bool vis = false;
-    int shown_step = -1;  ///< its frame last counted (PulseStats::frames, dropped)
+    /// The moment (ms into the cycle, as its pieces play it) of its frame last counted
+    /// (PulseStats::frames, dropped), and when; -1 while it shows nothing.
+    int shown_moment = -1;
     std::uint32_t shown_ms = 0;
     BulkVector<std::size_t> pieces;  ///< the pieces inside its tile
     BulkVector<std::size_t> touch;   ///< the pieces inside its tile or within its reach

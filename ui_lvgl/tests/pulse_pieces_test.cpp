@@ -1300,6 +1300,49 @@ TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece 
   }
 }
 
+TEST_CASE("ring pieces: undeferred, a ring's frame is counted when its pieces move, not before") {
+  // Two rings apart, two groups, and room for one area a tick: when both change frame at the
+  // same boundary one waits a tick. PulseStats::frames counts a ring's frame when its pieces
+  // move to it, so each tick adds exactly the rings whose pieces moved; a ring whose group waited
+  // is counted when it moves, and no frame is counted as dropped (none was skipped: the clock
+  // never passed a whole frame while a group waited).
+  Scene s;
+  s.pins = {{120, 120}, {420, 320}};
+  s.rings_on = {0, 1};
+  Fixture f(s, kMuch, 1, 1);
+  f.start(s);
+  REQUIRE(f.stats().rings_shown == 2U);
+  f.layer->set_defer(false);
+  std::vector<int> was(s.pins.size(), -2);
+  std::size_t mismatched = 0, waited = 0;
+  const std::uint32_t t0 = 2000;
+  for (std::uint32_t t = t0 - 4U * PulseLayer::kTickMs; t < t0; t += PulseLayer::kTickMs) {
+    f.display.set_time_ms(t);  // the first ticks catch every group up from its first frame
+    f.layer->tick(t);
+    f.display.render();
+  }
+  const std::uint32_t dropped0 = f.stats().dropped;
+  for (std::uint32_t t = t0; t < t0 + 2U * PulseLayer::kCycleMs; t += PulseLayer::kTickMs) {
+    const PulseStats before = f.stats();
+    f.display.set_time_ms(t);
+    f.layer->tick(t);
+    std::uint32_t moved = 0;
+    const std::uint32_t want = (t % PulseLayer::kCycleMs) / PulseLayer::kRingFrameMs;
+    for (std::size_t r : s.rings_on) {
+      const int k = shown_frame(f, f.layer->pieces_of_ring(r).front());
+      if (t > t0 && k != was[r]) ++moved;
+      if (t > t0 && static_cast<std::uint32_t>(k) != want) ++waited;
+      was[r] = k;
+    }
+    const PulseStats after = f.stats();
+    if (t > t0) mismatched += after.frames - before.frames == moved ? 0U : 1U;
+    f.display.render();
+  }
+  CHECK(waited > 0U);  // the case under test: a group waited for its turn
+  CHECK(mismatched == 0U);
+  CHECK(f.stats().dropped == dropped0);
+}
+
 namespace {
 /// A threaded worker whose "thread" is the test: a job runs only at run_all().
 class ManualWorker final : public Worker {
