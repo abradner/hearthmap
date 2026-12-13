@@ -129,6 +129,16 @@ class PulseLayer {
   /// Rings, and rooms, one unit composes at most (a keyline and a stroke each, in 32 layers):
   /// planned() lists no more, so no table is held for a pulse no frame would draw.
   static constexpr std::size_t kMaxComposed = 16;
+  /// A room outline's opacity at each of its kCycleMs / kRoomStepMs steps: theme::kRoomPulseMinOpa
+  /// -> 255 -> back on a cosine ease, (lo + (255 - lo) (1 - cos 2 pi s / 24) / 2 + 0.5) truncated.
+  /// Committed as numbers, not computed: the float expression lands on a whole number at steps
+  /// 4, 8, 16 and 20, and std::cos is not correctly rounded in every libm, so one ulp elsewhere
+  /// would turn 131 into 130 and change every frame with a room in it. These are the values the
+  /// committed frame hashes and goldens were made from (Apple's libm; CI's glibc builds pass
+  /// against them); pulse_pieces_test.cpp recomputes the ease with a margin.
+  static constexpr std::array<std::uint8_t, 24> kRoomOpa = {89,  92,  100, 113, 131, 151, 172, 193,
+                                                            214, 231, 244, 252, 255, 252, 244, 231,
+                                                            214, 193, 172, 151, 131, 113, 100, 92};
 
   /// `map` is the map container at `map_origin` (screen px) of `map_size`. `pins` are the pin
   /// containers, hidden while the scene under a piece is captured. Sprites are created above
@@ -624,7 +634,6 @@ class PulseLayer {
   /// Ring alpha by distance for each of the cycle's ring frames, and its keyline's.
   BulkVector<BulkBuffer<std::uint8_t>> ring_alpha_;
   BulkVector<BulkBuffer<std::uint8_t>> ring_halo_;
-  std::array<std::uint8_t, kCycleMs / kRoomStepMs> room_opa_{};  ///< per room step
   /// coverage -> alpha, per opa; all filled at construction (read by the worker).
   std::array<std::array<std::uint8_t, 256>, 256> opa_luts_{};
   std::uint32_t rate3_ = 3;  ///< the rate step in thirds (kRateLadder3)

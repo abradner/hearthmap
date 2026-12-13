@@ -2507,6 +2507,16 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   (`pin_pulse`), shown while the ring is. Present table slots are one per ring piece of the
   largest cut, then four per cell; `present.cpp` and
   `frame_player.cpp` are unchanged (pieces were already their unit).
+- **The hashes hold on any IEEE libm** (review of PR 55): composition uses only correctly
+  rounded operations (`-ffp-contract=off`, `std::sqrt`), except the room outlines' opacity per
+  step, which came from `std::cos`. At steps 4, 8, 16 and 20 that float expression lands on a
+  whole number before truncation (131.0, 214.0, 214.0, 131.000015), and `cos` is not correctly
+  rounded in every libm, so one ulp would turn 131 into 130 and change every hash with a room in
+  it. `PulseLayer::kRoomOpa` now holds the values as numbers (those the hashes were made from);
+  `pulse_pieces_test.cpp` recomputes the ease in long double with a margin. The ring alpha and
+  keyline tables use only `+ - * /` and need no table. Elsewhere, outside composition, core's
+  heat field uses `std::pow` (for a non-integer power) and hit-testing `std::hypot`: the same class of risk for the heat
+  goldens, not addressed here.
 - **Step 2 later** changes only `FrameSet` behind the piece (spans and a live buffer per piece);
   nothing outside `PulseLayer` reads a piece's frames but through `AnimPiece` and the descriptor.
 

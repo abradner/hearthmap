@@ -221,13 +221,9 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
                   ring_halo_[f]))
       ++stats_.alloc_failures;
   }
-  static_assert(std::tuple_size<decltype(room_opa_)>::value == kRoomSteps, "a step per entry");
-  for (std::uint32_t s = 0; s < kRoomSteps; ++s) {
-    const float t = static_cast<float>(s) / static_cast<float>(kRoomSteps);
-    const float ease = 0.5f - 0.5f * std::cos(6.2831853f * t);
-    const float lo = static_cast<float>(theme::kRoomPulseMinOpa);
-    room_opa_[s] = static_cast<std::uint8_t>(lo + (255.0f - lo) * ease + 0.5f);
-  }
+  // Room steps: kRoomOpa, committed (not computed with std::cos: pulse_layer.h says why).
+  static_assert(kRoomOpa.size() == kRoomSteps, "a step per entry");
+  static_assert(kRoomOpa[0] == theme::kRoomPulseMinOpa, "the ease starts at the theme's minimum");
 
   // Room outlines. Each room has an empty marker (its state, for the embedder); the outline
   // tiles are the cells of a kCellPx grid over the tile area that some room's stroke (with its
@@ -1694,7 +1690,7 @@ int PulseLayer::ring_frame_at(std::size_t ring, std::uint32_t t_ms) const {
 
 std::uint8_t PulseLayer::room_opa_at(std::size_t room, std::uint32_t t_ms) const {
   const Room& r = rooms_[room];
-  return room_opa_[((t_ms + r.phase_ms) % kCycleMs) / kRoomStepMs];
+  return kRoomOpa[((t_ms + r.phase_ms) % kCycleMs) / kRoomStepMs];
 }
 
 PulseLayer::RingPiece* PulseLayer::piece_of(const Tile* t) {

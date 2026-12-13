@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -285,6 +286,35 @@ struct CountingMemory final : BulkMemory {
 };
 
 }  // namespace
+
+TEST_CASE("room outlines: the opacity table is the cosine ease, committed, within a margin") {
+  // PulseLayer::kRoomOpa is committed as numbers so no libm's std::cos can move it (the float
+  // expression it came from sits on a whole number at steps 4, 8, 16 and 20). Recomputed here in
+  // long double: each entry is the truncated ease, or, where the ease lies within 1e-3 of a
+  // whole number (where one ulp of float decides), that whole number or the one below it. And it
+  // is symmetric, as a cosine is.
+  constexpr std::size_t n = PulseLayer::kRoomOpa.size();
+  REQUIRE(n == PulseLayer::kCycleMs / PulseLayer::kRoomStepMs);
+  const long double lo = theme::kRoomPulseMinOpa;
+  const long double two_pi = 6.283185307179586476925286766559L;
+  std::size_t edges = 0;
+  for (std::size_t s = 0; s < n; ++s) {
+    CAPTURE(s);
+    const long double ease =
+        0.5L - 0.5L * std::cos(two_pi * static_cast<long double>(s) / static_cast<long double>(n));
+    const long double v = lo + (255.0L - lo) * ease + 0.5L;
+    const long double whole = std::round(v);
+    const int got = PulseLayer::kRoomOpa[s];
+    if (std::fabs(v - whole) < 1e-3L) {
+      ++edges;
+      CHECK((got == static_cast<int>(whole) || got == static_cast<int>(whole) - 1));
+    } else {
+      CHECK(got == static_cast<int>(std::floor(v)));
+    }
+    CHECK(PulseLayer::kRoomOpa[s] == PulseLayer::kRoomOpa[(n - s) % n]);
+  }
+  CHECK(edges == 4U);  // steps 4, 8, 16 and 20: the knife edges the table removes
+}
 
 TEST_CASE("ring pieces: disjoint, inside or outside every tile, and the union of the tiles") {
   const Scene s = dense_row();
