@@ -1002,6 +1002,46 @@ TEST_CASE("a pending pot judged with a valid plateau is not held; one with no pl
   }
 }
 
+TEST_CASE("a held pot does not colour its room dry") {
+  Flat f;
+  HistorySeries* series = nullptr;
+  for (HistorySeries& s : f.h.series) {
+    if (s.pin == f.basil && s.role == Role::Moisture) series = &s;
+  }
+  REQUIRE(series != nullptr);
+  std::vector<HistoryCode> fresh(HistoryRing::storage_size(kDefaultHistoryBuckets));
+  series->ring = HistoryRing(fresh.data(), kDefaultHistoryBuckets, kBucket);
+  series->ring.observe(f.now, 0.15);
+  series->pending = true;
+  f.c.soil.rule = SoilRule::Plateau;
+  ViewModel vm;
+  build_view_model(f.c, f.readings, f.now, UiState{Layer::Soil, std::nullopt}, vm, f.source());
+  REQUIRE(vm.pins[f.basil].soil);
+  REQUIRE(vm.pins[f.basil].soil->held);
+  const std::size_t basil_room = room_index(f.c, "kitchen");  // as in the pulse test above
+  // basil's live thirst is 0.85, past its comfort band: a sample that high colours the room dry.
+  auto dry_sample_of_basil = [&](const std::vector<HeatSample>& samples) {
+    for (const HeatSample& s : samples) {
+      if (s.room_index == static_cast<std::int16_t>(basil_room) &&
+          static_cast<double>(s.value) > 0.8) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::vector<HeatSample> reused;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, reused, f.source(), &vm);
+  CHECK_FALSE(dry_sample_of_basil(reused));
+  std::vector<HeatSample> judged_here;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, judged_here, f.source());
+  CHECK_FALSE(dry_sample_of_basil(judged_here));
+  // Positive control: once the hold ends the room reads dry again on the live reading.
+  series->pending = false;
+  std::vector<HeatSample> after;
+  heat_samples(f.c, f.readings, f.now, Layer::Soil, after, f.source());
+  CHECK(dry_sample_of_basil(after));
+}
+
 TEST_CASE("heat samples reuse the view model's soil judgement: the rule runs once per refresh") {
   Flat f;
   f.c.soil.rule = SoilRule::Plateau;

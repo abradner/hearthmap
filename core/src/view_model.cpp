@@ -467,7 +467,15 @@ void heat_samples(const Config& config, const Readings& readings, Timestamp now,
     std::optional<Assessment> a = reuse ? std::optional<Assessment>(judged->pins[index].primary)
                                         : assess(config, pin, *role, readings, now);
     if (!a || a->freshness != Freshness::Fresh || !a->value) continue;
-    if (!reuse) soil_judgement(config, index, *a, now, history);
+    bool held = false;
+    if (reuse) {
+      held = judged->pins[index].soil->held;
+    } else if (const auto r = soil_judgement(config, index, *a, now, history)) {
+      held = r->held;
+    }
+    // A pot whose dry verdict is held for its history shows ok on its pin, so it contributes no
+    // sample: the room's colour must not read dry from the live thirst it is not judged on.
+    if (held) continue;
     HeatSample s;
     s.position = to_float(pin.position);
     s.room_index = static_cast<std::int16_t>(*room);
