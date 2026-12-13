@@ -2181,6 +2181,17 @@ title between them end at y 600; the layout keeps a 12 px margin: 80 + 600 + 12 
 px card, 1280 x 600 ended a plant's axis at 524 on a 520 px card. Held by
 `detail_layout_test.cpp` (every height from the minimum to 900, every shape, every box inside the
 card and above the margin; one pixel less overflows) and `detail_routing_test.cpp`.
+**What a finger's tap on another pin costs (review fix).** The figures above inject the tap, so
+they leave out D-056's press ring, which a real press on a pin draws on the map at once and the
+release clears: with the sidebar open that now happens on every switch or close tap on a pin. It
+is not free, and it is not one ring box: the ring's own box is 3.1 kpx (56 px square), but every
+pulse piece under it is revoked by the invalidation and checked and admitted again. Measured
+(`present_table_test.cpp` "sidebar: a real press and release on another pin is bounded", soil,
+/1, 18 rings in 90 pieces, the press held for four ticks): 79.1 kpx of the map invalidated, 3
+refreshes, 10 checks, 8 admissions, 4 fallbacks, no restart, nothing frozen, and the pulses push
+at their rate again afterwards (the next 600 ms: no check, no map invalidation, pushes within
+10% of the injected run's). The test holds those numbers, with a little room. The press ring's
+behaviour is unchanged; the cost is accepted, one burst per tap. Not measured on the panel.
 **The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
 function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs
 from x 496 with their scale values in a gutter, a 64 px round close control top right), one
