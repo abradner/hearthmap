@@ -182,7 +182,6 @@ TEST_CASE("a hot afternoon dip that recovers overnight stays ok: E is last night
   CHECK(r.from_plateau);
   CHECK(*r.effective == doctest::Approx(0.45));
   CHECK(*r.live == doctest::Approx(live));
-  CHECK_FALSE(r.watering_after_plateau);
   CHECK_FALSE(r.watered_today);
 }
 
@@ -206,7 +205,7 @@ TEST_CASE("a real dry-down is flagged the next morning, not in the afternoon dip
   CHECK(*r.effective < 0.30);
 }
 
-TEST_CASE("a watering clears at once, and after it the live reading is what counts") {
+TEST_CASE("a watering is followed at once, and never lowers E below the plateau afterwards") {
   // Last night 45 %; watered at 08:00 from 40 % to 60 %; by 15:00 the sun has the probe at 25 %.
   auto model = [](Timestamp t) -> std::optional<double> {
     if (t < at(3, 0)) return 0.45 - dip(t, 0.10);
@@ -219,18 +218,131 @@ TEST_CASE("a watering clears at once, and after it the live reading is what coun
   Timestamp now = at(3, 8.25);  // the watering bucket is in progress
   pot.fill(at(0, 0), now, model);
   SoilRuleResult r = judge(pot, now, 0.60);
-  CHECK(r.watering_after_plateau);
   CHECK(r.watered_today);
-  CHECK(*r.effective == doctest::Approx(0.60));
+  CHECK(*r.effective == doctest::Approx(0.60));  // max(live, P) is the live reading
   CHECK_FALSE(r.from_plateau);
-  // 15:00: without the watering E would be max(25 %, 45 %); with it, the live 25 %.
+  // 15:00: the watering is still shown, and E is max(25 %, 45 %): a detected watering is a
+  // display flag, so a false one can never make the pot read dry.
   now = at(3, 15);
   pot.fill(at(3, 8.5), now, model);
   r = judge(pot, now, 0.25);
   REQUIRE(r.plateau);
-  CHECK(r.watering_after_plateau);
-  CHECK(*r.effective == doctest::Approx(0.25));
+  CHECK(r.watered_today);
+  CHECK(*r.effective == doctest::Approx(0.45));
+  CHECK(r.from_plateau);
+}
+
+namespace {
+
+// The independent review's probes (PR 56, round 1): night 55 %, a 40-point afternoon dip from
+// 10:00 to 19:30 (deepest at 14:45), observed once a minute, with an optional gap in history
+// [gap_from, gap_to) on day 3 (an HA disconnect, or a reboot before seeding refills it).
+std::optional<double> long_dip(Timestamp t) {
+  const double h = local_hour(t);
+  if (h < 10.0 || h >= 19.5) return 0.55;
+  return 0.55 - 0.40 * std::sin(3.14159265358979 * (h - 10.0) / 9.5);
+}
+
+SoilRuleResult minute_probe(const Model& f, Timestamp now, double gap_from, double gap_to) {
+  Pot pot;
+  for (Timestamp t = at(0, 0); t <= now; t += 60) {
+    if (t >= at(3, gap_from) && t < at(3, gap_to)) {
+      pot.ring.advance(t);
+    } else {
+      pot.ring.observe(t, *f(t));
+    }
+  }
+  return judge(pot, now, f(now));
+}
+
+}  // namespace
+
+TEST_CASE("a gap in history during the afternoon recovery is not a watering: the pot stays ok") {
+  struct Case {
+    double gap_from, gap_to, now;
+  };
+  for (const Case c : {Case{0, 0, 17.75}, Case{16.0, 17.0, 17.25}, Case{16.0, 17.0, 17.75},
+                       Case{15.5, 17.0, 17.25}}) {
+    CAPTURE(c.gap_from);
+    CAPTURE(c.now);
+    const SoilRuleResult r = minute_probe(long_dip, at(3, c.now), c.gap_from, c.gap_to);
+    REQUIRE(r.plateau);
+    CHECK(*r.plateau == doctest::Approx(0.55));
+    REQUIRE(r.live);
+    CHECK(*r.live < 0.35);  // well below last night (under 0.30, a warning, at 17:15)
+    CHECK(*r.effective == doctest::Approx(0.55));
+    CHECK(r.from_plateau);
+    CHECK_FALSE(r.watered_today);  // the lookback across the gap is not contiguous
+  }
+}
+
+TEST_CASE("a two-hour gap before a smooth recovery: the pot stays ok") {
+  // 70 % nights, a 40-point sine dip from 10:00 to 18:00; no history from 16:30 to 18:30.
+  auto model = [](Timestamp t) -> std::optional<double> { return 0.70 - dip(t, 0.40); };
+  const SoilRuleResult r = minute_probe(model, at(3, 18.6), 16.5, 18.5);
+  REQUIRE(r.plateau);
+  CHECK(*r.effective == doctest::Approx(0.70));
+  CHECK_FALSE(r.watered_today);
+}
+
+TEST_CASE("a fast recovery after hours at the bottom never lowers E below the plateau") {
+  // 70 % nights; 50 % from 11:00, 30 % from 12:00 to 17:00, then 12 points a bucket back up: a
+  // rise of 10 points or more in one bucket after 3 h at the bottom, with no water. The jump
+  // persists, so the display flag may say "watered"; what matters is that E stays at P.
+  auto model = [](Timestamp t) -> std::optional<double> {
+    const double h = local_hour(t);
+    if (h >= 12 && h < 17) return 0.30;
+    if (h >= 17 && h < 20) return std::min(0.70, 0.30 + 0.12 * ((h - 17) * 2 + 1));
+    if (h >= 11 && h < 12) return 0.50;
+    return 0.70;
+  };
+  for (const double now : {17.25, 17.75, 18.75}) {
+    CAPTURE(now);
+    const SoilRuleResult r = minute_probe(model, at(3, now), 0, 0);
+    REQUIRE(r.plateau);
+    CHECK(*r.effective >= *r.plateau - 1e-9);
+    CHECK(*r.effective >= 0.30);
+  }
+}
+
+TEST_CASE("a real watering after a dry morning clears the flag at once and marks today") {
+  // A pot really dry: 20 % every night and morning; watered at 11:00 to 60 %.
+  auto model = [](Timestamp t) -> std::optional<double> { return t >= at(3, 11) ? 0.60 : 0.20; };
+  Pot pot;
+  Timestamp now = at(3, 10.75);
+  pot.fill(at(0, 0), now, model);
+  SoilRuleResult r = judge(pot, now, 0.20);
+  CHECK(*r.effective == doctest::Approx(0.20));  // dry before
+  CHECK_FALSE(r.watered_today);
+  now = at(3, 11.1);  // the watering's bucket in progress, no bucket after it yet
+  pot.fill(at(3, 11), now, model);
+  r = judge(pot, now, 0.60);
+  CHECK(*r.effective == doctest::Approx(0.60));
+  CHECK(r.watered_today);
   CHECK_FALSE(r.from_plateau);
+  // Later, with the bucket after it at 60 % too, it is still a watering.
+  now = at(3, 12.25);
+  pot.fill(at(3, 11.5), now, model);
+  CHECK(judge(pot, now, 0.60).watered_today);
+}
+
+TEST_CASE("a jump that falls back in the next bucket is not a watering") {
+  // 30 % all morning, one bucket at 45 % at 09:00, back to 31 % at 09:30 (a spike, not water).
+  auto model = [](Timestamp t) -> std::optional<double> {
+    if (t >= at(3, 9) && t < at(3, 9.5)) return 0.45;
+    return t >= at(3, 9.5) ? 0.31 : 0.30;
+  };
+  Pot pot;
+  pot.fill(at(0, 0), at(3, 10.25), model);
+  CHECK_FALSE(judge(pot, at(3, 10.25), 0.31).watered_today);
+  // Positive control: staying 5 points up in the next bucket keeps it.
+  auto kept = [](Timestamp t) -> std::optional<double> {
+    if (t >= at(3, 9) && t < at(3, 9.5)) return 0.45;
+    return t >= at(3, 9.5) ? 0.35 : 0.30;
+  };
+  Pot pot2;
+  pot2.fill(at(0, 0), at(3, 10.25), kept);
+  CHECK(judge(pot2, at(3, 10.25), 0.35).watered_today);
 }
 
 TEST_CASE("no plateau: no history, or a time that is not known, judge on the live reading") {
@@ -369,43 +481,35 @@ TEST_CASE("buckets left empty by stale readings do not count towards the plateau
   CHECK(r.plateau_from == at(2, 6.5));
 }
 
-TEST_CASE("an unconfirmed watering marks today until the next plateau, which may forget it") {
-  // A jump at 01:00 on day 3, from 30 % to 42 % (12 points).
-  auto model = [](double next_night) {
-    return [next_night](Timestamp t) -> std::optional<double> {
-      if (t < at(3, 1)) return 0.30;
-      if (t < at(3, 3)) return 0.42;
-      if (t < at(3, 6.5)) return next_night;  // day 3's plateau
-      return next_night;
-    };
+TEST_CASE("a watering marks today whatever the plateau after it, and yesterday's does not") {
+  // A jump at 01:00 on day 3, from 30 % to 42 % (12 points), then a night at 31 %: the study's
+  // confirm-or-forget step is gone (the flag is for display only, and E never depended on it).
+  auto model = [](Timestamp t) -> std::optional<double> {
+    if (t < at(3, 1)) return 0.30;
+    if (t < at(3, 3)) return 0.42;
+    return 0.31;
   };
-  SUBCASE("before the next P exists it counts as a watering") {
-    Pot pot;
-    pot.fill(at(0, 0), at(3, 5), model(0.31));
-    const SoilRuleResult r = judge(pot, at(3, 5), 0.31);
-    CHECK(r.watered_today);
-    CHECK(r.watering_after_plateau);  // after yesterday's P, which is the one in use
-  }
-  SUBCASE("the next P only 1 point up: forgotten") {
-    Pot pot;
-    pot.fill(at(0, 0), at(3, 9), model(0.31));
-    const SoilRuleResult r = judge(pot, at(3, 9), 0.31);
-    CHECK_FALSE(r.watered_today);
-    CHECK_FALSE(r.watering_after_plateau);  // it came before today's P
-  }
-  SUBCASE("the next P 3 points up: confirmed") {
-    Pot pot;
-    pot.fill(at(0, 0), at(3, 9), model(0.33));
-    CHECK(judge(pot, at(3, 9), 0.33).watered_today);
-  }
-  SUBCASE("a watering yesterday is not today's") {
-    auto yesterday = [](Timestamp t) -> std::optional<double> {
-      return t < at(2, 20) ? 0.30 : 0.60;
-    };
-    Pot pot;
-    pot.fill(at(0, 0), at(3, 9), yesterday);
-    CHECK_FALSE(judge(pot, at(3, 9), 0.6).watered_today);
-  }
+  Pot pot;
+  pot.fill(at(0, 0), at(3, 9), model);
+  CHECK(judge(pot, at(3, 9), 0.31).watered_today);
+  auto yesterday = [](Timestamp t) -> std::optional<double> { return t < at(2, 20) ? 0.30 : 0.60; };
+  Pot before;
+  before.fill(at(0, 0), at(3, 9), yesterday);
+  CHECK_FALSE(judge(before, at(3, 9), 0.6).watered_today);
+}
+
+TEST_CASE("a watering inside the plateau window: P is the night's median, and today is marked") {
+  // 30 % until 05:00, watered to 70 % at 05:00: the window holds 4 buckets at 30 % and 3 at
+  // 70 %, so P is 30 % (the median, not the mean 47 %); E is the live 70 %.
+  auto model = [](Timestamp t) -> std::optional<double> { return t >= at(3, 5) ? 0.70 : 0.30; };
+  Pot pot;
+  pot.fill(at(0, 0), at(3, 9), model);
+  const SoilRuleResult r = judge(pot, at(3, 9), 0.70);
+  REQUIRE(r.plateau);
+  CHECK(*r.plateau == doctest::Approx(0.30));
+  CHECK(r.watered_today);
+  CHECK(*r.effective == doctest::Approx(0.70));
+  CHECK_FALSE(r.from_plateau);
 }
 
 TEST_CASE("the watering threshold is in sensor points, converted with the calibrated span") {
@@ -436,15 +540,26 @@ TEST_CASE("the watering threshold is in sensor points, converted with the calibr
   CHECK_FALSE(judge(pot, at(3, 10), 0.48, std::nan("")).watered_today);
 }
 
-TEST_CASE("a watering needs three buckets of lookback: a return from a gap is not one") {
+TEST_CASE("a watering needs a contiguous 3 h lookback: a return from a gap is not one") {
+  // An outage from 07:00 to 08:30, then five buckets at 30 % (one short of the 3 h lookback),
+  // then a jump to 60 %.
   auto model = [](Timestamp t) -> std::optional<double> {
-    if (t >= at(3, 7) && t < at(3, 9.5)) return std::nullopt;  // an outage
-    if (t >= at(3, 9.5) && t < at(3, 10.5)) return 0.30;       // two buckets back...
-    return t < at(3, 7) ? 0.30 : 0.60;                         // ...then a jump
+    if (t >= at(3, 7) && t < at(3, 8.5)) return std::nullopt;
+    if (t >= at(3, 8.5) && t < at(3, 11)) return 0.30;
+    return t < at(3, 7) ? 0.30 : 0.60;
   };
   Pot pot;
-  pot.fill(at(0, 0), at(3, 11), model);
-  CHECK_FALSE(judge(pot, at(3, 11), 0.6).watered_today);
+  pot.fill(at(0, 0), at(3, 11.25), model);
+  CHECK_FALSE(judge(pot, at(3, 11.25), 0.6).watered_today);
+  // Positive control: one more bucket before the jump makes the lookback whole.
+  auto whole = [](Timestamp t) -> std::optional<double> {
+    if (t >= at(3, 7) && t < at(3, 8.5)) return std::nullopt;
+    if (t >= at(3, 8.5) && t < at(3, 11.5)) return 0.30;
+    return t < at(3, 7) ? 0.30 : 0.60;
+  };
+  Pot pot2;
+  pot2.fill(at(0, 0), at(3, 11.75), whole);
+  CHECK(judge(pot2, at(3, 11.75), 0.6).watered_today);
 }
 
 TEST_CASE("daylight saving: the plateau comes from the right local hours on the day of change") {

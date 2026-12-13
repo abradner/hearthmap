@@ -80,42 +80,45 @@ SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
     }
   }
 
-  // Waterings, from the older window's start to the present bucket (in progress included).
+  // Today's waterings, up to the present bucket (in progress included): a
+  // display flag only ("watered today"), never an input to E.
   const bool can_detect = std::isfinite(span_points) && span_points > 0.0;
   if (can_detect) {
     const double jump = kWateringJumpPoints / span_points;
-    const double confirm = kWateringConfirmPoints / span_points;
+    const double persist = kWateringPersistPoints / span_points;
     const auto bs = static_cast<std::int64_t>(ring.bucket_seconds());
     const std::int64_t lookback =
         std::max<std::int64_t>(1, static_cast<std::int64_t>(kWateringLookbackSeconds) / bs);
-    const auto need = static_cast<std::int64_t>(
-        std::min<std::int64_t>(static_cast<std::int64_t>(kWateringMinLookback), lookback));
-    const MorningWindow& oldest = windows.windows[std::min<std::size_t>(windows.count, 2) - 1];
-    const MorningWindow& newest = windows.windows[0];
     const HistoryEncoding& e = ring.encoding();
-    for (std::int64_t k = mornings_detail::floor_div(oldest.start, bs); k <= *present; ++k) {
+    const std::int64_t last = *present;
+    // Today's buckets only: the first starting at or after local midnight.
+    for (std::int64_t k = mornings_detail::floor_div(windows.day_start - 1, bs) + 1; k <= last;
+         ++k) {
       const HistoryCode c = code_of(ring, k);
       if (c == kHistoryMissing) continue;
-      std::int64_t seen = 0;
+      // The whole lookback must hold values: a reading returning from a gap is not compared
+      // with what happened to survive before it.
+      bool contiguous = true;
       HistoryCode highest = 0;
       for (std::int64_t j = k - lookback; j < k; ++j) {
         const HistoryCode b = code_of(ring, j);
-        if (b == kHistoryMissing) continue;
-        highest = seen == 0 ? b : std::max(highest, b);
-        ++seen;
+        if (b == kHistoryMissing) {
+          contiguous = false;
+          break;
+        }
+        highest = std::max(highest, b);
       }
-      if (seen < need || e.decode(c) - e.decode(highest) < jump - kEps) continue;
-      const Timestamp t = k * bs;
-      if (used && t >= windows.windows[*used].start) r.watering_after_plateau = true;
-      if (t < windows.day_start) continue;
-      // Today's mark: kept unless the next P (the newer window's, when the watering ended
-      // before that window began) rejects it against the P before it.
-      bool kept = true;
-      if (t + bs <= newest.start && p[0] && windows.count > 1 && windows.windows[1].end <= t &&
-          p[1]) {
-        kept = *p[0] - *p[1] >= confirm - kEps;
+      if (!contiguous || e.decode(c) - e.decode(highest) < jump - kEps) continue;
+      // The jump must persist: the bucket after it, when there is one, stays kWateringPersist
+      // points above the lookback's highest.
+      if (k < last) {
+        const HistoryCode after = code_of(ring, k + 1);
+        if (after != kHistoryMissing && e.decode(after) - e.decode(highest) < persist - kEps) {
+          continue;
+        }
       }
-      if (kept) r.watered_today = true;
+      r.watered_today = true;
+      break;
     }
   }
 
@@ -123,7 +126,7 @@ SoilRuleResult plateau_rule(const HistoryRing& ring, std::optional<double> live,
     r.plateau = p[*used];
     r.plateau_from = windows.windows[*used].end;
   }
-  if (r.live && r.plateau && !r.watering_after_plateau && *r.plateau > *r.live) {
+  if (r.live && r.plateau && *r.plateau > *r.live) {
     r.effective = *r.plateau;
     r.from_plateau = true;
   }

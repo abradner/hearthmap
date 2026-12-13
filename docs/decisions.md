@@ -2362,13 +2362,24 @@ the codegen, the editor (a select, round-tripped) and the example (`raw`, writte
 together. (2) **The rule** (`core/include/hearthmap/soil_rule.h`, pure): P is the median of the
 pot's history buckets starting 03:00 to 06:30 local time (at least 3 non-empty, completed
 buckets), valid from 06:30, used up to 30 h after; the newer of the two latest nights, else the
-older one within its 30 h. A watering is a bucket (the one in progress included) at least 10
-sensor points above the highest of the buckets in the 3 h before it, of which at least 3 hold a
-value (that minimum is this implementation's guard against a reading returning from a gap; the
-study's hourly statistics had none to guard against). E is the live reading when there is no usable P or a watering came at or after the start
-of P's window, otherwise max(live, P). A watering since local midnight marks "today" unless the
-next P (one whose window starts after it) is less than 3 points above the P before: then it is
-forgotten, as the study rejected its unconfirmed jumps; with no P before to compare, it is kept.
+older one within its 30 h. **E = max(live, P)** whenever a P is usable, and the live reading
+otherwise: nothing else feeds it. Changed in review round 1 (PR 56): the first version used the
+live reading whenever a watering had been detected after P's window began, and a review probe
+showed how that misfires: a gap in history during the afternoon recovery (a Home Assistant
+disconnect, or any reboot or OTA, since seeding leaves the current and last hour empty), or a
+fast recovery after hours at the bottom, put the first bucket back 10 points above the bottom of
+the dip, which read as a watering, and E fell back to the live reading: a pot whose P was 55 %
+was called dry at 28 %. A real watering raises the live reading, so max(live, P) follows it at
+once; the branch only ever mattered when the detection was false, and then it produced a false
+"dry". **A watering is a display flag only** ("watered today" in the detail, `watered` in the
+record): a bucket since local midnight (the one in progress included) at least 10 sensor points
+above the highest of the 6 buckets (3 h) before it, all 6 holding a value (a reading returning
+from a gap is not compared with what survived before it), and whose next bucket, when it holds a
+value, is still at least 5 points above that highest (a spike that falls back is not water). The
+study's confirm-or-forget step (a watering the next P did not raise by 3 points was forgotten) is
+gone: the review found it almost never applied, and with the flag for display only nothing
+depends on it. A fast recovery with no water can still set the flag; it cannot make the pot read
+dry. The version string stays `plateau-1`: it was never flashed or recorded outside tests.
 Every constant is named, and the version is `kSoilRuleVersion` = `plateau-1`. **Units:** history
 buckets hold the calibrated fraction (1 - thirst, clamped to 0..1, D-081), not raw values; the
 study's points are raw sensor points, the unit `dry` and `wet` are written in, so the rule works
