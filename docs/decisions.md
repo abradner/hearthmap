@@ -1557,9 +1557,10 @@ and 90 covered frames, with the source not set again after a re-cut it fails on 
 unchanged. **Would change if:** the device still shows covered fallbacks (then name the object
 drawn after the tile: `present_block` in the perf line says only the reason).
 
-**Amended by D-085 (2026-12-13):** ring tiles no longer overlap one another: the rings are drawn
-by the pieces of a fixed cut, disjoint by construction, so a ring piece is one image and never
-cut. The pieces of this decision (views into one frame at an offset, with the unit's stride,
+**Amended by D-085 (2026-12-13):** ring tiles still overlap one another (that overlap is where a
+piece has several covering rings), but no ring tile is an image any more: the rings are drawn by
+the pieces of a fixed cut of the tiles, disjoint by construction, so a ring piece is one image
+and never cut. The pieces of this decision (views into one frame at an offset, with the unit's stride,
 `FrameSet::pad`) remain for outline cells, which are cut against the tiles of the rings shown;
 a cell's views can still be partly covered by a ring crossing it at a corner, as before.
 
@@ -2394,7 +2395,10 @@ against 33,034 once stored per piece (table below; a real house is measured loca
 piece read its pixels out of its tile's set. This is step 1 of four (step 2 stores only the
 changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 2 to 4 is built.
 **Default:** frame sets are owned by disjoint pieces of the union of the ring tiles.
-- **The cut is fixed by geometry at construction, one per layer** (`PulseLayer::cut_ring_pieces()`):
+- **The cut is fixed by geometry at construction, one per layer** (every layer of the config, so
+  an enabled layer no pin feeds has an empty cut and switching to it lays no pieces out; the
+  first version made cuts only up to the highest layer some pin fed, and `set_layer()` to a
+  higher one kept the previous layer's cut, review of PR 55) (`PulseLayer::cut_ring_pieces()`):
   the ring tile of every pin that can pulse on the layer (a binding feeding it, as the view model
   decides `on_active_layer`: the Screen passes a layer mask per pin), in config order, splits the
   rectangles already cut into the part inside it and the parts outside, and adds what nothing
@@ -2414,14 +2418,20 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   holding frames are exactly the union of the pulsing rings' tiles, at any N: the fixed cut costs
   no pixels at small N (only a piece's 32 guard words and padding row per set, and more, smaller
   pushes, below). A piece no pulsing ring holds is freed.
-- **Composition is the per-tile layer's, pixel for pixel, while at most 16 rings reach a
-  piece** (`kMaxComposed`: compose takes 32 layers, a keyline and a stroke each, and the same for
-  rooms). Past that, a piece draws its top ring and the next ones in config order up to 16, and
-  holds tables for no more (`planned()` lists none past the limit, and `need_at()` counts the
-  same); the per-tile layer allocated a table for every ring reaching its tile and drew the first
-  16 of its own list, so the two can differ in such a piece. It takes 17 pins within one ring's
-  reach (about 58 px) of a piece; `PulseStats::crowded_pieces` counts, per config, the pieces where
-  it can happen (none on the example or `plant_rows()`). A piece composes from captures of its
+- **Composition is the per-tile layer's, pixel for pixel, while at most 16 pulsing rings and
+  at most 16 pulsing rooms reach the tile on top there** (`kMaxComposed`: compose takes 32
+  layers, a keyline and a stroke each, and the same for rooms). The per-tile layer applied both
+  caps to its whole tile: it allocated a table for every ring and room reaching the tile and
+  drew the first 16 of each of its own lists. A piece applies them to itself: it draws its top
+  ring and the next ones in config order up to 16, and the first 16 rooms reaching it, and holds
+  tables for no more (`planned()` lists none past the limit, and `need_at()` counts the same).
+  So the two can differ where a tile is reached by more than 16 of either even though no piece
+  is: with 17 pulsing room outlines reaching one tile, 16 of them only its left part and the
+  17th only its right, the tile dropped the 17th everywhere, and the piece on the right draws
+  it (review of PR 55). It takes 17 pins within one ring's reach (about 58 px) of a piece, or 17
+  outlines through one ring's tile; `PulseStats::crowded_pieces` counts, per config, the pieces
+  more than 16 rings or rooms can reach (none on the example or `plant_rows()`), which is a lower
+  bound for the tile-wide case. A piece composes from captures of its
   own area (D-053's two renders, through the same `render_area()`), with the rings whose reach
   meets it in the order the tile on top there composed them: the last pulsing ring whose tile
   holds the piece first, then the others in config order, the pulsing rooms reaching it under
@@ -2467,7 +2477,12 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   `pulse_pieces_test.cpp`, the dense row and ten rings apart, undeferred: no ring's pieces show
   two frames at any tick (2,610 splits before), every piece shows the clock's frame at once with
   room for every group and within two ticks at a cap of 4 areas (32 ticks when every tick starts
-  at the first group).
+  at the first group). `PulseStats::frames` counts a ring's frame when its pieces move to it,
+  from the moment its first shown piece shows, not from the clock: a group that waited its turn
+  was counted on the tick it did not move, and moved the baseline for dropped frames (review of
+  PR 55); dropped frames are the clock's frames between two counted ones. Guard: "undeferred, a
+  ring's frame is counted when its pieces move, not before" (two groups, one area a tick: each
+  tick adds exactly the rings whose pieces moved, nothing dropped).
 - **A ring plays one moment across a rate change** (`find_groups()`, `Tile::play_ms`): a step
   to a finer rate keeps the old sets playing while every piece is rebuilt one at a time, so for
   that window a ring's pieces held sets of two frame times (say 44 and 66 ms) and showed
