@@ -15,12 +15,11 @@ namespace hearthmap::ui {
 /// Called from inside an LVGL event callback. Implementations should queue the event and act on
 /// it after LVGL returns (and must never destroy the Screen from inside the call).
 ///
-/// What is sent (docs/decisions.md D-013, amended):
-/// - overlay closed: a tap in the map area -> TapMap with the tap point in canvas pixels; a
-///   layer tab -> SelectLayer; a HUD card -> TapHudItem with the plant's pin id;
-/// - overlay open: a tap on the scrim -> CloseDetail; a tap on the card -> nothing. The scrim's
-///   click area covers the whole screen, so no other event can be sent while the overlay is
-///   open.
+/// What is sent is core's route_touch() of what was touched (docs/decisions.md D-013 as amended
+/// by D-083): a tap in the map area is TapMap with the tap point in canvas pixels, a layer tab
+/// SelectLayer, a HUD card TapHudItem with the plant's pin id, the detail's close control (the
+/// sidebar's back pill, the takeover's cross) CloseDetail, the rest of the detail nothing. With
+/// the detail open as a takeover only its close control sends anything.
 class EventSink {
  public:
   virtual ~EventSink() = default;

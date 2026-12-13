@@ -729,7 +729,8 @@ from the new pixels", the cover test, and the unchanged tap-routing cases);
 `host/tests/perf_proxy_test.cpp` prints what each tap costs (informative, no budget yet).
 Goldens overlay-plant and overlay-climate change for (1) only. **Would change if:** the owner
 prefers the darkened backdrop at the cost of a slower overlay, or the device shows the card's own
-repaint is still too slow.
+repaint is still too slow. **Superseded (D-083):** the card, its scrim and its hint pill are gone;
+the detail is a sidebar beside the map or a takeover of the whole canvas.
 
 ### D-053 Pulses are pre-rendered opaque sprites; the drawing budget is a cost model (provisional)
 
@@ -1013,6 +1014,8 @@ screen ran; the boot budget now lasts until that image is logged.
 pre-cut circle, the same look); a rebuild takes about twice as long in wall time. **Would change
 if:** the owner wants the rounded card back (a pre-rendered card background would bring it at
 little cost once the overlay is slow nowhere else), or the press ring is unwelcome.
+**Amended (D-083):** (1) and (3) stand; the floating card of (2) is gone, and its recipe (square,
+opaque, stroke as four fills, the photo pre-cut round) carries over to the sidebar's card.
 
 ### D-057 The P4's hardware is used through the Blitter, only where the bench shows it wins (provisional)
 
@@ -2067,6 +2070,17 @@ will fall with the loop's gaps but not to 0 at /1: the counter counts a frame sh
 or more late as dropped even when none was skipped (`PulseLayer::tick()` compares the time since
 the last frame change with 1.5 frame times; a host run at /2 counted 26 drops in 100 main-loop
 passes of 60 ms, none of which could skip a 66 ms frame). Not verified on the panel.
+**Amended (D-083, issue 49): nothing in normal operation triggers the freeze rule any more.** The
+floating card is gone: the detail is a sidebar beside the map (it reaches no pulse piece: the
+pieces are clipped to the map area, and the card keeps any draw margin inside its own padding)
+or a takeover, under which the map is hidden, the table emptied and the pulse layer suspended
+(nothing to freeze). The rule stays as the generic safety net, with `w.detail` in place of the
+scrim: `present_table_test.cpp`'s safety-net cases move the sidebar's card over the top row
+themselves and still pass the assertions above (one change: the "past its box" case uses the
+back pill's outline, the card forced just right of the fourth plant's ring). That nothing
+normal triggers it is asserted: `frozen` is 0 in every phase of "sidebar: open beside pulsing
+rings..." and of "takeover: while it covers the map...". On the panel, `frozen` on the
+`perf present:` line should now read 0 always; anything else is a bug.
 
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),

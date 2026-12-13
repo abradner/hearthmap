@@ -341,7 +341,6 @@ TEST_CASE("the plant detail shows thirst, happy range, the three stats and seen 
   rig.show(vm, 1000);
   const auto& w = rig.w();
   // The fixture's map area ends at 904: the detail is the sidebar, in the HUD's place.
-  CHECK(w.scrim == nullptr);
   CHECK_FALSE(hidden(w.detail));
   CHECK(hidden(w.hud_card[0]));
   CHECK(text(w.overlay_title) == "Fern");

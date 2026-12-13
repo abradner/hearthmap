@@ -304,7 +304,7 @@ void long_walk(hearthmap::ui::Worker* worker, bool present_table = false) {
     }
     tap_pin(8);
     run(200);
-    display.tap(20, 780);  // the scrim
+    display.tap(20, 780);  // the map, no pin near: the sidebar closes (D-083)
     (void)app.process_events();
     run(200);
 

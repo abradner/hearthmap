@@ -1639,7 +1639,7 @@ struct Screen::Impl {
     to.day_ticks = from.day_ticks;
   }
 
-  // Draws `h` into `g` when it differs from what `g` shows: once when an overlay with history
+  // Draws `h` into `g` when it differs from what `g` shows: once when a detail with history
   // opens, and again only when the graph changes (a bucket completes, a seed lands, a day
   // passes). Never animated (D-081). Returns whether the image is shown.
   bool draw_graph(Graph& g, const HistoryView& h) {
@@ -1693,7 +1693,7 @@ struct Screen::Impl {
     return history_value(h.role, h.low) + " to " + history_value(h.role, h.high) + extra;
   }
 
-  // A graph value (hundredths of the display unit) as the overlay prints it.
+  // A graph value (hundredths of the display unit) as the detail prints it.
   static std::string history_value(Role role, int hundredths) {
     if (role == Role::Moisture) return std::to_string((hundredths + 50) / 100) + "%";
     return format_value(role, hundredths / 100.0);
@@ -2487,8 +2487,9 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
     if (table != nullptr && table->frozen(d.slot)) {
-      // The open overlay touches it: it stays on the frame it shows, which is what the panel
-      // shows and what any LVGL repaint there draws. Nothing is pushed, drawn or checked.
+      // The open detail touches it (a safety net, D-083): it stays on the frame it shows, which is
+      // what the panel shows and what any LVGL repaint there draws. Nothing is pushed, drawn or
+      // checked.
       if (tally != nullptr) ++tally->frozen;
       continue;
     }
@@ -2519,7 +2520,7 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       if (reaches_into(impl_->w.detail, a)) {
         // The detail touches it: frozen on this frame, drawn once by LVGL so the panel shows
         // exactly what its descriptor holds (the player may have pushed a frame either side of
-        // it), then nothing until the overlay closes or something changes over it (D-082).
+        // it), then nothing until the detail closes or something changes over it (D-082).
         d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
         impl_->invalidate_own(d.image);
         table->freeze(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
@@ -2547,7 +2548,7 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
         continue;
       }
       if (why == PresentBlock::Covered && !moved) {
-        // Something other than the overlay is drawn over it: LVGL draws it with each frame,
+        // Something other than the detail is drawn over it: LVGL draws it with each frame,
         // checked again only once something changes there (PresentTable::refuse()).
         lv_area_t a;
         lv_obj_get_coords(d.image, &a);

@@ -1,9 +1,9 @@
 // screen.h — the LVGL object tree for one hearthmap screen, driven by core's ViewModel.
 //
 // Construction builds everything that depends only on the config (rooms, walls, labels, one
-// widget per pin, the HUD card pool, the overlay). update() then changes only what differs from
-// the previous update: it compares what each widget would show and touches LVGL only where that
-// changed. Nothing is rebuilt per update except the layer tabs, and those only when the set of
+// widget per pin, the HUD card pool, the detail panel). update() then changes only what differs
+// from the previous update: it compares what each widget would show and touches LVGL only where
+// that changed. Nothing is rebuilt per update except the layer tabs, and those only when the set of
 // enabled layers changes.
 //
 // The Screen draws; it does not decide (AGENTS.md principle 2). Its only inputs are the config,
@@ -151,16 +151,13 @@ struct ScreenWidgets {
   std::vector<lv_obj_t*> hud_percent;
   lv_obj_t* hud_more = nullptr;
   /// The selected pin's detail panel (D-083; "overlay" in the names below is its old name), in
-  /// the placement the config resolves to (detail_placement()): hidden while nothing is
-  /// selected. `detail` is what is shown and hidden: the card itself (the sidebar), or, for a
-  /// takeover config until the takeover fills the canvas, the scrim around a floating card.
+  /// the placement the config resolves to (detail_placement()): the sidebar's card in the HUD
+  /// column, or the takeover's over the whole canvas. Hidden while nothing is selected; never
+  /// over the visible map.
   lv_obj_t* detail = nullptr;
-  /// The floating card's scrim (takeover configs only, for now): card-sized and drawing nothing
-  /// itself; its click area reaches past every screen edge, so it takes every tap outside the
-  /// card (D-052). nullptr in the sidebar.
-  lv_obj_t* scrim = nullptr;
-  lv_obj_t* overlay_card = nullptr;  ///< the panel's opaque card
-  /// The sidebar's back pill ("‹  Thirsty plants" and the count): sends Touch::detail_close().
+  lv_obj_t* overlay_card = nullptr;  ///< the panel's opaque card (the same object as `detail`)
+  /// Its close control, sending Touch::detail_close(): the sidebar's back pill ("‹  Thirsty
+  /// plants" and the count) or the takeover's round cross, top right.
   lv_obj_t* detail_close = nullptr;
   lv_obj_t* detail_count = nullptr;  ///< the back pill's count; empty when nothing is thirsty
   lv_obj_t* overlay_title = nullptr;
@@ -255,7 +252,8 @@ class Screen {
     /// With a present table: pieces checked and admitted to it (counted in `presented` too,
     /// which then also counts frames of pieces already admitted, pushed by the player).
     std::uint32_t admitted = 0;
-    /// Frames of pieces the open overlay touches: neither presented nor invalidated, and the
+    /// Frames of pieces the open detail touches (none in normal operation since D-083: the
+    /// rule stays as a safety net): neither presented nor invalidated, and the
     /// piece's descriptor left on the frame it shows (PresentTable::freeze(), D-082).
     std::uint32_t frozen = 0;
     std::uint32_t batches = 0;  ///< batches planned, the last time membership changed

@@ -41,7 +41,7 @@ bool draws_itself(const lv_obj_t* o) {
 
 // A plain container that puts no pixels of its own on the screen: the base class (which draws
 // only its style), no style part that draws, and no event callback that could draw. Its children
-// are what count (the overlay's scrim, a box the size of the card and its hint, draws nothing).
+// are what count (the Screen's `base`, the container of the top bar, map and HUD, draws nothing).
 bool draws_nothing(lv_obj_t* o) {
   if (lv_obj_get_class(o) != &lv_obj_class || draws_itself(o)) return false;
   const std::uint32_t n = lv_obj_get_event_count(o);

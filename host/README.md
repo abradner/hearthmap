@@ -43,16 +43,18 @@ The default build needs no SDL and opens no window. There is no SDL target yet.
 | `thirsty-many` | thirsty-many | `--layer soil` |
 | `stale-sensors` | stale-sensors | |
 | `humid-bathroom` | humid-bathroom | `--layer humidity` |
-| `overlay-plant` | thirsty-many | `--layer soil --tap 580,119` (basil) |
-| `overlay-climate` | all-ok | `--tap 220,292` (living-room climate pin) |
+| `overlay-plant` | thirsty-many | `--layer soil --tap 580,119` (basil's detail in the sidebar, D-083; the names keep "overlay", the detail's old name) |
+| `overlay-climate` | all-ok | `--tap 220,292` (living-room climate pin, in the sidebar) |
 | `layer-temperature`, `layer-humidity`, `layer-air` | thirsty-many | `--layer ...` |
 | `layer-soil` | all-ok | `--layer soil` |
 | `rotated-90`, `rotated-180`, `rotated-270` | thirsty-many | `--layer soil`, on the example turned by `canvas.map_rotation` (D-080) |
 | `rotated-90-overlay-plant` | thirsty-many | `--layer soil --tap 604,526` (basil, where the turned map draws it) |
 | `history-week`, `history-gaps`, `history-single`, `history-watering` | the same names | `--layer soil --tap 580,119` (basil's sparkline, D-081: a full week; three days with two outages; one sample, so "No history yet"; a watering jump) |
 | `history-climate-week`, `-gaps`, `-flat`, `-single` | the same names | `--tap 220,292` (the living room's climate pin: temperature large, humidity small; a week, gaps, flat lines on the minimum span, one sample) |
-| `history-then-none` | history-week | `--tap 580,119 --tap 1200,780 --tap 220,292` (basil's graph, closed, then the living-room pin with no history: none of basil's labels left behind) |
+| `history-then-none` | history-week | `--tap 580,119 --tap 1100,106 --tap 220,292` (basil's graph, closed by the sidebar's back pill, then the living-room pin with no history: none of basil's labels left behind) |
 | `history-climate-week-humidity` | history-climate-week | `--layer humidity --tap 220,292` (the same pin on the humidity layer: humidity large, temperature small) |
+| `takeover-plant`, `takeover-climate` | history-week, history-climate-week | as `history-week` and `history-climate-week`, on the example with `detail.presentation` `takeover` (written at configure time): the detail over the whole canvas, its 728 px plots spreading 336 columns (D-083) |
+| `takeover-closed` | thirsty-many | `--layer soil --tap 580,119 --tap 1224,48` on the takeover config: opened, then closed by its cross; equal to `thirsty-many` |
 
 The rotated cases render configs CMake writes at configure time from `examples/flat/config.json`
 itself (`build/host/tests/rotated/flat-<deg>.json`), changing only `map_rotation` and

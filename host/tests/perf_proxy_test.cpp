@@ -485,7 +485,7 @@ TEST_CASE("perf proxy: what a tap costs to answer (informative)") {
       "perf proxy [tap answers]: open overlay %.0f kpx (largest refresh %.0f kpx, "
       "%.0f ms)\n",
       static_cast<double>(open) / 1000.0, static_cast<double>(largest) / 1000.0, ms);
-  display.tap(20, 780);  // the scrim
+  display.tap(20, 780);  // the map, no pin near: the sidebar closes (D-083)
   REQUIRE(app.process_events() == 1);
   const std::uint64_t close = answer_px(display, t, largest, ms);
   std::printf(

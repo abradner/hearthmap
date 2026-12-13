@@ -34,7 +34,7 @@ private configuration repository, never from this one (`AGENTS.md` §7).
 | Config file -> build | `components/hearthmap/__init__.py` | None: the operator's own file, in their private repo | Validated against the schema before codegen; core's `validate()` runs at boot, and before a flash through `hearthmap-render --check` (D-048). Photo ids are pattern-restricted so they cannot name a path outside `photos/` (R-003) |
 | Home Assistant -> device | ESPHome native API state subscriptions in `components/hearthmap` | ESPHome API encryption key, configured in the private device YAML, never here | Readings enter core as `Readings`; non-numeric states become `Unknown`. Values are re-stamped while connected (D-012, R-004) |
 | Device -> Home Assistant (history seed) | `components/hearthmap/history_seed.h`, sent from `hearthmap_component.cpp` through the native API | The same API connection, plus the device option "Allow the device to perform Home Assistant actions", which the operator turns on in Home Assistant (off for newly added devices; an older device entry with no stored choice counts as on, HA 2026.11.3 `esphome/const.py`) | One `recorder.get_statistics` per kept series at each connection, with a constant response template, for the config's own moisture, temperature and humidity entity ids only (plants first); the reply is parsed by a strict parser that delivers nothing unless every token is well formed, and seeds only buckets still empty (D-081, R-005). `history_seed: false` compiles it out |
-| Touch -> UI state | LVGL events -> `hearthmap::apply()` | Physical access to the panel | Read-only UI in v1: a tap opens or closes an overlay or switches a tab, and can change nothing in Home Assistant |
+| Touch -> UI state | LVGL events -> `hearthmap::route_touch()` -> `hearthmap::apply()` | Physical access to the panel | Read-only UI in v1: a tap selects a pin (its detail opens beside the map, or over the whole canvas as a takeover, D-083), closes it, or switches a tab, and can change nothing in Home Assistant |
 | Browser editor | `editor/`, static; GitHub Pages deploy is manual (`editor-pages.yml`) | Optional HA long-lived token typed into the page; opened config/photo/zip/calibration files | Token lives only in its password field, is read at fetch time and cleared after a successful fetch (R-002). Opened files are parsed and schema-checked, never executed; zips are unpacked in memory |
 | Host renderer CLI | `host/` (`hearthmap-render`) | Local files | Reads config and fixture JSON; writes PNG, or with `--check` only reports `validate()`'s issues |
 | Calibration tool | `tools/calibrate/` | HA token supplied at run time | Reads HA history; writes proposed ranges into a config for review |
@@ -98,10 +98,13 @@ private configuration repository, never from this one (`AGENTS.md` §7).
    on the bus at a time (the `BusLock`: every table write, every push, and LVGL's flush between
    `FLUSH_START` and `FLUSH_FINISH`); a piece is revoked before anything about it moves or its
    frames are freed, and by any LVGL invalidation touching it; the player re-checks the table's
-   generation under the lock before each push. A piece an open overlay reaches is frozen instead
-   of admitted (out of the table, its descriptor held on the frame the panel shows) until the
-   overlay closes or anything changes over it (D-082, "Covered pieces"); a frozen piece's frames
-   are freed only after the same revocation thaws it. Anything new that draws to the display outside
+   generation under the lock before each push. A piece an open detail panel reaches is frozen
+   instead of admitted (out of the table, its descriptor held on the frame the panel shows) until
+   it closes or anything changes over it (D-082, "Covered pieces"); a frozen piece's frames are
+   freed only after the same revocation thaws it. Since D-083 no detail reaches the map in normal
+   operation (the sidebar lies beside it; a takeover hides it): the rule is a safety net. While
+   a takeover is open the table is emptied, the pulse layer suspended and nothing is pushed;
+   closing resumes it at the clock's frame. Anything new that draws to the display outside
    LVGL's flush (a second presenter, a display lambda) must take the same lock (R-006).
 
 ## Risk register

@@ -55,7 +55,7 @@ struct PerfPresent {
   std::uint32_t admitted = 0;         ///< pieces checked and admitted to the table
   std::uint32_t batches = 0;          ///< batches planned, at the window's end
   std::uint32_t task_stack_free = 0;  ///< the presenter task's stack never used (0: no task)
-  /// Frames of pulse pieces frozen under an open overlay (D-082, "Covered pieces"): nothing was
+  /// Frames of pulse pieces frozen under an open detail (D-082, "Covered pieces"): nothing was
   /// pushed, drawn or checked for them. Appended last, after `stack free`.
   std::uint32_t frozen = 0;
 };

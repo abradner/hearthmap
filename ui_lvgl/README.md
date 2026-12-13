@@ -46,8 +46,11 @@ and passes a `SourceStatus` (D-046, D-047).
   point, a tab, a HUD card, the detail's close control or its body) and core's `route_touch()`
   says which event that is, if any (`docs/decisions.md` D-013 as amended by D-083); on the map,
   core's `hit_test()` decides what was hit. With the detail open as the sidebar the map, tabs
-  and back pill all answer; a takeover config's detail floats in a card over the map for now,
-  its scrim taking every tap outside the card (D-052) as its close control.
+  and back pill all answer; open as a takeover, only its round close control does.
+- **The takeover** (D-083). The detail over the whole canvas, in two columns from 960 x 560 up
+  (one below). While it is open the top bar, map and HUD (`ScreenWidgets::base`) are hidden, the
+  present table is emptied and the pulse layer suspended: nothing under it is drawn, checked,
+  pushed, captured or built. Closing resumes the pulses at the frame the clock says.
 - **The detail panel** (D-083, `include/hearthmap/ui/detail_layout.h`). One content builder,
   laid out by `layout_detail()` for its placement: the sidebar, a 344 x 720 card in the HUD
   column's 360 px (at 1280 x 800) in place of the thirsty list, which comes back when it closes;

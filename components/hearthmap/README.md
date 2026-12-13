@@ -50,8 +50,9 @@ A full example device is `examples/flat/esphome/flat-panel.yaml`.
    `schema/test_schema.py` through it and compare its verdicts with `jsonschema`'s.
 2. **Photos**: every photo id a pin names must exist as `<photos>/<id>.png`, or the build fails
    (the editor exports the folder with the config, so a missing file is a broken export). Each is
-   centre-cropped, flattened onto the plant disc colour, resized to **128 x 128** (the overlay
-   disc), 52 x 52 (HUD card) and 44 x 44 (pin), each stored as RGB565 little-endian
+   centre-cropped, flattened onto the plant disc colour, resized to **128 x 128** (the detail's
+   disc in a wide takeover; the sidebar's 96 px disc is cut from it on the panel, once per photo,
+   D-083), 52 x 52 (HUD card) and 44 x 44 (pin), each stored as RGB565 little-endian
    (`LV_COLOR_FORMAT_RGB565`), about 41 KiB per photo in flash. The panel's LVGL cannot scale
    RGB565 images (D-039), so ui_lvgl takes each size through `ImageProvider::plant_photo_sized()`
    and draws it unscaled. Plant pins with no photo id get ui_lvgl's own placeholder leaf.
@@ -100,7 +101,7 @@ config is proven to be refused, and the example proven to load.
   - **`stale_after_s` applies only while Home Assistant is disconnected.** While connected every
     value is "confirmed" each rebuild, so it never ages. A probe that dies without Home Assistant
     marking it `unavailable` keeps its last value and looks fresh (issue 11).
-  - The detail overlay shows **no "seen N min ago"** while connected (it would always read "just
+  - The detail shows **no "seen N min ago"** while connected (it would always read "just
     now"), only the room. While disconnected it shows the honest time since the last confirmation.
 - **Offline**: while that connection is down, the top bar shows "Offline" in the warn colour in
   place of the house summary; it clears on reconnect. A change of connection state redraws at
@@ -121,7 +122,7 @@ config is proven to be refused, and the example proven to load.
   - view (D-047): on a state change (at most every `min_redraw_interval`), at least every
     `refresh_interval`, on a change of connection state, and in the same `loop()` call as a
     touch: core's view model and the screen update, a few milliseconds. Pins, values, the HUD,
-    the tabs and the overlay always show the latest readings and the latest tap, even while a
+    the tabs and the detail always show the latest readings and the latest tap, even while a
     heat image is being rebuilt;
   - heat image (D-047): rebuilt in the rest of each slice, one heat-field row per step, then
     eight image rows per step into a back buffer, swapped in whole when complete. A rebuild
@@ -136,11 +137,11 @@ config is proven to be refused, and the example proven to load.
 - LVGL's image cache is off in ESPHome's build (`LV_CACHE_DEF_SIZE` 0), so pointing the heat
   image descriptor at the other buffer is enough for LVGL to draw the new pixels.
 
-## History (the overlay's graphs, D-081)
+## History (the detail's graphs, D-081)
 
 Each plant and soil pin keeps 7 days of moisture, and each temperature or humidity pin 7 days of
 temperature and of humidity (where it binds them), in 30-minute buckets (core's `history.h`), one
-two bytes a bucket, all in one PSRAM block (674 B a series: 31,004 B for 46). The pin's overlay draws
+two bytes a bucket, all in one PSRAM block (674 B a series: 31,004 B for 46). The pin's detail draws
 them as graphs: a plant's moisture over its happy band; a climate pin's quantity for the layer
 being looked at, large, and its other quantity small below. Two sources fill them:
 
@@ -152,7 +153,7 @@ being looked at, large, and its other quantity small below. Two sources fill the
   connection's seed to fill. This holds only when Home Assistant is the panel's one native-API
   client subscribed to states: with another such client connected, an outage is not seen and is
   recorded flat (D-046, D-081). A series needs two completed buckets (about an hour) before its graph appears; until then
-  the overlay says "No history yet".
+  the detail says "No history yet".
 - **Seeded from Home Assistant** (`history_seed: true`, the default): 15 s after each API
   connection the panel asks Home Assistant's recorder, one series at a time (every plant first,
   then the climate pins), for the past week of hourly means (`recorder.get_statistics`, with a response template that shrinks the answer to a
@@ -242,9 +243,9 @@ worded by ui_lvgl's `summary_text()`, the same path as the host (D-049).
 | Pulse sprites (D-053): every frame, capture and table of every pulse, within `sprite_memory_share` percent (default 75, 50..90) of the PSRAM left past a 6 MiB reserve and the bake, at least 256 KiB (logged as `boot: N KiB for pulse sprites (P% of ...)`) | as used | PSRAM (memory port) |
 | `HeatRasterizer` working set (per-pixel room index + tables) | about 643,000 B | PSRAM (memory port) |
 | History samples (D-081): 674 B per series (337 two-byte buckets; each plant's moisture, each climate pin's temperature and humidity), one block | 31,004 B for 46 series | PSRAM only (`psram_memory()`, whatever `ui_storage` says) |
-| History bookkeeping: one 80 B record per series, the two graphs' 520 columns (2 x 1,040 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |
-| Overlay graph images, 536 x 192 and 536 x 56 RGB565 | 205,824 B + 60,032 B, when first shown | PSRAM (memory port) |
-| Overlay sparkline image, 584 x 72 RGB565, taken the first time a history is shown | 85,264 B | PSRAM (memory port) |
+| History bookkeeping: one 80 B record per series, the two graphs' columns (`Screen::history_columns()`: 312 in the sidebar, 336 in a takeover; 2 x 624 B or 2 x 672 B), 12 B per seed target | about 6.2 KiB for 46 series, once at boot | internal (core's containers, D-064) |
+| Detail graph images (D-083), RGB565, sized for the tallest shape: sidebar 328 x 392 and 328 x 128; wide takeover 744 wide, as tall as the canvas leaves | sidebar 257,152 B + 83,968 B, when first shown | PSRAM (memory port) |
+| Detail disc photo, the sidebar's 96 px cut from the 128 px photo, once per plant opened | 18,432 B each | PSRAM (memory port) |
 | Presenter rotation buffer (`present: true` only, D-058) | 32,768 B | internal, DMA-capable, on purpose |
 | Presenter task stack (`present: true` on two cores, D-082) | 8,192 B | internal, taken only above the RAM floor plus margin |
 | Present table and the player's copy of it (`present: true`, D-082): a few dozen bytes per tile piece | about 20 KiB at 30 pulsing pins | PSRAM (memory port) |
@@ -505,8 +506,11 @@ perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, 11204 kpx, 
   the presenter refused, pushes abandoned because the table changed mid-tick), then `admitted A,
   batches B, stack free N B` (pieces checked and admitted in the window, batches planned, and
   the presenter task's stack never touched; 0 without the task), then `frozen Z` (frames of
-  pulse pieces an open overlay touches, frozen on the frame they show: nothing pushed, drawn or
-  checked for them, D-082 "Covered pieces"; 0 with no overlay open). `checks` then counts
+  pulse pieces an open detail panel touches, frozen on the frame they show: nothing pushed,
+  drawn or checked for them, D-082 "Covered pieces"). Since D-083 the detail never covers the
+  map, so `frozen` should read 0 always; anything else is a bug to report. While a takeover is
+  open `player` keeps ticking with 0 frames, `checks` and `admitted` are 0, and `frames` (the
+  pulse clock) stops. `checks` then counts
   admissions and refusals, not frames.
 
 First reading (c182d6b, real config of the panel-sized shape, temperature layer, nobody

@@ -963,7 +963,7 @@ constexpr uint32_t kHistoryObserveMs = 60000;
 // PSRAM, never internal
 // RAM: an earlier build exhausted internal RAM with many sub-16 KiB buffers and killed the hosted
 // Wi-Fi link (D-063, D-064). psram_memory() refuses rather than fall back, whatever `ui_storage`
-// says. Without the block the panel runs on with no history (the overlay says "No history yet").
+// says. Without the block the panel runs on with no history (the detail says "No history yet").
 // Seed targets follow the same order, so plants are asked for first.
 void HearthmapComponent::start_history_() {
   const hm::Config& config = this->pipeline_->config();
@@ -1158,7 +1158,7 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
     this->seed_buckets_ += static_cast<uint32_t>(buckets);
     ESP_LOGD(TAG, "history: %s: %u hours, %u buckets filled", entity, static_cast<unsigned>(p.rows),
              static_cast<unsigned>(buckets));
-    this->dirty_ = true;  // the open overlay's sparkline may have changed
+    this->dirty_ = true;  // the open detail's graphs may have changed
   }
 }
 #endif

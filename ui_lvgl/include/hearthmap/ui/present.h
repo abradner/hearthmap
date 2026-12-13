@@ -45,8 +45,9 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc);
 /// Whether `root`'s tree draws anywhere in `area` (display px), by present_check()'s own test:
 /// `root` or any shown object under it reaches into the area, at its area grown by its extra
 /// draw size, or is transformed; a plain container that draws nothing of its own counts by its
-/// children only. False when `root` is hidden. For the Screen's overlay: a pulse
-/// piece it reaches is frozen while it is open (D-082, "Covered pieces"). Updates the layout.
+/// children only. False when `root` is hidden. For the Screen's detail panel: a pulse piece it
+/// reaches is frozen while it is open (D-082, "Covered pieces"; a safety net since D-083, when
+/// the detail stopped covering the map). Updates the layout.
 bool reaches_into(lv_obj_t* root, const lv_area_t& area);
 
 enum class TileShown : std::uint8_t { Presented, Invalidated };

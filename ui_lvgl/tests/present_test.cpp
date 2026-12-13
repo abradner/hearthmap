@@ -291,8 +291,8 @@ TEST_CASE("present: not while a screen-load animation is running") {
 }
 
 TEST_CASE("present: an empty box over the tile draws nothing and blocks nothing; its children do") {
-  // The overlay's scrim is such a box, the size of the card and its hint: only what it holds
-  // puts pixels on the screen.
+  // The Screen's `base` (top bar, map and HUD) is such a box: only what it holds puts pixels on
+  // the screen.
   host::HeadlessDisplay d(200, 120);
   clean(d);
   Tile t(d.screen(), 30, 20);

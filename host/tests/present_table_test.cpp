@@ -170,8 +170,8 @@ TEST_CASE("present table: plant rows, 18 rings, checked once and pushed by the c
 }
 
 TEST_CASE("present table: a tap's overlay over admitted pieces is never pushed over") {
-  // The overlay card opens over most of the top row's tiles: the invalidation that draws it
-  // revokes every piece under it before LVGL's refresh, so no ring frame lands on the card.
+  // The detail opens (the sidebar, beside the map, D-083); whatever its opening invalidates
+  // revokes every piece under it before LVGL's refresh, so no ring frame lands on it.
   for (std::size_t batch_px : {std::size_t{0}, std::size_t{128 * 128}}) {
     CAPTURE(batch_px);
     const RunResult r = run(batch_px, 3.0, 1504);
@@ -499,7 +499,7 @@ struct CardRun {
   ui::PulseCounters pulses;
   Phase opening;  ///< 1008 ms (the tap) to 1200 ms
   Phase steady;   ///< 1200 ms to 3008 ms, the card open
-  Phase closing;  ///< 3008 ms (the tap outside) to 3600 ms
+  Phase closing;  ///< 3008 ms (the back pill) to 3600 ms
   std::size_t rings_under_card = 0;
   std::size_t clear_pieces = 0;     ///< pieces admitted (clear of the overlay) at the end of steady
   double clear_rate = 0;            ///< the frames a second those pieces animate at, all together
@@ -709,7 +709,12 @@ void print_phase(const char* name, const Phase& p) {
 
 }  // namespace
 
-TEST_CASE("present table: an open card over pulsing rings costs no work per frame, at /1") {
+TEST_CASE(
+    "present table: the safety net: a detail forced over pulsing rings costs no work per frame, at "
+    "/1") {
+  // Nothing in normal operation puts the detail over the map since D-083 (the sidebar and
+  // takeover tests below assert it: nothing frozen); the freeze rule is kept as the safety net,
+  // and this test moves the sidebar's card over the top row itself to keep the rule working.
   // On the panel (a8c7663, a card held open over pulsing plants, sprites at /1) the main loop
   // ran at a sixth of its idle rate: LVGL refreshed about ten times a second at ~50 ms each (a
   // refresh inside the card re-renders its text and graph), and each refresh revoked pieces that
@@ -764,8 +769,8 @@ TEST_CASE("present table: an open card over pulsing rings costs no work per fram
 }
 
 TEST_CASE(
-    "present table: with a card open over pulsing rings, and as it closes, the panel equals "
-    "LVGL's render at every step, at /1 and /4, alone and batched") {
+    "present table: the safety net: with a detail forced over pulsing rings, and as it closes, the "
+    "panel equals LVGL's render at every step, at /1 and /4, alone and batched") {
   for (const bool full : {true, false}) {
     for (const std::size_t batch_px : {std::size_t{0}, std::size_t{128 * 128}}) {
       CAPTURE(full);
@@ -788,12 +793,12 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "present table: pieces only an overlay's draw margin reaches, past its box, are frozen while "
-    "it is open and thawed when it closes") {
-  // The overlay's own invalidations (opening, closing) cover its box. A draw margin past the box
-  // (here the hint pill's outline, moved to just above the second row) reaches pieces those
-  // invalidations never meet: opening must still stop their pushes, and closing must still thaw
-  // them. The pixels must hold at every step meanwhile.
+    "present table: the safety net: pieces only a detail's draw margin reaches, past its box, are "
+    "frozen while it is open and thawed when it closes") {
+  // The detail's own invalidations (opening, closing) cover its box. A draw margin past the box
+  // (here its back pill's outline, the card forced just right of the fourth plant's ring)
+  // reaches pieces those invalidations never meet: opening must still stop their pushes, and
+  // closing must still thaw them. The pixels must hold at every step meanwhile.
   for (const bool compare : {false, true}) {
     CAPTURE(compare);
     const CardRun r = card_over_rings(kFullRateMemory, 0, compare, true);

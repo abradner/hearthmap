@@ -41,11 +41,7 @@ inline constexpr std::uint32_t kStale = 0x6B7280;
 inline constexpr std::uint32_t kLeaf = 0x3FA56B;
 inline constexpr std::uint32_t kLeafStale = 0x4B5563;
 
-// Overlay
-/// The spec's scrim behind the detail card. Not drawn on the panel since D-052 (a full-screen
-/// blend cost a long refresh each way); kept as the spec's value.
-inline constexpr std::uint32_t kScrim = 0x050709;
-inline constexpr std::uint8_t kScrimOpa = 184;      ///< 0.72 * 255, rounded.
+// The detail panel. (The spec's scrim, 0x050709 at 72 %, went with the floating card: D-083.)
 inline constexpr std::uint8_t kHappyRangeOpa = 89;  ///< 0.35 * 255, rounded.
 /// The history graphs' band edges (dry and wet), stronger than the band so they read (D-081).
 inline constexpr std::uint8_t kBandEdgeOpa = 178;  ///< 0.7 * 255, rounded.
