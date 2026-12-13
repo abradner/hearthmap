@@ -2695,6 +2695,7 @@ PulseCounters Screen::pulse_counters() const {
   c.ring_unit_px = s.ring_unit_px;
   c.ring_pieces = s.ring_pieces;
   c.ring_slivers = s.ring_slivers;
+  c.crowded_pieces = s.crowded_pieces;
   return c;
 }
 

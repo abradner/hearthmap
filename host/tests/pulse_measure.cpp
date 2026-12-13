@@ -389,8 +389,8 @@ int main(int argc, char** argv) {
     }
     const double secs = (end - warm) / 1000.0;
     const ui::PulseCounters pc = papp.screen().pulse_counters();
-    std::printf("cut on soil: %zu pieces, %zu with a side of 8 px or less\n", pc.ring_pieces,
-                pc.ring_slivers);
+    std::printf("cut on soil: %zu pieces, %zu with a side of 8 px or less; %zu crowded\n",
+                pc.ring_pieces, pc.ring_slivers, pc.crowded_pieces);
     std::printf("player at rate3 %u: %.0f pushes/s, %.2f Mpx/s, %u admitted, %u batches\n",
                 pc.frame_rate3, static_cast<double>(pres.pushes - p0) / secs,
                 static_cast<double>(pres.px - px0) / secs / 1e6, tally.admitted, tally.batches);

@@ -399,6 +399,7 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
             ++room_pieces[k];
           }
         }
+        if (near > kMaxComposed || rooms > kMaxComposed) ++crowded_;
         p.cover.reserve(std::max(p.cover.capacity(), cp.cover.size()));
         p.current.reserve(std::max(p.current.capacity(), cp.cover.size()));
         p.near.reserve(std::max(p.near.capacity(), near));
@@ -876,12 +877,13 @@ std::size_t PulseLayer::need_at(std::uint32_t rate3, bool with_rooms) const {
     if (!piece_live(p)) continue;
     // The tables plan_piece() allocates: every pulsing ring whose reach meets the piece, and
     // every pulsing room some stroke of which reaches it.
-    std::size_t tables = 0;
-    for (std::size_t j : p.near) tables += (rings_[j].on && rings_[j].allocated) ? 1U : 0U;
+    std::size_t ring_tables = 0, room_tables = 0;
+    for (std::size_t j : p.near) ring_tables += (rings_[j].on && rings_[j].allocated) ? 1U : 0U;
     for (std::size_t k : p.rooms_near) {
-      tables += (rooms_[k].on && rooms_[k].allocated) ? 1U : 0U;
+      room_tables += (rooms_[k].on && rooms_[k].allocated) ? 1U : 0U;
     }
-    add(p.t, true, tables);
+    // planned() lists at most kMaxComposed of each.
+    add(p.t, true, std::min(ring_tables, kMaxComposed) + std::min(room_tables, kMaxComposed));
   }
   if (with_rooms) {
     for (const Cell& c : cells_) {
@@ -1283,23 +1285,32 @@ bool PulseLayer::planned(const lv_area_t& area, std::size_t top,
                          const BulkVector<std::size_t>& rooms_near, RingFn&& ring,
                          RoomFn&& room) const {
   auto pulsing = [this](std::size_t j) { return rings_[j].on && rings_[j].allocated; };
+  // At most kMaxComposed of each (compose_frame()'s layers): the rest are not planned, so no
+  // table is held for a pulse no frame draws (D-085; PulseStats::crowded_pieces counts the units
+  // where that can happen).
+  std::size_t rings = 0, rooms = 0;
   bool top_first = false;
   if (top < rings_.size() && pulsing(top)) {
     const lv_area_t reach = ring_reach(rings_[top].cx, rings_[top].cy);
     if (intersects(reach, area)) {
       top_first = true;
+      ++rings;
       if (!ring(top, reach)) return false;
     }
   }
   for (std::size_t j : near) {
+    if (rings >= kMaxComposed) break;
     if ((top_first && j == top) || !pulsing(j)) continue;
     const lv_area_t reach = ring_reach(rings_[j].cx, rings_[j].cy);
     if (!intersects(reach, area)) continue;
+    ++rings;
     if (!ring(j, reach)) return false;
   }
   for (std::size_t k : rooms_near) {
+    if (rooms >= kMaxComposed) break;
     const Room& r = rooms_[k];
     if (!r.on || !r.allocated || !intersects(r.extent, area) || !reaches(r, area)) continue;
+    ++rooms;
     if (!room(k)) return false;
   }
   return true;
@@ -1698,18 +1709,18 @@ void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32
                                std::uint16_t* out) const {
   const std::uint32_t t_ms = (k * frame_ms + kCycleMs - in.phase_ms % kCycleMs) % kCycleMs;
   const std::uint16_t dark = rgb565(theme::kBackground);
-  Overlay overlays[32];
-  RingLayer layers[32];
+  Overlay overlays[2 * kMaxComposed];
+  RingLayer layers[2 * kMaxComposed];
   std::size_t no = 0, nr = 0;
   for (const RoomRef& ref : *in.rooms) {
-    if (no + 2 > 32) break;
+    if (no + 2 > 2 * kMaxComposed) break;
     const std::uint8_t opa = room_opa_at(ref.room, t_ms);
     overlays[no++] = Overlay{ref.halo.data(), opa_lut(halo_opa(opa)), dark, ref.box};
     overlays[no++] = Overlay{ref.coverage.data(), opa_lut(opa), ref.colour, ref.box};
   }
   const std::uint16_t danger = rgb565(theme::kDanger);
   for (const RingRef& ref : *in.rings) {
-    if (nr + 2 > 32) break;
+    if (nr + 2 > 2 * kMaxComposed) break;
     const auto f = static_cast<std::size_t>(ring_frame_at(ref.ring, t_ms));
     // A dark keyline, then the ring: it reads on a red room as well as on neutral heat.
     layers[nr++] =
@@ -2419,6 +2430,7 @@ PulseStats PulseLayer::stats() const {
   for (std::size_t k = 0; k < kRateLadder3.size(); ++k)
     s.need_bytes[k] = need_at(kRateLadder3[k], true);
   s.budget_bytes = budget_.memory_bytes;
+  s.crowded_pieces = crowded_;
   s.pending = pending();
   s.paused = paused_;
   for (std::size_t i = 0; i < rings_.size(); ++i) {

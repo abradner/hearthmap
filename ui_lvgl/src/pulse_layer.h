@@ -87,6 +87,10 @@ struct PulseStats {
   std::size_t ring_unit_px = 0;      ///< their pixels
   std::size_t ring_pieces = 0;       ///< pieces in the cut of the shown layer (D-085)
   std::size_t ring_slivers = 0;      ///< of those, pieces with a side of kTileAlign px or less
+  /// Pieces (of any layer's cut) more than PulseLayer::kMaxComposed rings, or rooms, can reach:
+  /// with all of them pulsing, the piece draws the top ring and the next ones in config order up
+  /// to the limit, which the per-tile layer did not do the same way (D-085). Fixed per config.
+  std::size_t crowded_pieces = 0;
 };
 
 /// One ring piece as the layer holds it now (PulseLayer::piece_view(), for tests and tools).
@@ -122,6 +126,9 @@ class PulseLayer {
   /// The outline grid's cell, px (a multiple of theme::kTileAlign): every outline tile lies
   /// inside one cell, so within the 128 x 128 a presenter accepts.
   static constexpr std::int32_t kCellPx = 64;
+  /// Rings, and rooms, one unit composes at most (a keyline and a stroke each, in 32 layers):
+  /// planned() lists no more, so no table is held for a pulse no frame would draw.
+  static constexpr std::size_t kMaxComposed = 16;
 
   /// `map` is the map container at `map_origin` (screen px) of `map_size`. `pins` are the pin
   /// containers, hidden while the scene under a piece is captured. Sprites are created above
@@ -600,7 +607,8 @@ class PulseLayer {
   std::size_t piece_n_ = 0;       ///< pieces in the shown layer's cut
   BulkVector<BulkVector<CutPiece>> cuts_;  ///< per layer, fixed at construction
   BulkVector<std::uint8_t> pin_layers_;
-  std::size_t layer_ = 0;  ///< the cut laid out now
+  std::size_t layer_ = 0;    ///< the cut laid out now
+  std::size_t crowded_ = 0;  ///< PulseStats::crowded_pieces
   BulkVector<Room> rooms_;
   BulkVector<Cell> cells_;
   std::vector<lv_obj_t*> ring_marker_;

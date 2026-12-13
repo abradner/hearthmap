@@ -15,6 +15,7 @@
 #include "headless.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
+#include "hearthmap/ui/worker.h"
 #include "pulse_layer.h"
 
 using namespace hearthmap;
@@ -91,7 +92,8 @@ struct Fixture {
   std::unique_ptr<PulseLayer> layer;
 
   Fixture(const Scene& s, std::size_t memory, std::uint32_t min_divisor = 1,
-          std::uint32_t max_invalidations = PulseLayer::kMaxInvalidationsPerTick) {
+          std::uint32_t max_invalidations = PulseLayer::kMaxInvalidationsPerTick,
+          Worker* worker = nullptr) {
     map = lv_obj_create(display.screen());
     lv_obj_remove_style_all(map);
     lv_obj_set_pos(map, kMapAt.x, kMapAt.y);
@@ -110,6 +112,7 @@ struct Fixture {
     b.memory_bytes = memory;
     b.min_divisor = min_divisor;
     b.max_invalidations = max_invalidations;
+    b.worker = worker;
     layer = std::make_unique<PulseLayer>(map, kMapAt, kMapSize, s.rooms, s.pins, pins, b,
                                          cpu_sprite_composer(), s.layers);
     lv_obj_update_layout(display.screen());
@@ -848,4 +851,120 @@ TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece 
     // matches the clock at once; taking turns, within the ticks the groups need to go round.
     CHECK(worst_lag <= (cap >= 11U ? 0U : 2U));
   }
+}
+
+namespace {
+/// A threaded worker whose "thread" is the test: a job runs only at run_all().
+class ManualWorker final : public Worker {
+ public:
+  ManualWorker() : Worker(true, nullptr, 0) {}
+  void run_all() { run_pending(); }
+};
+}  // namespace
+
+TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the need, bounded") {
+  // need_at() counts live pieces. A rebuild out on a threaded worker for a piece that stops
+  // being live (the only ring holding it stops) is cancelled, but the worker holds its captures,
+  // tables and new set until it is polled back: for that window the layer holds more than the
+  // need, by at most that one job (its piece's captures, set and tables). Measured by the layer
+  // and by the memory port; afterwards the layer is back within the need.
+  CountingMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    ManualWorker worker;
+    // Two overlapping rings (pieces smaller than a tile) and a third alone (one whole tile, the
+    // largest piece): the third's rebuild is the job, and once it stops the need's largest set
+    // and tables are the other two's, smaller.
+    Scene s = two_rings();
+    s.pins.push_back(lv_point_t{520, 380});
+    s.rings_on = {0, 1, 3};
+    Fixture f(s, kMuch, 1, PulseLayer::kMaxInvalidationsPerTick, &worker);
+    const std::size_t idle = f.stats().tile_bytes;
+    const std::size_t held0 = mem.held;
+    for (std::size_t r : s.rings_on) f.layer->set_ring(r, true);
+    for (int i = 0; i < 100000 && f.layer->prepare_step(); ++i) worker.run_all();
+    REQUIRE(f.stats().rings_shown == s.rings_on.size());
+    std::size_t own = f.layer->piece_count();  // the largest piece only ring 3's tile holds
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      if (v.cover.size() != 1U || v.cover[0] != 3U) continue;
+      const lv_area_t best =
+          own == f.layer->piece_count() ? lv_area_t{0, 0, -1, -1} : f.layer->piece_view(own).area;
+      if (own == f.layer->piece_count() || lv_area_get_size(&v.area) > lv_area_get_size(&best)) {
+        own = i;
+      }
+    }
+    REQUIRE(own < f.layer->piece_count());
+    const PulsePieceView v = f.layer->piece_view(own);
+    std::size_t tables = 0;
+    for (std::size_t j : v.near) tables += contains(s.rings_on, j) ? 1U : 0U;
+    const auto px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t job_bytes = px * 4U + (px * 48U + 32U + w) * 2U + px * 2U * tables;
+    // Its rebuild goes out (two captures, then the job) and stays out.
+    f.recolour();
+    f.layer->mark_dirty(v.area);
+    REQUIRE(f.layer->prepare_step());
+    REQUIRE(f.layer->prepare_step());
+    REQUIRE(worker.busy(WorkLane::Sprites));
+    // Ring 3 stops: the piece is no longer live and is released; the job is cancelled, still out.
+    f.layer->set_ring(3, false);
+    REQUIRE(worker.busy(WorkLane::Sprites));
+    PulseStats st = f.stats();
+    const std::size_t need = st.need_bytes[0];
+    CHECK(mem.held - held0 == st.tile_bytes - idle);
+    MESSAGE("held " << st.tile_bytes << ", need " << need << ", the job " << job_bytes);
+    CHECK(st.tile_bytes > need);               // the window exists
+    CHECK(st.tile_bytes - need <= job_bytes);  // and is one job at most
+    // Polled back: it is freed, and the layer is within the need again.
+    worker.run_all();
+    for (int i = 0; i < 100000 && f.layer->prepare_step(); ++i) worker.run_all();
+    st = f.stats();
+    CHECK(st.tile_bytes <= st.need_bytes[0]);
+    CHECK(mem.held - held0 == st.tile_bytes - idle);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("ring pieces: more rings than a piece composes are counted and hold no table") {
+  // Eighteen pins within one ring's reach of each other: some pieces are reachable by more than
+  // kMaxComposed rings. The layer says so (crowded_pieces), plans and holds tables for at most
+  // kMaxComposed per piece, and the need is still the measured peak of a rebuild.
+  CountingMemory mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    Scene s;
+    for (int i = 0; i < 18; ++i) {
+      s.pins.push_back(lv_point_t{300 + 12 * (i % 6), 200 + 14 * (i / 6)});
+      s.rings_on.push_back(static_cast<std::size_t>(i));
+    }
+    const std::array<std::size_t, 5> need = needs(s);
+    Fixture f(s, need[0]);
+    CHECK(f.stats().crowded_pieces > 0U);
+    const std::size_t idle = f.stats().tile_bytes;
+    const std::size_t held0 = mem.held;
+    f.start(s);
+    PulseStats st = f.stats();
+    REQUIRE(st.rings_shown == 18U);
+    REQUIRE(st.frame_rate3 == 3U);
+    f.recolour();
+    f.layer->mark_all_dirty(false);
+    std::size_t peak = 0, peak_held = 0;
+    bool more = true;
+    while (more) {
+      more = f.layer->prepare_step();
+      peak = std::max(peak, f.stats().tile_bytes);
+      peak_held = std::max(peak_held, mem.held - held0);
+    }
+    st = f.stats();
+    CHECK(peak == st.need_bytes[0]);
+    CHECK(peak_held == peak - idle);
+    const char* why = "";
+    const bool ok = f.layer->verify_shown(&why);
+    INFO(why);
+    CHECK(ok);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+  Fixture g(dense_row(), kMuch);  // the control: six rings reach no piece more than 16 times
+  CHECK(g.stats().crowded_pieces == 0U);
 }

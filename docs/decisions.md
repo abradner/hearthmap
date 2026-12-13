@@ -2310,8 +2310,13 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   no pixels at small N (only a piece's 32 guard words and padding row per set, and more, smaller
   pushes, below). A piece no pulsing ring holds is freed.
 - **Composition is the per-tile layer's, pixel for pixel, while at most 16 rings reach a
-  piece** (compose takes 32 ring layers, a keyline and a ring each; past 16 the piece and the old
-  tile would each drop a different subset, below). A piece composes from captures of its
+  piece** (`kMaxComposed`: compose takes 32 layers, a keyline and a stroke each, and the same for
+  rooms). Past that, a piece draws its top ring and the next ones in config order up to 16, and
+  holds tables for no more (`planned()` lists none past the limit, and `need_at()` counts the
+  same); the per-tile layer allocated a table for every ring reaching its tile and drew the first
+  16 of its own list, so the two can differ in such a piece. It takes 17 pins within one ring's
+  reach (about 58 px) of a piece; `PulseStats::crowded_pieces` counts, per config, the pieces where
+  it can happen (none on the example or `plant_rows()`). A piece composes from captures of its
   own area (D-053's two renders, through the same `render_area()`), with the rings whose reach
   meets it in the order the tile on top there composed them: the last pulsing ring whose tile
   holds the piece first, then the others in config order, the pulsing rooms reaching it under
@@ -2371,7 +2376,13 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
   waits).
 - **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
   one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
-  per pulsing room reaching it): the peak of a rebuild, exactly. Jobs, the worker hand-off,
+  per pulsing room reaching it, at most 16 of each): the peak of a rebuild, exactly, with one
+  bounded exception. A rebuild out on a threaded worker for a piece that stops being live (the
+  only ring holding it stops) is cancelled, but the worker holds its captures, tables and new set
+  until the main loop polls it back (within one of the worker's steps): for that window
+  `bytes_in_use()` can pass `need_at()` by at most that one job's bytes, and only on a threaded
+  worker (inline, the cancel collects it at once). Not counted in the need: it would charge every
+  step of the ladder for a window one step long. Jobs, the worker hand-off,
   `verify_shown()` and the canaries are D-069's and D-053's, with the piece as the unit;
   `verify_shown()` also checks that a shown piece belongs to a shown ring's tile and that a shown
   ring's tile has no piece hidden.
@@ -2437,7 +2448,10 @@ layer printed (`host/tests/pulse_frames/`, from d23597d's ui_lvgl): neither lean
 planning code (a review found the first version picked its tile through it, so `top_ring()`
 returning the first pulsing ring of a cover passed every test; both are red on that now); `need_at()` equals the peak the layer and the memory port measure through
 a full rebuild, for 1 to 6 rings of the dense row at every step; the dense row's bytes at /2 are
-pinned and equal the per-piece sum over the union; a ring stopping and starting rebuilds exactly
+pinned and equal the per-piece sum over the union; the threaded window above is measured with a
+manual worker (held 3.81 MB against a need of 2.69, within the job's 1.57) and the layer is
+within the need once it is polled back; 18 pins in a cluster are counted as crowded and the
+need is still the measured peak (red when `planned()` lists past the limit); a ring stopping and starting rebuilds exactly
 the pieces it reaches and frees exactly those only its tile held, with nothing else captured, and
 stays hidden until every piece shows it; a ring left waiting for memory captures nothing.
 `host/tests/present_table_test.cpp` "plant rows: every ring pixel's frames are stored once"

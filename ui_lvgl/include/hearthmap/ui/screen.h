@@ -127,6 +127,7 @@ struct PulseCounters {
   std::size_t ring_unit_px = 0;      ///< and their pixels
   std::size_t ring_pieces = 0;       ///< ring pieces in the shown layer's cut (D-085)
   std::size_t ring_slivers = 0;      ///< of those, with a side of 8 px or less
+  std::size_t crowded_pieces = 0;    ///< pieces more rings or rooms can reach than one composes
 };
 
 /// Raw pointers to the widgets, for tests and for embedders that want to restyle. Owned by the
