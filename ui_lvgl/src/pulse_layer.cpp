@@ -2217,18 +2217,57 @@ bool PulseLayer::tile_reference(std::size_t ring, std::uint32_t t_ms,
   if (!render_under(area, true, full.data()) || !render_under(area, false, below.data())) {
     return false;
   }
-  // Every ring and room as a candidate: the per-tile layer asked each whether it reached the
-  // tile, as plan_area() does.
-  BulkVector<std::size_t> all_rings, all_rooms;
-  all_rings.reserve(rings_.size());
-  all_rooms.reserve(rooms_.size());
-  for (std::size_t j = 0; j < rings_.size(); ++j) all_rings.push_back(j);
-  for (std::size_t k = 0; k < rooms_.size(); ++k) all_rooms.push_back(k);
+  // The per-tile layer's own list (its plan_ring(), kept here word for word so the comparison
+  // does not lean on plan_area()): its own ring first, then every other pulsing ring whose reach
+  // meets the tile in config order; every pulsing room some stroke of which meets the tile.
   BulkVector<RingRef> refs;
   BulkVector<RoomRef> room_refs;
   refs.reserve(rings_.size());
   room_refs.reserve(rooms_.size());
-  if (!plan_area(area, ring, all_rings, all_rooms, refs, room_refs)) return false;
+  for (std::size_t n = 0; n < rings_.size(); ++n) {
+    const std::size_t j = n == 0 ? ring : (n <= ring ? n - 1 : n);
+    const Ring& o = rings_[j];
+    if (!o.on || !o.allocated) continue;
+    const lv_area_t reach{
+        static_cast<std::int32_t>(o.cx) - kRingReach, static_cast<std::int32_t>(o.cy) - kRingReach,
+        static_cast<std::int32_t>(o.cx) + kRingReach, static_cast<std::int32_t>(o.cy) + kRingReach};
+    if (!intersects(reach, area)) continue;
+    RingRef ref;
+    ref.ring = j;
+    ref.box = local_box(reach, area);
+    if (!ref.distance.resize(px)) return false;
+    refs.push_back(std::move(ref));
+  }
+  for (std::size_t k = 0; k < rooms_.size(); ++k) {
+    const Room& room = rooms_[k];
+    if (!room.on || !room.allocated || !intersects(room.extent, area)) continue;
+    RoomRef ref;
+    ref.room = k;
+    ref.colour = room.colour;
+    bool any = false;
+    for (const Segment& e : room.segments) {
+      lv_area_t b{static_cast<std::int32_t>(std::min(e.ax, e.bx)) - kRoomHaloWidth,
+                  static_cast<std::int32_t>(std::min(e.ay, e.by)) - kRoomHaloWidth,
+                  static_cast<std::int32_t>(std::max(e.ax, e.bx)) + kRoomHaloWidth,
+                  static_cast<std::int32_t>(std::max(e.ay, e.by)) + kRoomHaloWidth};
+      if (!intersects(b, area)) continue;
+      any = true;
+      if (clip(b, area)) {
+        const TileBox lb = local_box(b, area);
+        if (ref.box.x1 == ref.box.x0) {
+          ref.box = lb;
+        } else {
+          ref.box.x0 = std::min(ref.box.x0, lb.x0);
+          ref.box.y0 = std::min(ref.box.y0, lb.y0);
+          ref.box.x1 = std::max(ref.box.x1, lb.x1);
+          ref.box.y1 = std::max(ref.box.y1, lb.y1);
+        }
+      }
+    }
+    if (!any) continue;
+    if (!ref.coverage.resize(px) || !ref.halo.resize(px)) return false;
+    room_refs.push_back(std::move(ref));
+  }
   for (RingRef& r : refs) fill_table(r, area.x1, area.y1, w, h);
   for (RoomRef& r : room_refs) fill_table(r, area.x1, area.y1, w, h);
   const ComposeIn in{below.data(), full.data(), w, h, 0, &refs, &room_refs};

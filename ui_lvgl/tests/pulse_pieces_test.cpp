@@ -459,3 +459,33 @@ TEST_CASE("ring pieces: a ring shows only once every piece of its tile shows it"
   }
   CHECK(checked);
 }
+
+TEST_CASE("ring pieces: a ring left waiting for memory rebuilds nothing") {
+  // Three rings of the row fit at /8, a fourth does not: starting it changes no piece's pulses
+  // (it is not admitted), so nothing is captured or built, and the three keep showing.
+  const Scene row = dense_row();
+  Scene three = row;
+  three.rings_on = {0, 1, 2};
+  std::size_t budget = 0;
+  {
+    Fixture probe(three, kMuch, 8);
+    probe.start(three);
+    budget = probe.stats().need_bytes[4];
+  }
+  Fixture f(three, budget, 8);
+  f.start(three);
+  const PulseStats before = f.stats();
+  REQUIRE(before.rings_shown == 3U);
+  f.layer->set_ring(3, true);
+  f.settle();
+  const PulseStats after = f.stats();
+  CHECK(after.rings_shown == 3U);
+  CHECK(lv_obj_is_hidden(f.layer->ring_objects()[3]));
+  CHECK(after.captures == before.captures);
+  CHECK(after.sets_built == before.sets_built);
+  CHECK(after.sets_kept == before.sets_kept);
+  const char* why = "";
+  const bool ok = f.layer->verify_shown(&why);
+  INFO(why);
+  CHECK(ok);
+}

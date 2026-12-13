@@ -934,6 +934,17 @@ cell half of the new table count cannot change the need in practice (a cell's se
 at most 64 x 64, is never the largest pair while a ring tile exists); it is there to match
 `plan_cell()`.
 
+**Amended by D-084 (2026-12-13): ring frames are stored per piece of a fixed cut, not per
+ring tile.** A ring's tile no longer holds a frame set of its own: every pin's tile is cut once,
+at construction, into disjoint pieces, each inside or outside every tile, and each piece holds
+the captures and frames of its own pixels, composed in the order the tile on top composed them
+here. What this decision says of "a ring tile" (its captures, its frames, its recomposition, its
+tables) now holds per piece; the tile remains the ring's reach and the unit of visibility (a
+ring appears once every piece of its tile shows it). The 2026-08 amendment's "where two ring
+tiles overlap they hold identical pixels in the overlap" was never exact (each tile composed its
+own ring first, so where two rings cross the two tiles differed) and no longer applies: no pixel
+is held twice.
+
 ### D-054 The renderer is built to port: one pixel interface, budgets from memory, regions from one table (provisional)
 
 **Question:** a later follow-up ports the renderer to an ESP32-S3 with a 480 x 480 parallel-RGB
@@ -1540,6 +1551,12 @@ and 90 covered frames, with the source not set again after a re-cut it fails on 
 unchanged. **Would change if:** the device still shows covered fallbacks (then name the object
 drawn after the tile: `present_block` in the perf line says only the reason).
 
+**Amended by D-084 (2026-12-13):** ring tiles no longer overlap one another: the rings are drawn
+by the pieces of a fixed cut, disjoint by construction, so a ring piece is one image and never
+cut. The pieces of this decision (views into one frame at an offset, with the unit's stride,
+`FrameSet::pad`) remain for outline cells, which are cut against the tiles of the rings shown;
+a cell's views can still be partly covered by a ring crossing it at a corner, as before.
+
 ### D-071 A recaptured sprite whose scene did not change keeps its frames (provisional)
 
 **What happened:** every heat image (at most every 15 s on the shown layer, `heat_refresh_interval`)
@@ -1566,6 +1583,13 @@ built. Its positive control moves every reading and sees all 78 rebuilt. Screen 
 point is "everything under the sprites changed" now really change the heat image (`Rig::new_heat()`);
 they had relied on any invalidation recomposing. **Would change if:** the device shows most
 recaptures differing anyway (then compare per row band and recompose only the changed rows).
+
+**Amended by D-084 (2026-12-13):** captures, staging and the keep are per unit, and the ring units
+are now the pieces of D-084's fixed cut (staging is the largest piece or cell, never larger than
+the largest tile was). The keep compares exactly as before: a piece's set stays when its staged
+captures equal those its set was built from and plan_piece() would list the same pulses, in the
+same order and colours. D-084 adds the same comparison, without a capture, when a ring starts or
+stops: a piece whose list would not change is kept and marked current.
 
 ### D-072 Delta frames and a per-tile rate are not built now; the perf line's own cost is measured (provisional)
 
@@ -2246,3 +2270,115 @@ invalidated, no capture, no set built, sprite and memory-port bytes unchanged; a
 90 checks and admissions once and every push (over 100) the clock's frame. The golden
 `takeover-closed` (opened and closed) equals `thirsty-many` pixel for pixel. Not measured on the
 panel.
+**Amended by D-084 (2026-12-13): the press's cost and the close's checks with ring pieces.** With
+ring frames held per piece of D-084's fixed cut (finer where the 12 watered plants' tiles cross
+the dry ones' in `plant_rows()`), the press-and-release on another pin measures 77.1 kpx of the
+map invalidated, 3 refreshes, 12 checks, 9 admissions and 6 fallbacks (the test holds those plus
+1 kpx and one of each count), and the takeover's close checks and admits 111 pieces once instead
+of 90. Everything else above is unchanged; the steady state with the sidebar open is still 0
+refreshes, 0 checks, 0 frozen, every due frame pushed.
+
+### D-084 Ring frames are stored once per pixel: a fixed cut of the ring tiles into pieces, each with its own frames (provisional)
+
+**What happened:** every pulsing ring owned a tile (its whole reach, about 120 px square) with a
+full frame set, and neighbouring tiles each stored their overlap. On the owner's house with
+every plant thirsty, 41 % of ring frame memory was duplicate (53 % at worst), and 15 frames/s
+needed about twice the budget, so the panel fell to 3.75 frames/s against a floor of 15. The
+display path already cut overlapping tiles into disjoint pieces for pushing (D-070), but each
+piece read its pixels out of its tile's set. This is step 1 of four (step 2 stores only the
+changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 2 to 4 is built.
+**Default:** frame sets are owned by disjoint pieces of the union of the ring tiles.
+- **The cut is fixed by geometry at construction** (`PulseLayer::cut_ring_pieces()`): every
+  pin's ring tile (any pin can pulse on its own layer), in config order, splits the rectangles
+  already cut into the part inside it and the parts outside, and adds what nothing covered yet;
+  neighbours inside the same tiles are merged into rectangles. Each piece is then inside or
+  outside every tile (its `cover`), aligned, and never larger than a tile (inside the presenter's
+  128 x 128). Pins never move, so a plant turning dry or wet never re-cuts anything: it changes
+  which pieces need frames and what they show, never where they are.
+- **A piece needs frames while a pulsing ring's tile holds it** (`piece_live()`), so the pieces
+  holding frames are exactly the union of the pulsing rings' tiles, at any N: the fixed cut costs
+  no pixels at small N (only a piece's 32 guard words and padding row per set, and more, smaller
+  pushes, below). A piece no pulsing ring holds is freed.
+- **Composition is the per-tile layer's, pixel for pixel.** A piece composes from captures of its
+  own area (D-053's two renders, through the same `render_area()`), with the rings whose reach
+  meets it in the order the tile on top there composed them: the last pulsing ring whose tile
+  holds the piece first, then the others in config order, the pulsing rooms reaching it under
+  them. Every piece plays at phase 0 (any whole number of frames shows the same moment, D-053),
+  so its frame k is the per-tile layer's frame for the same moment. **Captures moved to the
+  pieces:** a piece's capture is exactly the crop of its tile's (LVGL renders each pixel from
+  absolute coordinates; pins whose extent misses the piece draw nothing in it), and that is
+  checked, not assumed (below); keeping them per tile would have meant capturing whole tiles to
+  build pieces, more pixels for nothing.
+- **A ring starting or stopping** (`mark_ring_neighbours()`) rechecks only the pieces its tile
+  holds or its reach meets: a piece whose planned pulses (`plan_matches()`) would change is
+  rebuilt, one no pulsing ring holds is freed, and the rest are kept and marked current
+  (`RingPiece::current`, per ring of its cover); a ring that is left waiting for memory changes
+  no list, so nothing is captured. Rooms the same way (`mark_room_pieces()`), their cells as
+  before. D-071's keep is unchanged and per piece.
+- **A ring appears whole**: it shows once every piece of its tile plays a set built or kept while
+  it pulsed (`ring_ready()`); a piece shows while a shown ring's tile holds it. Outline cells
+  are cut against the shown rings' tiles, which their pieces fill exactly, as before.
+- **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
+  one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
+  per pulsing room reaching it): the peak of a rebuild, exactly. Jobs, the worker hand-off,
+  `verify_shown()` and the canaries are D-069's and D-053's, with the piece as the unit;
+  `verify_shown()` also checks that a shown piece belongs to a shown ring's tile and that a shown
+  ring's tile has no piece hidden.
+- **Objects:** ring pieces are images in one container the map's size
+  (`ScreenWidgets::ring_pulse`, with D-053's cover callback for joined repaints); each pin keeps
+  an empty marker the size and place of its ring's tile (`pin_pulse`), shown while the ring is.
+  Present table slots are one per ring piece, then four per cell; `present.cpp` and
+  `frame_player.cpp` are unchanged (pieces were already their unit).
+- **Step 2 later** changes only `FrameSet` behind the piece (spans and a live buffer per piece);
+  nothing outside `PulseLayer` reads a piece's frames but through `AnimPiece` and the descriptor.
+
+**Measured (host).** `plant_rows()` (fictional, 30 plants; `hearthmap_pulse_measure rows`), soil,
+need in KiB at /1, 4/3, /2, /4, /8, with N plants thirsty, densest first, per tile then per piece:
+
+| N | per tile | per piece | ring px, tiles / pieces |
+|---|---|---|---|
+| 4 | 8,903 / 6,810 / 4,716 / 2,623 / 1,576 | 6,059 / 4,624 / 3,189 / 1,754 / 1,037 | 59,520 / 40,064 |
+| 8 | 16,774 / 12,820 / 8,866 / 4,912 / 2,935 | 11,806 / 9,016 / 6,226 / 3,436 / 2,041 | 118,080 / 76,608 |
+| 12 | 22,775 / 17,381 / 11,987 / 6,593 / 3,896 | 15,091 / 11,509 / 7,927 / 4,345 / 2,554 | 179,520 / 109,376 |
+| 16 | 28,776 / 21,942 / 15,108 / 8,274 / 4,857 | 18,992 / 14,474 / 9,956 / 5,438 / 3,179 | 240,960 / 149,312 |
+| 20 | 34,777 / 26,503 / 18,229 / 9,955 / 5,818 | 22,193 / 16,907 / 11,621 / 6,335 / 3,692 | 302,400 / 182,080 |
+| 24 | 41,672 / 31,754 / 21,836 / 11,918 / 6,959 | 26,888 / 20,486 / 14,084 / 7,682 / 4,481 | 361,920 / 219,072 |
+| 28 | 47,476 / 36,166 / 24,855 / 13,544 / 7,889 | 31,193 / 23,766 / 16,343 / 8,920 / 5,209 | 421,440 / 263,232 |
+| 30 | 50,068 / 38,134 / 26,199 / 14,264 / 8,297 | 33,034 / 25,164 / 17,297 / 9,430 / 5,497 | 450,240 / 284,352 |
+
+Spread evenly instead, N = 4 is 12,166 against 11,404 KiB at /1 (the four tiles barely overlap)
+and the two orders meet at N = 30. The example flat (`examples/flat/`, 8 plants whose rings do
+not overlap) is unchanged within a few KiB: at /2, 5,168 against 5,165 (N = 4) and 8,527 against
+8,524 (N = 8), with 9 and 13 pieces for 4 and 8 tiles (its other pins' tiles cut them). With the
+default `plant_rows()` readings (18 rings) /2 needs 12,045 KiB (17,579 before), and 18 MiB now
+runs 4/3 where it ran /2. **Pixels:** the whole screen, hashed at 48 moments of a cycle at every
+rate step, is identical before and after for the example (N = 1, 2, 4, 8), `plant_rows()` (N = 2,
+3, 8, 16, 30) and the owner's house (`hearthmap_pulse_measure <config> frames`, run on both
+commits). **Rebuild** (all 30 thirsty at /2, the densest plant watered, then thirsty again; this
+includes the heat change in its room, not only the ring): 1.94 and 2.31 Mpx-frames composed
+before (324 and 385 ms at the panel's assumed 6 Mpx/s), 1.39 and 1.47 now (231 and 246 ms), and
+captures 1,044 and 1,075 kpx against 736 and 743. **Pushes** at /2, the panel's 128 x 128 batches:
+623 a second before and after, 5.05 Mpx/s both, 134 pieces admitted against 106: neighbouring
+pieces go out in one batch (D-082). **Trade:** where pins that are not pulsing sit among pulsing
+ones, their tiles still cut the pulsing tiles (the cut is fixed for every pin), so there are more,
+smaller pieces: a few more checks under a press (D-083's amendment) and, on a denser house than
+`plant_rows()`, more pushes for the same pixels. A cut per layer (only the pins that can pulse on
+the shown layer) would remove that; not built. Room outline cells are unchanged (their storage
+was not shared). **Guard:** `ui_lvgl/tests/pulse_pieces_test.cpp`: the cut is disjoint, each piece
+inside or outside every tile, and the union of the tiles; every frame of every live piece equals
+the per-tile composition of the same moment (`PulseLayer::tile_reference()`, the old list built
+word for word) at every rate step, for two and three overlapping rings, a dense row and rings
+over two pulsing rooms; `need_at()` equals the peak the layer and the memory port measure through
+a full rebuild, for 1 to 6 rings of the dense row at every step; the dense row's bytes at /2 are
+pinned and equal the per-piece sum over the union; a ring stopping and starting rebuilds exactly
+the pieces it reaches and frees exactly those only its tile held, with nothing else captured, and
+stays hidden until every piece shows it; a ring left waiting for memory captures nothing.
+`host/tests/present_table_test.cpp` "plant rows: every ring pixel's frames are stored once"
+(red on the per-tile code: ring units 276,480 px against a union of 176,128, need at /2
+18,000,896 bytes against 12,334,224). Every test written for this was seen to fail on a mutation
+of the code it guards (owner first dropped, tables left out of the need, every touched piece
+rebuilt, a ring shown without its pieces current, every list taken as matching, the cut's cover
+left out). **Not verified on the panel:** memory, push and compose times there, and whether
+render_area() crops on the device's draw path exactly as on the host (the host's hashes say so
+for the host). **Would change if:** the panel shows the finer cut's pushes costing more than the
+memory buys (then cut per layer), or step 2 lands (the frame format changes behind the piece).
