@@ -345,7 +345,6 @@ void PanelPipeline::set_palette(const hm::Palette& palette) {
   held_ = false;
   force_ = false;
   bake_pending_ = false;
-  started_once_ = false;
   published_ = false;
   published_switch_ = false;
 }

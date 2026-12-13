@@ -202,11 +202,22 @@ TEST_CASE("theme: across a switch nothing stays admitted, nothing is pushed, not
   const std::size_t callbacks = lv_display_get_event_count(display.display());
   const std::size_t timers = timer_count();
 
-  REQUIRE(app.set_theme(ThemeId::Light));
-  // The old Screen revoked everything before it freed a frame; the new one has admitted nothing
-  // yet, so the player has nothing to push.
-  CHECK(admitted() == 0);
+  // Between the old Screen's teardown and the new one's construction (where the panel's presenter
+  // task could run): the old Screen revoked everything before it freed a frame, so nothing is
+  // admitted and the player pushes nothing. (The new Screen's reserve() clears the table too, so
+  // this is the only place the teardown's own revocation can be seen.)
   const std::uint32_t pushes = presenter.pushes;
+  bool probed = false;
+  REQUIRE(app.set_theme(ThemeId::Light, [&] {
+    probed = true;
+    CHECK(ui::theme::live_screens() == 0);
+    CHECK(admitted() == 0);
+    for (int i = 0; i < 10; ++i) player.tick(t + static_cast<std::uint32_t>(i) * 16U);
+    CHECK(presenter.pushes == pushes);
+  }));
+  CHECK(probed);
+  // And after it, until the new Screen admits its own pieces.
+  CHECK(admitted() == 0);
   for (int i = 0; i < 10; ++i) player.tick(t + static_cast<std::uint32_t>(i) * 16U);
   CHECK(presenter.pushes == pushes);
   // The old Screen's display callbacks and timers are gone (only the new one's are there).

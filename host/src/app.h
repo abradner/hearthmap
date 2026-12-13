@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -65,8 +66,9 @@ class App final : public ui::EventSink {
   /// with it), theme::select() runs, the heat colour tables are rebuilt from the new palette, and
   /// a new Screen is built and prepared, keeping UiState, readings and history. One theme's
   /// Screen in memory at a time. False (nothing changes) if select() refuses: another Screen
-  /// exists in this process.
-  bool set_theme(ui::theme::ThemeId id);
+  /// exists in this process. `torn_down` (optional, for tests) runs between the old Screen's
+  /// destruction and the new one's construction, when no Screen exists.
+  bool set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_down = {});
   /// New readings at `now`: the view model and the heat image are rebuilt, as the panel does
   /// when sensors change.
   void set_readings(Readings readings, Timestamp now);

@@ -79,11 +79,12 @@ void App::build_screen() {
   refresh();
 }
 
-bool App::set_theme(ui::theme::ThemeId id) {
+bool App::set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_down) {
   if (ui::theme::current().id == id) return true;
   // The old Screen first: it revokes every piece in the present table, collects its job from the
   // worker and frees its sprites before anything of the new theme is allocated (D-084).
   screen_.reset();
+  if (torn_down) torn_down();
   const bool selected = ui::theme::select(id);
   if (selected) build_luts();
   build_screen();
