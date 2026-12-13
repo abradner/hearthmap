@@ -19,7 +19,7 @@ import {
 import { roomIndexAt, roundCoord, clamp01 } from "./geometry";
 import { mapRotationOf, swapsAxes } from "./rotation";
 import { slugId, slugPhotoId, uniqueId } from "./ids";
-import type { BandField, Calibration, Config, Kind, LayerBand, LayerName, MapPoint, MapRotation, Pin, Role, Room } from "./types";
+import type { BandField, Calibration, Config, DetailPresentation, Kind, LayerBand, LayerName, MapPoint, MapRotation, Pin, Role, Room } from "./types";
 
 const round = (p: MapPoint): MapPoint => [roundCoord(clamp01(p[0])), roundCoord(clamp01(p[1]))];
 
@@ -285,6 +285,12 @@ export function setStaleAfter(config: Config, seconds: number | undefined): Conf
 export function setHudMax(config: Config, max: number | undefined): Config {
   const { hud: _drop, ...rest } = config;
   return max === undefined ? rest : { ...rest, hud: { ...(config.hud ?? {}), max_items: max } };
+}
+
+/** detail.presentation; undefined removes it (the schema's default, auto). */
+export function setDetailPresentation(config: Config, presentation: DetailPresentation | undefined): Config {
+  const { detail: _drop, ...rest } = config;
+  return presentation === undefined ? rest : { ...rest, detail: { ...(config.detail ?? {}), presentation } };
 }
 
 export function setTemperatureUnit(config: Config, unit: "C" | "F" | undefined): Config {

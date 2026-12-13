@@ -233,13 +233,13 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event) 
       const HitResult hit = hit_test(config, event.point);
       if (hit.kind == HitResult::Kind::Pin) {
         const std::string& id = config.pins[hit.index].id;
-        if (state.overlay_pin == id) {
-          next.overlay_pin.reset();
+        if (state.selected_pin == id) {
+          next.selected_pin.reset();
         } else {
-          next.overlay_pin = id;
+          next.selected_pin = id;
         }
       } else {
-        next.overlay_pin.reset();
+        next.selected_pin.reset();
       }
       break;
     }
@@ -247,11 +247,33 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event) 
       if (config.layer(event.layer).enabled) next.active_layer = event.layer;
       break;
     case UiEvent::Type::TapHudItem:
-      if (find_pin(config, event.pin_id)) next.overlay_pin = event.pin_id;
+      if (find_pin(config, event.pin_id)) next.selected_pin = event.pin_id;
       break;
-    case UiEvent::Type::CloseOverlay: next.overlay_pin.reset(); break;
+    case UiEvent::Type::CloseDetail: next.selected_pin.reset(); break;
   }
   return next;
+}
+
+std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open,
+                                   const Touch& touch) {
+  // A takeover covers the whole canvas while it is open: only its own close control answers.
+  const bool modal = detail_open && placement == DetailPlacement::Takeover;
+  switch (touch.target) {
+    case Touch::Target::Map:
+      if (modal) return std::nullopt;
+      return UiEvent::tap_map(touch.point);
+    case Touch::Target::LayerTab:
+      if (modal) return std::nullopt;
+      return UiEvent::select_layer(touch.layer);
+    case Touch::Target::HudRow:
+      if (modal) return std::nullopt;
+      return UiEvent::tap_hud_item(touch.pin_id);
+    case Touch::Target::DetailClose:
+      if (!detail_open) return std::nullopt;
+      return UiEvent::close_detail();
+    case Touch::Target::DetailBody: return std::nullopt;
+  }
+  return std::nullopt;
 }
 
 HouseSummary house_summary(const Config& config, const Readings& readings, Timestamp now) {
@@ -338,7 +360,7 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
   build_hud(config, out.pins, out.hud);
 
   std::optional<std::size_t> overlay_index;
-  if (ui_state.overlay_pin) overlay_index = find_pin(config, *ui_state.overlay_pin);
+  if (ui_state.selected_pin) overlay_index = find_pin(config, *ui_state.selected_pin);
   if (overlay_index) {
     if (!out.overlay) out.overlay.emplace();
     build_overlay(config, *overlay_index, readings, now, *out.overlay);

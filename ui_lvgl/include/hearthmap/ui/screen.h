@@ -1,9 +1,9 @@
 // screen.h — the LVGL object tree for one hearthmap screen, driven by core's ViewModel.
 //
 // Construction builds everything that depends only on the config (rooms, walls, labels, one
-// widget per pin, the HUD card pool, the overlay). update() then changes only what differs from
-// the previous update: it compares what each widget would show and touches LVGL only where that
-// changed. Nothing is rebuilt per update except the layer tabs, and those only when the set of
+// widget per pin, the HUD card pool, the detail panel). update() then changes only what differs
+// from the previous update: it compares what each widget would show and touches LVGL only where
+// that changed. Nothing is rebuilt per update except the layer tabs, and those only when the set of
 // enabled layers changes.
 //
 // The Screen draws; it does not decide (AGENTS.md principle 2). Its only inputs are the config,
@@ -127,6 +127,9 @@ struct PulseCounters {
 /// Screen; valid until it is destroyed (tab pointers until the tab set changes).
 struct ScreenWidgets {
   lv_obj_t* root = nullptr;
+  /// Everything but the detail panel (top bar, map, HUD), under the root: hidden while a takeover
+  /// is open (D-083).
+  lv_obj_t* base = nullptr;
   lv_obj_t* clock = nullptr;
   lv_obj_t* summary = nullptr;
   std::vector<lv_obj_t*> tabs;        ///< One per ViewModel::tabs entry, same order.
@@ -147,12 +150,20 @@ struct ScreenWidgets {
   std::vector<lv_obj_t*> hud_room;
   std::vector<lv_obj_t*> hud_percent;
   lv_obj_t* hud_more = nullptr;
-  /// The overlay: hidden when no pin is open. Card-sized and drawing nothing itself; its click
-  /// area reaches past every screen edge, so it takes every tap outside the card (D-052).
-  lv_obj_t* scrim = nullptr;
-  lv_obj_t* overlay_card = nullptr;
+  /// The selected pin's detail panel (D-083; "overlay" in the names below is its old name), in
+  /// the placement the config resolves to (detail_placement()): the sidebar's card in the HUD
+  /// column, or the takeover's over the whole canvas. Hidden while nothing is selected; never
+  /// over the visible map.
+  lv_obj_t* detail = nullptr;
+  lv_obj_t* overlay_card = nullptr;  ///< the panel's opaque card (the same object as `detail`)
+  /// Its close control, sending Touch::detail_close(): the sidebar's back pill ("‹  Thirsty
+  /// plants" and the count) or the takeover's round cross, top right.
+  lv_obj_t* detail_close = nullptr;
+  lv_obj_t* detail_count = nullptr;  ///< the back pill's count; empty when nothing is thirsty
   lv_obj_t* overlay_title = nullptr;
+  /// The room; in a takeover form the room and the seen time ("Kitchen   seen 5 min ago").
   lv_obj_t* overlay_subtitle = nullptr;
+  lv_obj_t* overlay_seen = nullptr;    ///< the sidebar's seen time, a line of its own
   lv_obj_t* overlay_thirst = nullptr;  ///< Thirst row container (plant and soil pins only).
   lv_obj_t* overlay_verdict = nullptr;
   lv_obj_t* overlay_happy = nullptr;
@@ -198,9 +209,10 @@ class Screen {
   /// Show `vm`. Only widgets whose shown state differs from the previous call are touched.
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now,
               const SourceStatus& status);
-  /// The graphs' plot width in pixels: pass it as HistorySource::columns, so core reduces each
-  /// series to one value per pixel column (D-081).
-  static std::size_t sparkline_columns();
+  /// The columns to ask core for, HistorySource::columns: the graphs' plot width in pixels in
+  /// this config's detail placement (312 in the sidebar), at most a week's 336 buckets, which a
+  /// wider plot spreads without stairs (D-081, D-083).
+  std::size_t history_columns() const;
 
   /// update() with the host's SourceStatus (all false).
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now) {
@@ -240,6 +252,10 @@ class Screen {
     /// With a present table: pieces checked and admitted to it (counted in `presented` too,
     /// which then also counts frames of pieces already admitted, pushed by the player).
     std::uint32_t admitted = 0;
+    /// Frames of pieces the open detail touches (none in normal operation since D-083: the
+    /// rule stays as a safety net): neither presented nor invalidated, and the
+    /// piece's descriptor left on the frame it shows (PresentTable::freeze(), D-082).
+    std::uint32_t frozen = 0;
     std::uint32_t batches = 0;  ///< batches planned, the last time membership changed
   };
   /// With `deferred`, pulse frames are only chosen on LVGL's timer, and show_due_frames() shows

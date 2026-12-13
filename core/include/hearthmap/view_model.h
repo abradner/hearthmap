@@ -33,30 +33,28 @@ namespace hearthmap {
 /// The only state the UI holds. Everything else is derived.
 struct UiState {
   Layer active_layer = Layer::Temperature;
-  /// The pin whose detail overlay is open, by pin id, or nullopt when none is.
-  std::optional<std::string> overlay_pin;
+  /// The selected pin, by pin id, or nullopt when none is. Its detail is shown while it is
+  /// selected (ViewModel::overlay; the panel's placement is detail_placement(), D-083), and a
+  /// UI may mark the pin on the map from it.
+  std::optional<std::string> selected_pin;
 };
 
-/// The initial UiState for a config: default_layer, no overlay.
+/// The initial UiState for a config: default_layer, nothing selected.
 inline UiState initial_ui_state(const Config& config) {
   return UiState{config.default_layer, std::nullopt};
 }
 
-/// Something the user did. Construct with the named factories.
-///
-/// Tap routing (docs/decisions.md D-013): while an overlay is open it is modal. A tap on the
-/// scrim (anywhere outside the overlay card) sends only CloseOverlay; a tap on the card sends
-/// nothing (the card's own close control sends CloseOverlay). TapMap is sent only when no
-/// overlay is open, so a tap through the scrim never also hits a pin underneath.
+/// Something the user did. Construct with the named factories; a UI turns what was touched
+/// into one with route_touch() (below), which says which events each placement allows.
 struct UiEvent {
   enum class Type : std::uint8_t {
-    TapMap,        ///< A tap inside the map image, no overlay open; `point` in canvas pixels.
-    SelectLayer,   ///< A layer tab was tapped; `layer`.
-    TapHudItem,    ///< A HUD row was tapped; `pin_id`.
-    CloseOverlay,  ///< The overlay's close control, or a tap on the scrim around it.
+    TapMap,       ///< A tap inside the map image; `point` in canvas pixels.
+    SelectLayer,  ///< A layer tab was tapped; `layer`.
+    TapHudItem,   ///< A HUD row was tapped; `pin_id`.
+    CloseDetail,  ///< The detail's own close control (the sidebar's back pill, the takeover's ×).
   };
 
-  Type type = Type::CloseOverlay;
+  Type type = Type::CloseDetail;
   CanvasPoint point;
   Layer layer = Layer::Temperature;
   std::string pin_id;
@@ -66,7 +64,7 @@ struct UiEvent {
   static UiEvent tap_hud_item(std::string id) {
     return UiEvent{Type::TapHudItem, {}, {}, std::move(id)};
   }
-  static UiEvent close_overlay() { return UiEvent{}; }
+  static UiEvent close_detail() { return UiEvent{}; }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -91,14 +89,54 @@ struct HitResult {
 HitResult hit_test(const Config& config, CanvasPoint point,
                    double radius_px = kDefaultPinHitRadiusPx);
 
-/// The next UiState. apply() does not rely on the routing rule above: it stays total.
-/// - TapMap: hit a pin -> overlay_pin = that pin, unless it is already the open one, in which
-///   case the overlay closes (a second tap toggles). Hit a room or nothing -> overlay closes.
-/// - SelectLayer: active_layer = layer when that layer is enabled, else unchanged. The overlay
-///   stays as it is.
-/// - TapHudItem: overlay_pin = pin_id when it names a pin in config, else unchanged.
-/// - CloseOverlay: overlay_pin = nullopt.
+/// The next UiState. apply() does not rely on route_touch(): it stays total.
+/// - TapMap: hit a pin -> selected_pin = that pin, unless it is already the selected one, in
+///   which case the selection clears (a second tap toggles). Hit a room or nothing -> clears.
+///   With the sidebar, which never covers the map, this is how a tap on another pin switches
+///   the detail in place (D-083).
+/// - SelectLayer: active_layer = layer when that layer is enabled, else unchanged. The
+///   selection stays as it is.
+/// - TapHudItem: selected_pin = pin_id when it names a pin in config, else unchanged.
+/// - CloseDetail: selected_pin = nullopt.
 UiState apply(const Config& config, const UiState& state, const UiEvent& event);
+
+// ---------------------------------------------------------------------------------------------
+// Tap routing (docs/decisions.md D-013, amended by D-083)
+// ---------------------------------------------------------------------------------------------
+
+/// What a touch landed on, as the UI's widgets know it. LVGL's own hit-testing finds the widget;
+/// which event (if any) that touch becomes is route_touch()'s decision, not the widget's.
+struct Touch {
+  enum class Target : std::uint8_t {
+    Map,          ///< The map; `point` in canvas pixels.
+    LayerTab,     ///< A layer tab; `layer`.
+    HudRow,       ///< A thirsty-plant row; `pin_id`.
+    DetailClose,  ///< The detail's close control: the sidebar's back pill, the takeover's ×.
+    DetailBody,   ///< Anywhere else on the detail panel.
+  };
+  Target target = Target::Map;
+  CanvasPoint point;
+  Layer layer = Layer::Temperature;
+  std::string pin_id;
+
+  static Touch map(CanvasPoint p) { return Touch{Target::Map, p, {}, {}}; }
+  static Touch layer_tab(Layer l) { return Touch{Target::LayerTab, {}, l, {}}; }
+  static Touch hud_row(std::string id) { return Touch{Target::HudRow, {}, {}, std::move(id)}; }
+  static Touch detail_close() { return Touch{Target::DetailClose, {}, {}, {}}; }
+  static Touch detail_body() { return Touch{Target::DetailBody, {}, {}, {}}; }
+};
+
+/// The event a touch sends, or nullopt for none. `detail_open`: the detail of a selected pin is
+/// on screen (the view model's `overlay` was present at the last update).
+/// - Nothing open: Map -> TapMap; LayerTab -> SelectLayer; HudRow -> TapHudItem; DetailClose
+///   and DetailBody -> none (the panel is not shown).
+/// - Open as a Sidebar, which is not modal (the map stays visible and live): Map -> TapMap,
+///   which apply() turns into "switch to that pin", "close" (the selected pin again, a room or
+///   empty map); LayerTab -> SelectLayer (the selection is kept); HudRow -> TapHudItem;
+///   DetailClose -> CloseDetail; DetailBody -> none.
+/// - Open as a Takeover, which is modal (the map is not visible): DetailClose -> CloseDetail;
+///   everything else -> none.
+std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open, const Touch& touch);
 
 // ---------------------------------------------------------------------------------------------
 // The view model
@@ -149,11 +187,13 @@ struct Hud {
   std::size_t overflow = 0;
 };
 
-/// One row of the detail overlay: a bound role and what is known about it.
-/// Bytes reserved for each overlay row's unit when the row is created (see build_view_model()'s
+/// The selected pin's detail ("overlay" in the names below: it was a card floating over the map
+/// until D-083 moved it beside the map or over the whole canvas; the data is unchanged).
+/// Bytes reserved for each detail row's unit when the row is created (see build_view_model()'s
 /// allocation contract). Real units ("°C", "%", "µg/m³", "ppm") fit with room to spare.
 inline constexpr std::size_t kOverlayUnitCapacity = 16;
 
+/// One row of the detail: a bound role and what is known about it.
 struct OverlayRow {
   Assessment assessment;                  ///< role, freshness, value, raw, severity.
   std::string unit;                       ///< From the reading when present, else empty.
@@ -194,34 +234,35 @@ struct ViewModel {
   std::vector<PinView> pins;
   std::vector<RoomView> rooms;
   Hud hud;
-  /// Present when ui_state.overlay_pin names a pin in config; an unknown id yields nullopt.
+  /// The selected pin's detail: present when ui_state.selected_pin names a pin in config; an
+  /// unknown id yields nullopt.
   std::optional<OverlayView> overlay;
   /// house_summary(config, readings, now).
   HouseSummary summary;
-  /// The open overlay's graphs (history.h, D-081): [0] the main one, [1] a second, smaller one.
+  /// The detail's graphs (history.h, D-081): [0] the main one, [1] a second, smaller one.
   /// A plant or soil pin keeps one series (moisture, in [0]). A temperature or humidity pin keeps
   /// temperature and humidity where it binds them: [0] is the one feeding the active layer, or,
   /// on a layer it feeds neither, its primary role's (the other one where that is not kept); [1]
-  /// the other. A pin of another kind, no overlay, or no HistorySource: neither is kept. A graph
+  /// the other. A pin of another kind, no selection, or no HistorySource: neither is kept. A graph
   /// is available when at least two completed samples lie in its window; otherwise the UI says
   /// "No history yet". Kept here rather than in OverlayView so the columns' storage outlives
-  /// closing the overlay (see the allocation contract below).
+  /// clearing the selection (see the allocation contract below).
   std::array<HistoryView, 2> overlay_history;
 };
 
 /// Everything the screen shows for (config, readings, now, ui_state), written into `out`,
 /// reusing its vectors' and strings' storage. Allocation (D-022): once warmed up with the same
-/// config, a rebuild does not allocate while the overlay state is unchanged (ui_state.overlay_pin
+/// config, a rebuild does not allocate while the selection is unchanged (ui_state.selected_pin
 /// the same as on the previous rebuild into `out`; readings, now and the active layer may change,
 /// including readings going missing, arriving, or making any number of plants thirsty), provided
-/// no reading shown in the overlay has a unit longer than kOverlayUnitCapacity bytes. A longer
-/// unit is still shown in full but may allocate. Opening an overlay may allocate once (each row's
-/// unit is reserved to kOverlayUnitCapacity then); closing it releases its rows. If
+/// no reading shown in the detail has a unit longer than kOverlayUnitCapacity bytes. A longer
+/// unit is still shown in full but may allocate. Selecting a pin may allocate once (each row's
+/// unit is reserved to kOverlayUnitCapacity then); clearing it releases its rows. If
 /// ui_state.active_layer is disabled, the view model uses config.default_layer instead
 /// (ViewModel::active_layer says which). `history` fills ViewModel::overlay_history
 /// (history_view() at `now`). Both graphs' columns are reserved to history.columns on the first
 /// build into `out` that has a HistorySource and kept, so the contract above holds with it from
-/// then on, through overlays opening and closing and histories appearing and ageing out.
+/// then on, through selections made and cleared and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
 

@@ -53,6 +53,8 @@ TEST_CASE("the example flat loads, with its explicit map area and partial air ov
   CHECK(c.rooms.size() == 7);
   CHECK(c.pins.size() == 18);
   CHECK(c.hud.max_items == 4);
+  CHECK(c.detail.presentation == DetailPresentation::Auto);
+  CHECK(detail_placement(c) == DetailPlacement::Sidebar);  // 376 px right of the map area: >= 360
   CHECK(c.rooms[6].outdoor);
   const LayerConfig& air = c.layer(Layer::Air);
   REQUIRE(air.band.warn_above.has_value());
@@ -71,8 +73,9 @@ TEST_CASE("an omitted map area is the whole canvas") {
   CHECK(r.config->canvas.map_area.width == 1280);
   CHECK(r.config->canvas.map_area.height == 800);
   CHECK(r.config->canvas.map_area.x == 0);
-  CHECK(r.config->hud.max_items == 6);    // schema default
-  CHECK(r.config->stale_after == 10800);  // schema default
+  CHECK(r.config->hud.max_items == 6);                               // schema default
+  CHECK(r.config->detail.presentation == DetailPresentation::Auto);  // schema default
+  CHECK(r.config->stale_after == 10800);                             // schema default
   CHECK(r.config->heat.grid_cols == 48);
 }
 
@@ -287,6 +290,30 @@ TEST_CASE("integers the destination cannot hold are load errors, never narrowed"
 
   // Positive control: in range is fine.
   CHECK(JsonConfigSource(tiny(R"(, "heat": {"grid_cols": 64})")).load().config.has_value());
+}
+
+TEST_CASE("detail.presentation: each value, and anything else refused") {
+  // The whole canvas is the map area here, so a sidebar cannot fit: validate() refuses it.
+  const char* narrow = R"(, "detail": {"presentation": "sidebar"})";
+  const ConfigLoadResult no_room = JsonConfigSource(tiny(narrow)).load();
+  CHECK_FALSE(no_room.config.has_value());
+  CHECK(has_issue(no_room, "/detail/presentation", IssueSeverity::Error));
+  const std::string area = R"(, "map_area": {"x": 0, "y": 0, "width": 920, "height": 800})";
+  const ConfigLoadResult side = JsonConfigSource(tiny(narrow, area)).load();
+  REQUIRE(side.config.has_value());
+  CHECK(side.config->detail.presentation == DetailPresentation::Sidebar);
+  const ConfigLoadResult take =
+      JsonConfigSource(tiny(R"(, "detail": {"presentation": "takeover"})", area)).load();
+  REQUIRE(take.config.has_value());
+  CHECK(take.config->detail.presentation == DetailPresentation::Takeover);
+  CHECK(detail_placement(*take.config) == DetailPlacement::Takeover);
+  for (const char* bad :
+       {R"(, "detail": {"presentation": "floating"})", R"(, "detail": {"presentation": 1})",
+        R"(, "detail": {"mode": "auto"})", R"(, "detail": "auto")"}) {
+    CAPTURE(bad);
+    const ConfigLoadResult r = JsonConfigSource(tiny(bad)).load();
+    CHECK_FALSE(r.config.has_value());
+  }
 }
 
 TEST_CASE("integral numbers spelled as floats are integers; fractions are not") {

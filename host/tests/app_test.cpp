@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -22,7 +23,7 @@ std::string slurp(const std::string& path) {
 
 }  // namespace
 
-TEST_CASE("end to end: a tap on a plant opens its overlay; the scrim closes it") {
+TEST_CASE("end to end: a tap on a plant opens its detail in the sidebar; the map stays live") {
   const std::string dir = std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/";
   const Config config = *JsonConfigSource(slurp(dir + "config.json")).load().config;
   const ReadingsFixture fx = *parse_readings(slurp(dir + "readings/thirsty-many.json")).fixture;
@@ -32,16 +33,37 @@ TEST_CASE("end to end: a tap on a plant opens its overlay; the scrim closes it")
   CHECK(app.view_model().hud.items.size() == 4);
   CHECK(app.view_model().hud.overflow == 2);
 
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  CHECK(detail_placement(config) == DetailPlacement::Sidebar);
   display.tap(580, 119);  // basil
   CHECK(app.process_events() == 1);
-  REQUIRE(app.ui_state().overlay_pin.has_value());
-  CHECK(*app.ui_state().overlay_pin == "plant_basil");
-  CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().scrim));
+  REQUIRE(app.ui_state().selected_pin.has_value());
+  CHECK(*app.ui_state().selected_pin == "plant_basil");
+  CHECK_FALSE(lv_obj_is_hidden(w.detail));
+  CHECK(lv_obj_is_hidden(w.hud_card[0]));  // the sidebar is in the thirsty list's place
+  CHECK(std::string(lv_label_get_text(w.overlay_title)) == "Basil");
+  CHECK(std::string(lv_label_get_text(w.detail_count)) == "6");  // 4 listed and 2 more
 
-  display.tap(100, 700);  // the scrim
+  display.tap(220, 292);  // the living room's climate pin: the detail switches in place
   CHECK(app.process_events() == 1);
-  CHECK_FALSE(app.ui_state().overlay_pin.has_value());
-  CHECK(lv_obj_is_hidden(app.screen().widgets().scrim));
+  CHECK(app.ui_state().selected_pin == std::optional<std::string>("clim_living"));
+  CHECK_FALSE(lv_obj_is_hidden(w.detail));
+  CHECK(std::string(lv_label_get_text(w.overlay_title)) == "Living room");
+
+  display.tap(150, 700);  // a room with no pin near: closes
+  CHECK(app.process_events() == 1);
+  CHECK_FALSE(app.ui_state().selected_pin.has_value());
+  CHECK(lv_obj_is_hidden(w.detail));
+  CHECK_FALSE(lv_obj_is_hidden(w.hud_card[0]));
+
+  display.tap(580, 119);  // basil again, then the back pill
+  CHECK(app.process_events() == 1);
+  lv_area_t back;
+  lv_obj_get_coords(w.detail_close, &back);
+  display.tap((back.x1 + back.x2) / 2, (back.y1 + back.y2) / 2);
+  CHECK(app.process_events() == 1);
+  CHECK_FALSE(app.ui_state().selected_pin.has_value());
+  CHECK(lv_obj_is_hidden(w.detail));
 
   app.set_layer(Layer::Soil);
   CHECK(app.view_model().active_layer == Layer::Soil);
@@ -69,8 +91,16 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
     const HistoryView& h = app.view_model().overlay_history[0];
     CHECK(h.available);
     CHECK(h.samples == 10);
-    CHECK(h.columns.size() == ui::Screen::sparkline_columns());
-    CHECK(h.columns.back() == encode_moisture(29.0 / 55.0) * 10);  // hundredths of a percent
+    CHECK(h.columns.size() == app.screen().history_columns());
+    CHECK(h.columns.size() == 312U);                       // the sidebar's plot
+    CHECK(h.latest == encode_moisture(29.0 / 55.0) * 10);  // hundredths of a percent
+    // 312 columns over 336 buckets: the last column spans the last two buckets (334 and 335),
+    // so it is their mean, exactly (a reducer that kept only the latest would read 29's).
+    REQUIRE(h.columns.size() == 312U);
+    const int b28 = encode_moisture(28.0 / 55.0) * 10;
+    const int b29 = encode_moisture(29.0 / 55.0) * 10;
+    REQUIRE(b28 != b29);
+    CHECK(h.columns.back() == (b28 + b29 + 1) / 2);
     CHECK_FALSE(lv_obj_is_hidden(app.screen().widgets().overlay_sparkline));
   }
 

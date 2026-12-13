@@ -71,6 +71,7 @@
       "default": 10800
     },
     "hud": { "$ref": "#/$defs/hud" },
+    "detail": { "$ref": "#/$defs/detail" },
     "heat": { "$ref": "#/$defs/heat" }
   },
   "$defs": {
@@ -315,6 +316,18 @@
           "minimum": 1,
           "maximum": 20,
           "default": 6
+        }
+      }
+    },
+    "detail": {
+      "description": "Where a tapped pin's detail is shown. The visible map is never covered (docs/decisions.md D-083).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presentation": {
+          "description": "sidebar: in the HUD column beside the live map, in place of the thirsty-plant list (needs a 360 px column of canvas right of map_area and a canvas at least 692 px tall: checked by validate()). takeover: the whole canvas, until its close control is tapped. auto: sidebar when it fits, else takeover.",
+          "enum": ["auto", "sidebar", "takeover"],
+          "default": "auto"
         }
       }
     },

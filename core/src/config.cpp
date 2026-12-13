@@ -522,6 +522,30 @@ void check_scalars(const Config& config, Issues& out) {
   if (config.hud.max_items < 1 || config.hud.max_items > kMaxHudItems) {
     out.error("/hud/max_items", "max_items must be 1..20");
   }
+  // D-083: the detail never covers the visible map. A source that maps an unknown string to
+  // one of the values already refused it; this catches a value no enumerator names.
+  switch (config.detail.presentation) {
+    case DetailPresentation::Auto:
+    case DetailPresentation::Takeover: break;
+    case DetailPresentation::Sidebar:
+      // sidebar_fits() holds both conditions; the message names the one that failed (as the
+      // editor's check does).
+      if (!sidebar_fits(config.canvas)) {
+        const Canvas& c = config.canvas;
+        const bool wide = static_cast<std::int64_t>(c.width) -
+                              (static_cast<std::int64_t>(c.map_area.x) + c.map_area.width) >=
+                          kDetailSidebarWidth;
+        const std::string tall =
+            "a canvas at least " + std::to_string(kDetailSidebarMinHeight) + " px tall";
+        out.error("/detail/presentation",
+                  wide ? "sidebar needs " + tall + "; use auto or takeover"
+                       : "sidebar needs a " + std::to_string(kDetailSidebarWidth) +
+                             " px column of canvas right of map_area (and " + tall +
+                             "); use auto or takeover");
+      }
+      break;
+    default: out.error("/detail/presentation", "presentation must be auto, sidebar or takeover");
+  }
 }
 
 }  // namespace

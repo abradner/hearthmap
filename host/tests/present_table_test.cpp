@@ -12,12 +12,17 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "app.h"
+#include "clock_text.h"
 #include "headless.h"
+#include "hearthmap/ui/format.h"
 #include "hearthmap/ui/frame_player.h"
 #include "json_config.h"
+#include "lvgl_private.h"  // a layer of our own for lvgl_render()
 #include "scenarios.h"
 
 using namespace hearthmap;
@@ -165,8 +170,8 @@ TEST_CASE("present table: plant rows, 18 rings, checked once and pushed by the c
 }
 
 TEST_CASE("present table: a tap's overlay over admitted pieces is never pushed over") {
-  // The overlay card opens over most of the top row's tiles: the invalidation that draws it
-  // revokes every piece under it before LVGL's refresh, so no ring frame lands on the card.
+  // The detail opens (the sidebar, beside the map, D-083); whatever its opening invalidates
+  // revokes every piece under it before LVGL's refresh, so no ring frame lands on it.
   for (std::size_t batch_px : {std::size_t{0}, std::size_t{128 * 128}}) {
     CAPTURE(batch_px);
     const RunResult r = run(batch_px, 3.0, 1504);
@@ -297,10 +302,11 @@ std::uint64_t image_hash(lv_obj_t* img) {
 }  // namespace
 
 TEST_CASE(
-    "present table: a pulsing pin under the open overlay, its graph redrawn, is never pushed "
-    "over") {
-  // The plant room's first plant pulses; its overlay (with a week of history, so the card shows
-  // its opaque sparkline image, D-081) opens over its own ring and its neighbours'. Then a new
+    "present table: a detail forced over pulsing pins, its graph redrawn, is never pushed over") {
+  // The safety net (D-082's freeze rule, kept by D-083): nothing in normal operation puts the
+  // detail over the map any more, so this test moves the sidebar's card over the top row itself.
+  // The plant room's first plant pulses; its detail (with a week of history, so the card shows
+  // its opaque graph image, D-081) opens over its own ring and its neighbours'. Then a new
   // reading an hour later redraws the graph inside the card while the rings keep pulsing. No
   // admitted piece may lie under the card while it is open, and the panel must equal LVGL's own
   // drawing at the end.
@@ -329,6 +335,7 @@ TEST_CASE(
   ui::FramePlayer player(table, presenter);
   REQUIRE(player.ok());
   const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_set_pos(w.detail, 100, 100);  // over the top row: test-only
   std::uint64_t graph_before = 0, graph_after = 0;
   std::size_t under_card = 0, open_steps = 0, rings_under_card = 0;
   for (std::uint32_t t = 0; t <= 4000; t += kTickMs) {
@@ -383,6 +390,997 @@ TEST_CASE(
   for (std::size_t i = 0; i < panel.size(); ++i) differing += panel[i] != lvgl[i] ? 1U : 0U;
   CHECK(differing == 0);
   CHECK(player.stats().pushes > 50);
+}
+
+namespace {
+
+std::uint64_t g_invalidated_px = 0;
+std::uint32_t g_renders = 0;
+
+void count_invalidation(lv_event_t* e) {
+  const auto* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
+  if (a != nullptr) g_invalidated_px += static_cast<std::uint64_t>(lv_area_get_size(a));
+}
+void count_render(lv_event_t*) {
+  ++g_renders;
+}
+
+/// What LVGL draws of the whole screen now, rendered into a buffer of its own: unlike a refresh,
+/// it invalidates nothing and sends no display event, so it revokes, thaws or re-admits no piece,
+/// and a run that compares at every step plays exactly as one that does not.
+std::vector<std::uint16_t> lvgl_render(lv_display_t* disp) {
+  lv_obj_t* scr = lv_display_get_screen_active(disp);
+  lv_obj_update_layout(scr);
+  const std::int32_t w = lv_display_get_horizontal_resolution(disp);
+  const std::int32_t h = lv_display_get_vertical_resolution(disp);
+  lv_draw_buf_t* buf = lv_draw_buf_create(static_cast<std::uint32_t>(w),
+                                          static_cast<std::uint32_t>(h), LV_COLOR_FORMAT_RGB565, 0);
+  REQUIRE(buf != nullptr);
+  lv_layer_t layer;
+  lv_layer_init(&layer);
+  layer.draw_buf = buf;
+  layer.display = disp;
+  layer.buf_area = lv_area_t{0, 0, w - 1, h - 1};
+  layer.color_format = LV_COLOR_FORMAT_RGB565;
+  layer._clip_area = layer.buf_area;
+  layer.phy_clip_area = layer.buf_area;
+  lv_draw_unit_send_event(nullptr, LV_EVENT_CHILD_CREATED, &layer);
+  lv_display_t* disp_old = lv_refr_get_disp_refreshing();
+  lv_layer_t* head_old = disp->layer_head;
+  disp->layer_head = &layer;
+  lv_refr_set_disp_refreshing(disp);
+  lv_obj_redraw(&layer, scr);
+  for (lv_obj_t* l : {lv_display_get_layer_top(disp), lv_display_get_layer_sys(disp)}) {
+    if (l != nullptr && lv_obj_get_child_count(l) > 0) lv_obj_redraw(&layer, l);
+  }
+  layer.all_tasks_added = true;
+  while (layer.draw_task_head != nullptr) lv_draw_dispatch();
+  disp->layer_head = head_old;
+  lv_refr_set_disp_refreshing(disp_old);
+  lv_draw_unit_send_event(nullptr, LV_EVENT_CHILD_DELETED, &layer);
+  std::vector<std::uint16_t> out(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+  for (std::int32_t y = 0; y < h; ++y) {
+    const auto* row = reinterpret_cast<const std::uint16_t*>(buf->data + y * buf->header.stride);
+    std::copy(row, row + w, out.begin() + static_cast<std::ptrdiff_t>(y) * w);
+  }
+  lv_draw_buf_destroy(buf);
+  return out;
+}
+
+/// The detail's tree reaches into `a`: the card or anything shown in it, at its area grown by
+/// its extra draw size.
+bool overlay_touches(lv_obj_t* o, const lv_area_t& a) {
+  if (lv_obj_is_hidden(o)) return false;
+  lv_area_t b;
+  lv_obj_get_coords(o, &b);
+  const std::int32_t ext = lv_obj_get_ext_draw_size(o);
+  if (b.x1 - ext <= a.x2 && a.x1 <= b.x2 + ext && b.y1 - ext <= a.y2 && a.y1 <= b.y2 + ext) {
+    return true;
+  }
+  const std::uint32_t n = lv_obj_get_child_count(o);
+  for (std::uint32_t i = 0; i < n; ++i) {
+    if (overlay_touches(lv_obj_get_child(o, static_cast<std::int32_t>(i)), a)) return true;
+  }
+  return false;
+}
+
+/// Records where each push landed, for telling pushes clear of the overlay from the rest.
+struct WherePresenter final : ui::Presenter {
+  PanelPresenter* inner = nullptr;
+  std::vector<lv_area_t> landed;
+  bool present(int x, int y, const ui::View565& tile) override {
+    landed.push_back(lv_area_t{x, y, x + tile.w - 1, y + tile.h - 1});
+    return inner->present(x, y, tile);
+  }
+  bool present_parts(int x, int y, int w, int h, const ui::PresentPart* parts,
+                     std::size_t n) override {
+    landed.push_back(lv_area_t{x, y, x + w - 1, y + h - 1});
+    return inner->present_parts(x, y, w, h, parts, n);
+  }
+  std::size_t max_block_px() const override { return inner->max_block_px(); }
+};
+
+/// Counts for one phase of the run (all of them per run, not per step).
+struct Phase {
+  std::uint32_t steps = 0;
+  std::uint32_t renders = 0;             ///< LVGL refreshes
+  std::uint64_t invalidated_px = 0;      ///< pixels LVGL was asked to repaint
+  std::uint32_t checks = 0;              ///< present_check() calls
+  std::uint32_t admitted = 0;            ///< pieces admitted to the table
+  std::uint32_t restarts = 0;            ///< the player's restarts (a table change mid-tick)
+  std::uint32_t fallbacks = 0;           ///< frames shown by invalidating
+  std::uint32_t frozen = 0;              ///< frames of frozen pieces (nothing done for them)
+  std::uint32_t clear_pushes = 0;        ///< pushes clear of the overlay's tree
+  std::uint32_t touching_pushes = 0;     ///< pushes the overlay's tree reaches
+  std::uint32_t touching_published = 0;  ///< piece-steps admitted where the overlay reaches
+};
+
+struct CardRun {
+  ui::PulseCounters pulses;
+  Phase opening;  ///< 1008 ms (the tap) to 1200 ms
+  Phase steady;   ///< 1200 ms to 3008 ms, the card open
+  Phase closing;  ///< 3008 ms (the back pill) to 3600 ms
+  std::size_t rings_under_card = 0;
+  std::size_t clear_pieces = 0;     ///< pieces admitted (clear of the overlay) at the end of steady
+  double clear_rate = 0;            ///< the frames a second those pieces animate at, all together
+  std::size_t frozen_touching = 0;  ///< at the end of steady: frozen pieces the overlay reaches
+  std::size_t frozen_clear = 0;     ///< and frozen pieces it does not (none may be)
+  std::size_t frozen_past_box = 0;  ///< frozen pieces wholly outside the overlay's box
+  std::size_t frozen_after_close = 0;       ///< pieces still frozen at the end
+  std::uint32_t pushes_where_card_was = 0;  ///< after 3200 ms, pushes meeting the card's area
+  std::size_t differing = 0;  ///< pixels differing from LVGL's full render, summed over steps
+  std::uint32_t compared = 0;
+  std::uint32_t open_compared = 0;    ///< comparisons while the card was open
+  std::uint32_t close_compared = 0;   ///< comparisons on or after the step the card closed
+  std::size_t control_differing = 0;  ///< the positive control: before anything ran
+};
+
+/// The safety net (D-082's freeze rule, kept by D-083): plant_rows(), soil, with `memory` for
+/// the sprites (which sets the rate), and the sidebar's card moved over the top row before
+/// anything opens (test-only: nothing in normal operation puts the detail over the map). Plant 0
+/// is tapped at 1008 ms and its detail opens over the row, stays open until 3008 ms, then its
+/// back pill closes it; run to 3600 ms. The player pushes pieces alone (`batch_px` 0) or in
+/// batches. With `compare`, after every step the panel is compared with LVGL's own render of the
+/// whole screen (lvgl_render(), which disturbs nothing), once LVGL has drawn what it has pending.
+/// With `past_box`, the card is placed instead just right of the fourth plant's ring and its back
+/// pill given a 16 px outline: a draw margin past the card's box that only reaches that ring (the
+/// card's own invalidations, of its box, never meet it).
+CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
+                        bool past_box = false) {
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, memory, nullptr, &table);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  CardRun r;
+  if (compare) {
+    const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+    const std::vector<std::uint16_t>& panel = display.framebuffer();
+    for (std::size_t i = 0; i < panel.size(); ++i) r.control_differing += panel[i] != ref[i];
+  }
+  PanelPresenter panel_presenter;
+  panel_presenter.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  panel_presenter.batch_px = batch_px;
+  WherePresenter presenter;
+  presenter.inner = &panel_presenter;
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  lv_display_add_event_cb(display.display(), count_invalidation, LV_EVENT_INVALIDATE_AREA, nullptr);
+  lv_display_add_event_cb(display.display(), count_render, LV_EVENT_RENDER_START, nullptr);
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_update_layout(display.screen());
+  if (past_box) {
+    lv_area_t ring;
+    lv_obj_get_coords(w.pin_pulse[3], &ring);  // the top row's fourth plant
+    lv_obj_set_pos(w.detail, ring.x2 + 3, ring.y1 - 20);
+    lv_obj_set_style_outline_width(w.detail_close, 16, 0);
+    lv_obj_set_style_outline_opa(w.detail_close, LV_OPA_COVER, 0);
+    lv_obj_update_layout(display.screen());
+    lv_area_t box;
+    lv_obj_get_coords(w.detail, &box);
+    REQUIRE(box.x1 == ring.x2 + 3);
+    REQUIRE(lv_obj_get_ext_draw_size(w.detail_close) >= 16);
+  } else {
+    lv_obj_set_pos(w.detail, 100, 100);  // over the top row
+  }
+  lv_area_t card_area{};
+  bool closed = false;
+  for (std::uint32_t t = 0; t <= 3600; t += kTickMs) {
+    display.set_time_ms(t);
+    g_invalidated_px = 0;
+    g_renders = 0;
+    if (t == 1008) {
+      display.tap(180, 64 + 120);  // plant 0: its card opens over the top row
+      app.process_events();
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+      lv_obj_update_layout(w.detail);
+      lv_obj_get_coords(w.overlay_card, &card_area);
+    }
+    if (t == 3008) {
+      lv_area_t back;
+      lv_obj_get_coords(w.detail_close, &back);
+      display.tap((back.x1 + back.x2) / 2, (back.y1 + back.y2) / 2);  // the back pill
+      app.process_events();
+      REQUIRE(lv_obj_is_hidden(w.detail));
+      closed = true;
+    }
+    Phase* ph = t >= 1008 && t < 1200   ? &r.opening
+                : t >= 1200 && t < 3008 ? &r.steady
+                : t >= 3008             ? &r.closing
+                                        : nullptr;
+    ui::Screen::ShownFrames tally;
+    const std::uint32_t restarts_before = player.stats().restarts;
+    presenter.landed.clear();
+    display.run_timers();
+    app.screen().show_due_frames(presenter, &tally);
+    player.tick(t);
+    const bool open = !lv_obj_is_hidden(w.detail);
+    if (ph != nullptr) {
+      ++ph->steps;
+      ph->renders += g_renders;
+      ph->invalidated_px += g_invalidated_px;
+      ph->checks += tally.checks;
+      ph->admitted += tally.admitted;
+      ph->restarts += player.stats().restarts - restarts_before;
+      ph->fallbacks += tally.invalidated;
+      ph->frozen += tally.frozen;
+      for (const lv_area_t& a : presenter.landed) {
+        if (open && overlay_touches(w.detail, a)) {
+          ++ph->touching_pushes;
+        } else {
+          ++ph->clear_pushes;
+        }
+        if (t >= 3200 && a.x1 <= card_area.x2 && card_area.x1 <= a.x2 && a.y1 <= card_area.y2 &&
+            card_area.y1 <= a.y2) {
+          ++r.pushes_where_card_was;
+        }
+      }
+      if (open) {
+        for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+          if (!table.published(slot)) continue;
+          const ui::AnimPiece& p = table.piece(slot);
+          if (overlay_touches(w.detail, lv_area_t{p.x, p.y, p.x + p.w - 1, p.y + p.h - 1})) {
+            ++ph->touching_published;
+          }
+        }
+      }
+    }
+    if (ph == &r.steady) {
+      for (lv_obj_t* ring : w.pin_pulse) {
+        lv_area_t a;
+        lv_obj_get_coords(ring, &a);
+        if (!lv_obj_is_hidden(ring) && a.x1 <= card_area.x2 && card_area.x1 <= a.x2 &&
+            a.y1 <= card_area.y2 && card_area.y1 <= a.y2) {
+          ++r.rings_under_card;
+        }
+      }
+      if (t + kTickMs >= 3008) {
+        // The last steady step: the pieces animating clear of the card, and the frames a second
+        // they should be pushed at (a ring's frame time at this rate, or a room outline's).
+        for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+          ui::PlanRect f;
+          if (table.frozen(slot) && table.watched(slot, &f)) {
+            const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
+            ++(overlay_touches(w.detail, fa) ? r.frozen_touching : r.frozen_clear);
+            lv_area_t box;
+            lv_obj_get_coords(w.detail, &box);
+            if (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1) {
+              ++r.frozen_past_box;
+            }
+          }
+          if (!table.published(slot)) continue;
+          const ui::AnimPiece& p = table.piece(slot);
+          ++r.clear_pieces;
+          if (p.count > 1 && p.frame_ms > 0) r.clear_rate += 1000.0 / p.frame_ms;
+        }
+      }
+    }
+    if (compare) {
+      // What LVGL still has pending is drawn first, as its next refresh would: the comparison
+      // is of what the panel settles to, not of a refresh's lag. Not counted above.
+      lv_refr_now(display.display());
+      const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+      const std::vector<std::uint16_t>& panel = display.framebuffer();
+      std::size_t dd = 0;
+      for (std::size_t i = 0; i < panel.size(); ++i) dd += panel[i] != ref[i] ? 1U : 0U;
+      r.differing += dd;
+      ++r.compared;
+      r.open_compared += open ? 1U : 0U;
+      r.close_compared += closed ? 1U : 0U;
+    }
+  }
+  for (std::size_t slot = 0; slot < table.slots(); ++slot)
+    r.frozen_after_close += table.frozen(slot);
+  r.pulses = app.screen().pulse_counters();
+  lv_display_remove_event_cb_with_user_data(display.display(), count_invalidation, nullptr);
+  lv_display_remove_event_cb_with_user_data(display.display(), count_render, nullptr);
+  return r;
+}
+
+/// Sprite memory for the full rate (/1, 30 frames a second), and for /4 (between /2's need and
+/// /4's at this scene).
+constexpr std::size_t kFullRateMemory = 64U * 1024U * 1024U;
+std::size_t quarter_rate_memory() {
+  static std::size_t memory = 0;
+  if (memory == 0) {
+    const Scenario s = plant_rows();
+    HeadlessDisplay display(1280, 800);
+    SizedPhotos photos;
+    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kFullRateMemory);
+    app.set_layer(Layer::Soil);
+    const std::array<std::size_t, 5> need = app.screen().pulse_counters().need_bytes;
+    memory = (need[2] + need[3]) / 2;
+  }
+  return memory;
+}
+
+void print_phase(const char* name, const Phase& p) {
+  std::printf(
+      "  %-8s %3u steps: %u refreshes, %.1f kpx invalidated, %u checks, %u admitted, %u restarts, "
+      "%u fallbacks, %u frozen frames, %u pushes clear of the card, %u touching it\n",
+      name, p.steps, p.renders, static_cast<double>(p.invalidated_px) / 1000.0, p.checks,
+      p.admitted, p.restarts, p.fallbacks, p.frozen, p.clear_pushes, p.touching_pushes);
+}
+
+}  // namespace
+
+TEST_CASE(
+    "present table: the safety net: a detail forced over pulsing rings costs no work per frame, at "
+    "/1") {
+  // Nothing in normal operation puts the detail over the map since D-083 (the sidebar and
+  // takeover tests below assert it: nothing frozen); the freeze rule is kept as the safety net,
+  // and this test moves the sidebar's card over the top row itself to keep the rule working.
+  // On the panel (a8c7663, a card held open over pulsing plants, sprites at /1) the main loop
+  // ran at a sixth of its idle rate: LVGL refreshed about ten times a second at ~50 ms each (a
+  // refresh inside the card re-renders its text and graph), and each refresh revoked pieces that
+  // were then checked and admitted again: ~250 checks and ~250 admissions per 5 s, 136 restarts.
+  // The old version of this test asserted fallbacks and checks only, never refreshes,
+  // invalidated pixels, admissions or restarts, and was green. Now: every piece the overlay's
+  // tree touches is frozen (D-082, "Covered pieces"), and once the card is steady nothing about
+  // the pulses costs LVGL or the table anything per frame, while the pieces clear of it animate
+  // at the full rate. Pushed alone, so a push is one piece's frame.
+  const CardRun r = card_over_rings(kFullRateMemory, 0, false);
+  std::printf("card over rings at /%u [plant rows, soil, %zu rings, %zu pieces clear of it]:\n",
+              r.pulses.frame_divisor, r.pulses.rings_shown, r.clear_pieces);
+  print_phase("opening", r.opening);
+  print_phase("steady", r.steady);
+  print_phase("closing", r.closing);
+  // The premises: the full rate, rings under the card, pieces beside it.
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.steady.steps > 100);
+  REQUIRE(r.rings_under_card > 0);
+  REQUIRE(r.clear_pieces > 10);
+  // Steady: nothing per frame from the pulses.
+  CHECK(r.steady.renders == 0);
+  CHECK(r.steady.invalidated_px == 0);
+  CHECK(r.steady.checks == 0);
+  CHECK(r.steady.admitted == 0);
+  CHECK(r.steady.restarts == 0);
+  CHECK(r.steady.fallbacks == 0);
+  CHECK(r.steady.frozen > 100);  // the pieces it touches: frames that cost nothing
+  // Frozen are exactly the pieces it touches: none clear of it.
+  CHECK(r.frozen_touching > 0);
+  CHECK(r.frozen_clear == 0);
+  // Nothing the overlay reaches is admitted or pushed while it is open, steady or opening.
+  CHECK(r.steady.touching_published == 0);
+  CHECK(r.steady.touching_pushes == 0);
+  CHECK(r.opening.touching_pushes == 0);
+  // The pieces clear of it animate at the full rate: every frame of every one of them pushed
+  // (rings at 30 frames a second, room outlines at theirs), less a frame at either end of the
+  // window.
+  const double seconds = static_cast<double>(r.steady.steps) * kTickMs / 1000.0;
+  const double pushed = static_cast<double>(r.steady.clear_pushes) / seconds;
+  MESSAGE("clear pieces: " << pushed << " pushes/s for " << r.clear_rate << " frames/s due");
+  CHECK(pushed > 0.95 * r.clear_rate);
+  // The transitions, bounded: opening the card and closing it each cost one round of checks for
+  // the pieces involved and a few refreshes, not a frame's worth for the whole time.
+  CHECK(r.opening.renders <= 4);
+  CHECK(r.opening.checks <= r.clear_pieces);
+  CHECK(r.closing.renders <= 4);
+  CHECK(r.closing.checks <= 2 * r.clear_pieces);
+  // After the close every piece is thawed and pushed again where the card was.
+  CHECK(r.frozen_after_close == 0);
+  CHECK(r.pushes_where_card_was > 50);
+}
+
+TEST_CASE(
+    "present table: the safety net: with a detail forced over pulsing rings, and as it closes, the "
+    "panel equals LVGL's render at every step, at /1 and /4, alone and batched") {
+  for (const bool full : {true, false}) {
+    for (const std::size_t batch_px : {std::size_t{0}, std::size_t{128 * 128}}) {
+      CAPTURE(full);
+      CAPTURE(batch_px);
+      const CardRun r =
+          card_over_rings(full ? kFullRateMemory : quarter_rate_memory(), batch_px, true);
+      REQUIRE(r.pulses.frame_rate3 == (full ? 3U : 12U));
+      // The positive control: the reference render equals a refresh of the whole screen.
+      REQUIRE(r.control_differing == 0);
+      REQUIRE(r.open_compared > 100);
+      REQUIRE(r.close_compared > 30);
+      REQUIRE(r.steady.frozen > 20);  // the comparisons saw frozen pieces
+      CHECK(r.differing == 0);
+      // Equal at every step is not enough: a piece never thawed would show its frozen frame on
+      // both sides. After the close every piece animates again.
+      CHECK(r.frozen_after_close == 0);
+      CHECK(r.pushes_where_card_was > 20);
+    }
+  }
+}
+
+TEST_CASE(
+    "present table: the safety net: pieces only a detail's draw margin reaches, past its box, are "
+    "frozen while it is open and thawed when it closes") {
+  // The detail's own invalidations (opening, closing) cover its box. A draw margin past the box
+  // (here its back pill's outline, the card forced just right of the fourth plant's ring)
+  // reaches pieces those invalidations never meet: opening must still stop their pushes, and
+  // closing must still thaw them. The pixels must hold at every step meanwhile.
+  for (const bool compare : {false, true}) {
+    CAPTURE(compare);
+    const CardRun r = card_over_rings(kFullRateMemory, 0, compare, true);
+    CHECK(r.frozen_past_box > 0);  // pieces reached past the box, frozen
+    CHECK(r.frozen_clear == 0);
+    CHECK(r.steady.touching_published == 0);
+    CHECK(r.steady.touching_pushes == 0);
+    CHECK(r.steady.renders == 0);
+    CHECK(r.steady.checks == 0);
+    CHECK(r.frozen_after_close == 0);
+    CHECK(r.differing == 0);
+  }
+}
+
+namespace {
+
+// ---- the sidebar (D-083): the detail beside the map, never over it -----------------------------
+
+/// Areas LVGL was asked to repaint, and areas it rendered, for one step.
+std::vector<lv_area_t> g_invalidated;
+std::vector<lv_area_t> g_rendered;
+std::uint32_t g_render_starts = 0;
+
+void record_invalidation(lv_event_t* e) {
+  const auto* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
+  if (a != nullptr) g_invalidated.push_back(*a);
+}
+void record_render(lv_event_t* e) {
+  ++g_render_starts;
+  auto* d = static_cast<lv_display_t*>(lv_event_get_current_target(e));
+  for (std::uint32_t i = 0; i < d->inv_p; ++i) {
+    if (d->inv_area_joined[i] == 0U) g_rendered.push_back(d->inv_areas[i]);
+  }
+}
+
+std::uint64_t overlap_px(const lv_area_t& a, const lv_area_t& b) {
+  lv_area_t c;
+  return lv_area_intersect(&c, &a, &b) ? static_cast<std::uint64_t>(lv_area_get_size(&c)) : 0U;
+}
+
+struct SidebarPhase {
+  std::uint32_t steps = 0;
+  std::uint32_t renders = 0;          ///< LVGL refreshes (render starts)
+  std::uint64_t rendered_px = 0;      ///< pixels those refreshes rendered (their joined areas)
+  std::uint32_t map_renders = 0;      ///< rendered areas meeting the map
+  std::uint64_t invalidated_px = 0;   ///< pixels LVGL was asked to repaint, anywhere
+  std::uint64_t map_invalidated = 0;  ///< of them, pixels on the map
+  std::uint64_t outside_slot_px = 0;  ///< of them, pixels neither in the column nor the top bar
+  std::uint64_t outside_card_px = 0;  ///< of them, pixels outside the detail's card
+  std::uint32_t checks = 0;
+  std::uint32_t admitted = 0;
+  std::uint32_t restarts = 0;
+  std::uint32_t fallbacks = 0;
+  std::uint32_t frozen = 0;
+  std::uint32_t pushes = 0;
+};
+
+struct SidebarRun {
+  ui::PulseCounters pulses;
+  SidebarPhase before;     ///< 400 ms to the opening
+  SidebarPhase opening;    ///< 1008 ms (a HUD row tapped) to 1200 ms
+  SidebarPhase steady;     ///< 1200 ms to 2000 ms, the first plant's detail open
+  SidebarPhase switching;  ///< 2000 ms (another pin selected) to 2200 ms
+  SidebarPhase steady2;    ///< 2200 ms to 2800 ms
+  SidebarPhase update;     ///< 2800 ms (the selected plant reports again) to 3008 ms
+  SidebarPhase closing;    ///< 3008 ms (the back pill) to 3600 ms
+  lv_area_t card{};
+  lv_area_t map{};
+  std::size_t pieces = 0;      ///< admitted pieces at the end of steady
+  double rate = 0;             ///< the frames a second they are due, all together
+  std::size_t frozen_end = 0;  ///< frozen slots at the end of steady
+  std::size_t differing = 0;   ///< with `compare`: pixels differing from LVGL's render, summed
+  std::uint32_t compared = 0;
+  std::uint32_t open_compared = 0;
+  std::size_t control_differing = 0;
+  std::string switched_to;  ///< the selection after the switch
+  std::string seen_after_update;
+  bool hud_hidden_while_open = false;
+};
+
+/// plant_rows(), soil, `memory` for the sprites: nothing open until 1008 ms, when the first
+/// thirsty-plant row is tapped (the HUD, beside the map); at 2000 ms another pin is selected on
+/// the map (TapMap, as route_touch() sends it: injected, so the press ring a finger would draw on
+/// the map, D-056, is not counted with the detail's own cost); at 2800 ms the selected plant
+/// reports again (the same value, freshly stamped: only the detail's seen time changes; the
+/// Screen is updated with the view model alone, as the panel's view path does, without the heat
+/// rebuild the host App starts on any new readings, which the panel throttles separately,
+/// D-047); at 3008 ms the back pill is tapped; run to 3600 ms.
+SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool compare,
+                                bool real_press = false) {
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, memory, nullptr, &table);
+  REQUIRE(detail_placement(s.config) == DetailPlacement::Sidebar);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  SidebarRun r;
+  if (compare) {
+    const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+    const std::vector<std::uint16_t>& panel = display.framebuffer();
+    for (std::size_t i = 0; i < panel.size(); ++i) r.control_differing += panel[i] != ref[i];
+  }
+  PanelPresenter presenter;
+  presenter.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  presenter.batch_px = batch_px;
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  lv_display_add_event_cb(display.display(), record_invalidation, LV_EVENT_INVALIDATE_AREA,
+                          nullptr);
+  lv_display_add_event_cb(display.display(), record_render, LV_EVENT_RENDER_START, nullptr);
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  const CanvasRect& m = s.config.canvas.map_area;
+  r.map = lv_area_t{m.x, m.y, m.x + m.width - 1, m.y + m.height - 1};
+  for (std::uint32_t t = 400; t <= 3600; t += kTickMs) {
+    display.set_time_ms(t);
+    g_invalidated.clear();
+    g_rendered.clear();
+    g_render_starts = 0;
+    if (t == 1008) {
+      lv_area_t row;
+      lv_obj_get_coords(w.hud_card[0], &row);
+      display.tap((row.x1 + row.x2) / 2, (row.y1 + row.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+      lv_obj_get_coords(w.overlay_card, &r.card);
+      r.hud_hidden_while_open = lv_obj_is_hidden(w.hud_card[0]);
+    }
+    const CanvasPoint other_pin{180.0 + 64.0 * 3, 64.0 + 120.0 + 152.0};
+    if (t == 2000) {
+      // The second row's fourth plant: another pin, on the map.
+      if (real_press) {
+        // A finger: the press draws D-056's ring on the pin at once, the release hides it and
+        // the click sends the tap.
+        display.press(static_cast<std::int32_t>(other_pin.x),
+                      static_cast<std::int32_t>(other_pin.y));
+      } else {
+        app.on_ui_event(UiEvent::tap_map(other_pin));
+        REQUIRE(app.process_events() == 1);
+        r.switched_to = app.ui_state().selected_pin.value_or("");
+      }
+    }
+    if (real_press && t == 2000 + 4 * kTickMs) {
+      display.release();
+      REQUIRE(app.process_events() == 1);
+      r.switched_to = app.ui_state().selected_pin.value_or("");
+    }
+    if (t == 2800) {
+      Readings again = s.readings;
+      const std::string& id = r.switched_to;
+      const std::string entity = "sensor.example_rows_" + id.substr(4);
+      again.by_entity[entity].last_updated = s.now;  // the same value, reported just now
+      ViewModel vm = app.view_model();
+      build_view_model(s.config, again, s.now, app.ui_state(), vm,
+                       HistorySource{&app.history(), app.screen().history_columns(), 0});
+      ui::SourceStatus status;
+      status.heat_baked = app.screen().bake_ready();  // as the App's own updates say
+      // The App's own header, so only what the reading changes is changed.
+      app.screen().update(vm, ui::HeaderText{clock_text(s.now, 0), ui::summary_text(vm.summary)},
+                          s.now, status);
+      r.seen_after_update = lv_label_get_text(w.overlay_seen);
+    }
+    if (t == 3008) {
+      lv_area_t back;
+      lv_obj_get_coords(w.detail_close, &back);
+      display.tap((back.x1 + back.x2) / 2, (back.y1 + back.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE(lv_obj_is_hidden(w.detail));
+    }
+    SidebarPhase* ph = t < 1008   ? &r.before
+                       : t < 1200 ? &r.opening
+                       : t < 2000 ? &r.steady
+                       : t < 2200 ? &r.switching
+                       : t < 2800 ? &r.steady2
+                       : t < 3008 ? &r.update
+                                  : &r.closing;
+    ui::Screen::ShownFrames tally;
+    const std::uint32_t restarts_before = player.stats().restarts;
+    const std::uint32_t pushes_before = presenter.pushes;
+    display.run_timers();
+    app.screen().show_due_frames(presenter, &tally);
+    player.tick(t);
+    ++ph->steps;
+    ph->renders += g_render_starts;
+    for (const lv_area_t& a : g_rendered) {
+      ph->rendered_px += static_cast<std::uint64_t>(lv_area_get_size(&a));
+      lv_area_t c;
+      if (lv_area_intersect(&c, &a, &r.map)) ++ph->map_renders;
+    }
+    const lv_area_t slot{1280 - kDetailSidebarWidth, 64, 1279, 799};
+    const lv_area_t top_bar{0, 0, 1279, 63};
+    for (const lv_area_t& a : g_invalidated) {
+      const auto px = static_cast<std::uint64_t>(lv_area_get_size(&a));
+      ph->invalidated_px += px;
+      ph->map_invalidated += overlap_px(a, r.map);
+      ph->outside_slot_px += px - overlap_px(a, slot) - overlap_px(a, top_bar);
+      ph->outside_card_px += px - overlap_px(a, r.card);
+    }
+    ph->checks += tally.checks;
+    ph->admitted += tally.admitted;
+    ph->restarts += player.stats().restarts - restarts_before;
+    ph->fallbacks += tally.invalidated;
+    ph->frozen += tally.frozen;
+    ph->pushes += presenter.pushes - pushes_before;
+    if (ph == &r.steady && t + kTickMs >= 2000) {
+      for (std::size_t k = 0; k < table.slots(); ++k) {
+        r.frozen_end += table.frozen(k) ? 1U : 0U;
+        if (!table.published(k)) continue;
+        const ui::AnimPiece& p = table.piece(k);
+        ++r.pieces;
+        if (p.count > 1 && p.frame_ms > 0) r.rate += 1000.0 / p.frame_ms;
+      }
+    }
+    if (compare) {
+      lv_refr_now(display.display());
+      const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+      const std::vector<std::uint16_t>& panel = display.framebuffer();
+      std::size_t dd = 0;
+      for (std::size_t i = 0; i < panel.size(); ++i) dd += panel[i] != ref[i] ? 1U : 0U;
+      r.differing += dd;
+      ++r.compared;
+      r.open_compared += lv_obj_is_hidden(w.detail) ? 0U : 1U;
+    }
+  }
+  r.pulses = app.screen().pulse_counters();
+  lv_display_remove_event_cb_with_user_data(display.display(), record_invalidation, nullptr);
+  lv_display_remove_event_cb_with_user_data(display.display(), record_render, nullptr);
+  return r;
+}
+
+void print_sidebar_phase(const char* name, const SidebarPhase& p) {
+  std::printf(
+      "  %-9s %3u steps: %u refreshes, %.1f kpx rendered (%u areas on the map), %.1f kpx "
+      "invalidated (%.1f on the map, %.1f outside the column and top bar), %u checks, %u "
+      "admitted, %u restarts, %u fallbacks, %u frozen, %u pushes\n",
+      name, p.steps, p.renders, static_cast<double>(p.rendered_px) / 1000.0, p.map_renders,
+      static_cast<double>(p.invalidated_px) / 1000.0,
+      static_cast<double>(p.map_invalidated) / 1000.0,
+      static_cast<double>(p.outside_slot_px) / 1000.0, p.checks, p.admitted, p.restarts,
+      p.fallbacks, p.frozen, p.pushes);
+}
+
+}  // namespace
+
+TEST_CASE("sidebar: open beside pulsing rings, the map costs nothing per frame, at /1") {
+  // Issue 49: the floating card cost the panel's main loop a sixth of its idle rate, and the
+  // freeze that fixed it left stills well past the card. The sidebar is beside the map: once it
+  // is open nothing about it may reach the map, and every pulse keeps being pushed at its rate.
+  // Pushed alone, so a push is one piece's frame.
+  const SidebarRun r = sidebar_beside_rings(kFullRateMemory, 0, false);
+  std::printf("sidebar beside rings at /%u [plant rows, soil, %zu rings, %zu pieces]:\n",
+              r.pulses.frame_divisor, r.pulses.rings_shown, r.pieces);
+  for (const auto& [name, p] : {std::pair<const char*, const SidebarPhase*>{"before", &r.before},
+                                {"opening", &r.opening},
+                                {"steady", &r.steady},
+                                {"switching", &r.switching},
+                                {"steady2", &r.steady2},
+                                {"update", &r.update},
+                                {"closing", &r.closing}}) {
+    print_sidebar_phase(name, *p);
+  }
+  // The premises: the full rate, every ring animated, the detail open in the HUD's place, and the
+  // switch landed on another plant.
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.pulses.rings_shown == 18);
+  REQUIRE(r.steady.steps > 40);
+  REQUIRE(r.pieces > 30);
+  CHECK(r.hud_hidden_while_open);
+  CHECK(r.switched_to == "pin_11");
+  // The card is beside the map, not over it.
+  CHECK(r.card.x1 > r.map.x2);
+  // Steady, twice: nothing at all, and every piece pushed at its due rate.
+  for (const SidebarPhase* p : {&r.steady, &r.steady2}) {
+    CHECK(p->renders == 0);
+    CHECK(p->map_renders == 0);
+    CHECK(p->invalidated_px == 0);
+    CHECK(p->checks == 0);
+    CHECK(p->admitted == 0);
+    CHECK(p->restarts == 0);
+    CHECK(p->fallbacks == 0);
+    CHECK(p->frozen == 0);
+    const double seconds = static_cast<double>(p->steps) * kTickMs / 1000.0;
+    const double pushed = static_cast<double>(p->pushes) / seconds;
+    MESSAGE("pushes " << pushed << "/s for " << r.rate << " frames/s due");
+    CHECK(pushed > 0.95 * r.rate);
+  }
+  CHECK(r.frozen_end == 0);
+  // Opening, switching, closing and a reading for the selected plant: bounded, and none of it
+  // on the map. The freeze rule never fires.
+  for (const SidebarPhase* p : {&r.opening, &r.switching, &r.update, &r.closing}) {
+    CHECK(p->map_renders == 0);
+    CHECK(p->map_invalidated == 0);
+    CHECK(p->checks == 0);
+    CHECK(p->admitted == 0);
+    CHECK(p->restarts == 0);
+    CHECK(p->fallbacks == 0);
+    CHECK(p->frozen == 0);
+    CHECK(p->renders <= 4);
+  }
+  // A reading for the selected plant repaints only the sidebar (its seen time), and something.
+  CHECK(r.seen_after_update == "seen just now");
+  CHECK(r.update.invalidated_px > 0);
+  CHECK(r.update.outside_card_px == 0);
+  // The transitions repaint inside the column (and the top bar) only, at most the column once.
+  for (const SidebarPhase* p : {&r.opening, &r.switching, &r.update, &r.closing}) {
+    CHECK(p->outside_slot_px == 0);
+    CHECK(p->rendered_px <= 360U * 736U);
+  }
+}
+
+TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") {
+  // D-083: with the sidebar open a tap on another pin switches the detail, and the press ring
+  // (D-056) a finger draws on that pin is part of the cost (the test above injects the tap and
+  // does not see it). Same run, the tap delivered as a press and a release.
+  const SidebarRun r = sidebar_beside_rings(kFullRateMemory, 0, false, true);
+  const SidebarRun injected = sidebar_beside_rings(kFullRateMemory, 0, false, false);
+  print_sidebar_phase("switching", r.switching);
+  print_sidebar_phase("injected", injected.switching);
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.pulses.rings_shown == 18);
+  REQUIRE(r.switched_to == "pin_11");
+  // The ring's own box is a plant's radius plus 6 (56 px square, 3.1 kpx), drawn at the press
+  // and cleared at the release; every piece it touches is revoked by that invalidation and
+  // checked and admitted again. Measured (soil, /1, 18 rings in 90 pieces): 79.1 kpx of the map
+  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen, the
+  // same in five runs (the run is deterministic). The bounds are those numbers plus a fixed
+  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring.
+  // The injected run is the control: the same switch with no press draws nothing on the map.
+  CHECK(injected.switching.map_invalidated == 0);
+  CHECK(r.switching.map_invalidated > 0);  // positive control: the ring is on the map
+  CHECK(r.switching.map_invalidated <= 80200U);
+  CHECK(r.switching.renders <= 4);
+  CHECK(r.switching.checks <= 11);
+  CHECK(r.switching.admitted <= 9);
+  CHECK(r.switching.fallbacks <= 5);
+  CHECK(r.switching.restarts == 0);
+  CHECK(r.switching.frozen == 0);
+  CHECK(r.steady.map_invalidated == 0);
+  // The pulses resume pushing at their rate afterwards.
+  CHECK(r.steady2.pushes > 0);
+  CHECK(r.steady2.pushes + r.steady2.pushes / 10 >= injected.steady2.pushes);
+  CHECK(r.steady2.checks == 0);
+  CHECK(r.steady2.map_invalidated == 0);
+}
+
+TEST_CASE(
+    "sidebar: the panel equals LVGL's render at every step, open, switching and closing, at /1 "
+    "and /4, alone and batched") {
+  for (const bool full : {true, false}) {
+    for (const std::size_t batch_px : {std::size_t{0}, std::size_t{128 * 128}}) {
+      CAPTURE(full);
+      CAPTURE(batch_px);
+      const SidebarRun r =
+          sidebar_beside_rings(full ? kFullRateMemory : quarter_rate_memory(), batch_px, true);
+      REQUIRE(r.pulses.frame_rate3 == (full ? 3U : 12U));
+      REQUIRE(r.control_differing == 0);
+      REQUIRE(r.open_compared > 100);
+      CHECK(r.differing == 0);
+      CHECK(r.steady.frozen == 0);
+    }
+  }
+}
+
+namespace {
+
+// ---- the takeover (D-083): the map is not on screen, so nothing about it may cost anything -----
+
+/// Checks every push against the clock: the frame pushed for a piece is the one frame_at() says
+/// for the tick's time (pushed alone, so a push is one piece).
+struct ClockPresenter final : ui::Presenter {
+  PanelPresenter* inner = nullptr;
+  const ui::PresentTable* table = nullptr;
+  std::uint32_t now_ms = 0;
+  std::uint32_t pushes = 0;
+  std::uint32_t on_clock = 0;
+  std::uint32_t off_clock = 0;
+  bool present(int x, int y, const ui::View565& tile) override {
+    ++pushes;
+    bool matched = false;
+    for (std::size_t k = 0; k < table->slots() && !matched; ++k) {
+      if (!table->published(k)) continue;
+      const ui::AnimPiece& p = table->piece(k);
+      if (p.x != x || p.y != y) continue;
+      matched = true;
+      const int f = ui::frame_at(p, now_ms);
+      const std::uint16_t* expect = p.px + static_cast<std::size_t>(f) * p.frame_px;
+      if (f >= 0 && tile.px == expect) {
+        ++on_clock;
+      } else {
+        ++off_clock;
+      }
+    }
+    if (!matched) ++off_clock;
+    return inner->present(x, y, tile);
+  }
+  std::size_t max_block_px() const override { return 0; }
+};
+
+struct TakeoverPhase {
+  std::uint32_t steps = 0;
+  std::uint32_t renders = 0;
+  std::uint64_t invalidated_px = 0;
+  std::uint32_t checks = 0;
+  std::uint32_t admitted = 0;
+  std::uint32_t restarts = 0;
+  std::uint32_t fallbacks = 0;
+  std::uint32_t frozen = 0;
+  std::uint32_t pushes = 0;
+  std::uint32_t player_ticks = 0;
+};
+
+struct TakeoverRun {
+  ui::PulseCounters pulses;
+  TakeoverPhase before;   ///< 400 ms to the opening
+  TakeoverPhase opening;  ///< 1008 ms (a HUD row tapped) to 1200 ms
+  TakeoverPhase steady;   ///< 1200 ms to 2400 ms, the takeover open
+  TakeoverPhase closing;  ///< 2400 ms (its close control) to 3200 ms
+  // At the start and end of steady: what the sprites hold and have done, and the memory port.
+  ui::PulseCounters steady_start;
+  ui::PulseCounters steady_end;
+  std::size_t bulk_start = 0;
+  std::size_t bulk_end = 0;
+  bool base_hidden = false;    ///< the map, top bar and HUD hidden while it was open
+  std::uint32_t on_clock = 0;  ///< pushes after the close of the clock's frame
+  std::uint32_t off_clock = 0;
+  std::size_t differing = 0;  ///< the panel against LVGL's render at the end
+};
+
+/// plant_rows() with a takeover config, soil, sprites at /1: the first thirsty-plant row is
+/// tapped at 1008 ms and the takeover covers the canvas; at 2400 ms its close control is tapped;
+/// run to 3200 ms. A reading changes under it at 1808 ms (a pin the map would redraw).
+TakeoverRun takeover_over_rings() {
+  Scenario s = plant_rows();
+  s.config.detail.presentation = DetailPresentation::Takeover;
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kFullRateMemory, nullptr,
+          &table);
+  REQUIRE(detail_placement(s.config) == DetailPlacement::Takeover);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  PanelPresenter panel;
+  panel.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  ClockPresenter presenter;
+  presenter.inner = &panel;
+  presenter.table = &table;
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  lv_display_add_event_cb(display.display(), count_invalidation, LV_EVENT_INVALIDATE_AREA, nullptr);
+  lv_display_add_event_cb(display.display(), count_render, LV_EVENT_RENDER_START, nullptr);
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  TakeoverRun r;
+  for (std::uint32_t t = 400; t <= 3200; t += kTickMs) {
+    display.set_time_ms(t);
+    g_invalidated_px = 0;
+    g_renders = 0;
+    if (t == 1008) {
+      lv_area_t row;
+      lv_obj_get_coords(w.hud_card[0], &row);
+      display.tap((row.x1 + row.x2) / 2, (row.y1 + row.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+      r.base_hidden = lv_obj_is_hidden(w.base);
+    }
+    if (t == 1200) {
+      r.steady_start = app.screen().pulse_counters();
+      r.bulk_start = ui::bulk_stats().in_use;
+    }
+    if (t == 1808) {
+      // A reading under it: another plant than the one shown, drier still (its ring, the heat
+      // image and the HUD's order would all be redrawn on the map; the takeover shows none of
+      // them). The host rebuilds its heat image at once.
+      Readings drier = s.readings;
+      drier.by_entity["sensor.example_rows_5"].value = 1.0;
+      app.set_readings(drier, s.now);
+    }
+    if (t == 2400) {
+      r.steady_end = app.screen().pulse_counters();
+      r.bulk_end = ui::bulk_stats().in_use;
+      lv_area_t close;
+      lv_obj_get_coords(w.detail_close, &close);
+      display.tap((close.x1 + close.x2) / 2, (close.y1 + close.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      REQUIRE(lv_obj_is_hidden(w.detail));
+      presenter.on_clock = 0;
+      presenter.off_clock = 0;
+    }
+    TakeoverPhase* ph = t < 1008   ? &r.before
+                        : t < 1200 ? &r.opening
+                        : t < 2400 ? &r.steady
+                                   : &r.closing;
+    ui::Screen::ShownFrames tally;
+    const std::uint32_t restarts_before = player.stats().restarts;
+    const std::uint32_t pushes_before = presenter.pushes;
+    const std::uint32_t ticks_before = player.stats().ticks;
+    display.run_timers();
+    app.screen().show_due_frames(presenter, &tally);
+    presenter.now_ms = t;
+    player.tick(t);
+    ++ph->steps;
+    ph->renders += g_renders;
+    ph->invalidated_px += g_invalidated_px;
+    ph->checks += tally.checks;
+    ph->admitted += tally.admitted;
+    ph->restarts += player.stats().restarts - restarts_before;
+    ph->fallbacks += tally.invalidated;
+    ph->frozen += tally.frozen;
+    ph->pushes += presenter.pushes - pushes_before;
+    ph->player_ticks += player.stats().ticks - ticks_before;
+  }
+  r.on_clock = presenter.on_clock;
+  r.off_clock = presenter.off_clock;
+  r.pulses = app.screen().pulse_counters();
+  const std::vector<std::uint16_t> shown = display.framebuffer();
+  lv_obj_invalidate(display.screen());
+  display.render();
+  const std::vector<std::uint16_t>& lvgl = display.framebuffer();
+  for (std::size_t i = 0; i < shown.size(); ++i) r.differing += shown[i] != lvgl[i] ? 1U : 0U;
+  lv_display_remove_event_cb_with_user_data(display.display(), count_invalidation, nullptr);
+  lv_display_remove_event_cb_with_user_data(display.display(), count_render, nullptr);
+  return r;
+}
+
+void print_takeover_phase(const char* name, const TakeoverPhase& p) {
+  std::printf(
+      "  %-8s %3u steps: %u refreshes, %.1f kpx invalidated, %u checks, %u admitted, %u "
+      "restarts, %u fallbacks, %u frozen, %u pushes in %u player ticks\n",
+      name, p.steps, p.renders, static_cast<double>(p.invalidated_px) / 1000.0, p.checks,
+      p.admitted, p.restarts, p.fallbacks, p.frozen, p.pushes, p.player_ticks);
+}
+
+}  // namespace
+
+TEST_CASE("takeover: while it covers the map the player is paused, and resumes by the clock") {
+  // D-083: a takeover hides the map. Nothing about the pulses may cost anything meanwhile: no
+  // push, no check, no admission, no invalidation, no refresh, no capture, no memory taken or
+  // given. Closed, every piece is checked again and pushed at the frame the clock says.
+  const TakeoverRun r = takeover_over_rings();
+  std::printf("takeover over rings at /%u [plant rows, soil, %zu rings]:\n", r.pulses.frame_divisor,
+              r.pulses.rings_shown);
+  print_takeover_phase("before", r.before);
+  print_takeover_phase("opening", r.opening);
+  print_takeover_phase("steady", r.steady);
+  print_takeover_phase("closing", r.closing);
+  // The premises: rings pushed before it opened, the player ticking all along.
+  REQUIRE(r.pulses.frame_rate3 == 3);
+  REQUIRE(r.pulses.rings_shown == 18);
+  REQUIRE(r.before.pushes > 100);
+  REQUIRE(r.steady.player_ticks == r.steady.steps);
+  CHECK(r.base_hidden);
+  // Opening: one refresh of the takeover; no check or admission.
+  CHECK(r.opening.renders <= 2);
+  CHECK(r.opening.checks == 0);
+  CHECK(r.opening.admitted == 0);
+  // Steady: nothing at all.
+  CHECK(r.steady.pushes == 0);
+  CHECK(r.steady.checks == 0);
+  CHECK(r.steady.admitted == 0);
+  CHECK(r.steady.restarts == 0);
+  CHECK(r.steady.fallbacks == 0);
+  CHECK(r.steady.frozen == 0);
+  CHECK(r.steady.renders == 0);
+  CHECK(r.steady.invalidated_px == 0);
+  CHECK(r.steady_end.frames == r.steady_start.frames);
+  CHECK(r.steady_end.captures == r.steady_start.captures);
+  CHECK(r.steady_end.sets_built == r.steady_start.sets_built);
+  CHECK(r.steady_end.tile_bytes == r.steady_start.tile_bytes);
+  CHECK(r.bulk_end == r.bulk_start);
+  // Closed: pushes again, each of them the clock's frame, and the panel is what LVGL draws.
+  CHECK(r.closing.pushes > 100);
+  CHECK(r.closing.checks > 0);
+  CHECK(r.on_clock > 100);
+  CHECK(r.off_clock == 0);
+  CHECK(r.differing == 0);
 }
 
 TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {

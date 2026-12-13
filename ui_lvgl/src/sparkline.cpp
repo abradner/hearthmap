@@ -53,6 +53,12 @@ int sparkline_row(int value, int scale_min, int scale_max, int height) {
   return ((scale_max - v) * bottom + span / 2) / span;
 }
 
+int graph_column_x(int c, int columns, int width) {
+  const int plot = width - 2 * kGraphMargin;
+  if (columns <= 1 || columns >= plot) return kGraphMargin + c;
+  return kGraphMargin + (c * (plot - 1) + (columns - 1) / 2) / (columns - 1);
+}
+
 void render_graph(const HistoryView& view, std::uint16_t* px, int width, int height,
                   const GraphStyle& style) {
   if (px == nullptr || width <= 0 || height <= 0) return;
@@ -66,8 +72,10 @@ void render_graph(const HistoryView& view, std::uint16_t* px, int width, int hei
   const int lo = view.scale_min;
   const int hi = view.scale_max;
   const Canvas cv{px, width, height};
+  const int n = static_cast<int>(view.columns.size());
+  auto col_x = [n, width](int c) { return graph_column_x(c, n, width); };
   const int x0 = kGraphMargin;
-  const int plot_end = std::min(width, x0 + static_cast<int>(view.columns.size()));
+  const int plot_end = n > 0 ? std::min(width, col_x(n - 1) + 1) : x0;
   const int band_x_end = std::max(plot_end, std::min(width, width - kGraphMargin));
 
   // Background, then the band's rows (clipped to the scale), whole rows at a time.
@@ -91,32 +99,55 @@ void render_graph(const HistoryView& view, std::uint16_t* px, int width, int hei
   // Day boundaries: a faint line up the plot and a tick at its foot.
   const int tick_rows = std::min(6, height);
   for (std::size_t k = 0; k < view.day_ticks && k < view.day_tick_columns.size(); ++k) {
-    const int x = x0 + view.day_tick_columns[k];
+    const int x = col_x(view.day_tick_columns[k]);
     for (int y = 0; y < height; ++y) cv.set(x, y, y >= height - tick_rows ? tick : grid);
   }
-  // The line: each column from its row to the previous column's (joined), line_px rows thick.
+  // The line, line_px rows thick: each pixel column from its row to the previous pixel column's
+  // (joined). Between two view columns spread over several pixel columns the rows run straight
+  // from one value's row to the next's; a gap column breaks the line.
   const int thick = std::max(2, style.line_px);
-  int prev = -1;  // row of the previous column, -1 after a gap
-  for (int x = x0; x < plot_end; ++x) {
-    const std::int16_t v = view.columns[static_cast<std::size_t>(x - x0)];
-    if (v == kSparkGap) {
-      prev = -1;
-      continue;
-    }
-    const int y = sparkline_row(v, lo, hi, height);
+  auto draw_column = [&](int x, int y, int prev) {
     const int top = prev < 0 ? y : std::min(y, prev);
     const int bottom = std::min(height - 1, (prev < 0 ? y : std::max(y, prev)) + thick - 1);
     for (int r = top; r <= bottom; ++r) cv.set(x, r, line);
+  };
+  int prev_x = -1;  // pixel column of the previous view column, -1 after a gap
+  int prev = -1;    // its row
+  for (int c = 0; c < n; ++c) {
+    const std::int16_t v = view.columns[static_cast<std::size_t>(c)];
+    if (v == kSparkGap) {
+      prev = -1;
+      prev_x = -1;
+      continue;
+    }
+    const int x = col_x(c);
+    const int y = sparkline_row(v, lo, hi, height);
+    if (prev < 0 || x <= prev_x + 1) {
+      draw_column(x, y, prev);
+    } else {
+      // Straight from (prev_x, prev) to (x, y): each pixel column's row, rounded, joined to the
+      // one before it.
+      int last = prev;
+      const int span = x - prev_x;
+      for (int xx = prev_x + 1; xx <= x; ++xx) {
+        const int k = xx - prev_x;
+        const int num = (y - prev) * k;
+        const int yy = prev + (num >= 0 ? (num + span / 2) / span : -((-num + span / 2) / span));
+        draw_column(xx, yy, last);
+        last = yy;
+      }
+    }
     prev = y;
+    prev_x = x;
   }
   if (!view.available) return;
   const int mid = (thick - 1) / 2;  // the dots sit on the line's centre
   if (style.markers) {
-    cv.disc(x0 + view.low_column, sparkline_row(view.low, lo, hi, height) + mid, 3, marker);
-    cv.disc(x0 + view.high_column, sparkline_row(view.high, lo, hi, height) + mid, 3, marker);
+    cv.disc(col_x(view.low_column), sparkline_row(view.low, lo, hi, height) + mid, 3, marker);
+    cv.disc(col_x(view.high_column), sparkline_row(view.high, lo, hi, height) + mid, 3, marker);
   }
   if (style.latest_radius > 0) {
-    const int x = x0 + view.latest_column;
+    const int x = col_x(view.latest_column);
     const int y = sparkline_row(view.latest, lo, hi, height) + mid;
     cv.disc(x, y, style.latest_radius + 2, card, style.latest_radius);
     cv.disc(x, y, style.latest_radius, line);

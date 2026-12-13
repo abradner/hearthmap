@@ -594,7 +594,7 @@ TEST_CASE("a climate overlay's first graph follows the active layer; the second 
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
   CHECK(vm.overlay_history[0].role == Role::Temperature);
   // Temperature only: no second graph.
-  ui.overlay_pin = std::string("clim_kitchen");
+  ui.selected_pin = std::string("clim_kitchen");
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
   CHECK(vm.overlay_history[0].kept);
   CHECK_FALSE(vm.overlay_history[1].kept);
@@ -602,7 +602,7 @@ TEST_CASE("a climate overlay's first graph follows the active layer; the second 
   ui = UiState{Layer::Temperature, std::string("clim_balcony")};
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
   CHECK_FALSE(vm.overlay_history[0].band.has_value());
-  ui.overlay_pin = std::string("clim_living");
+  ui.selected_pin = std::string("clim_living");
   build_view_model(config, readings, kFlatNow, ui, vm, HistorySource{&k.h, 580});
   REQUIRE(vm.overlay_history[0].band.has_value());
   const Band& b = config.layer(Layer::Temperature).band;

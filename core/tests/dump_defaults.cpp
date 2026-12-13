@@ -79,6 +79,14 @@ int main() {
   std::printf("  \"room_outdoor\": %s,\n", hearthmap::Room{}.outdoor ? "true" : "false");
   std::printf("  \"stale_after_s\": %lld,\n", static_cast<long long>(c.stale_after));
   std::printf("  \"hud_max_items\": %d,\n", static_cast<int>(c.hud.max_items));
+  const char* presentation = "auto";
+  if (c.detail.presentation == hearthmap::DetailPresentation::Sidebar) presentation = "sidebar";
+  if (c.detail.presentation == hearthmap::DetailPresentation::Takeover) presentation = "takeover";
+  std::printf("  \"detail_presentation\": \"%s\",\n", presentation);
+  std::printf("  \"detail_sidebar_width\": %d,\n",
+              static_cast<int>(hearthmap::kDetailSidebarWidth));
+  std::printf("  \"detail_sidebar_min_height\": %d,\n",
+              static_cast<int>(hearthmap::kDetailSidebarMinHeight));
   std::printf("  \"grid_cols\": %d,\n", static_cast<int>(c.heat.grid_cols));
   std::printf("  \"grid_rows\": %d,\n", static_cast<int>(c.heat.grid_rows));
   std::printf("  \"idw_power\": %.17g,\n", c.heat.idw_power);

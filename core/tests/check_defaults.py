@@ -6,6 +6,9 @@ Three copies of the same numbers exist (docs/decisions.md D-007):
      hearthmap_dump_defaults;
   2. schema/README.md: the band defaults table and the top-level field tables;
   3. schema/hearthmap.schema.json: its "default" keywords (and map_area's description).
+The sidebar's fit rule (kDetailSidebarWidth, kDetailSidebarMinHeight, D-083) is a pair of
+numbers the README's `detail` row and the schema's presentation description both state; they
+are checked against core's constants too.
 This script fails when any two disagree. --self-test plants a mismatch in each source in turn
 and fails unless every planted mismatch is caught (a check counts only once seen to fail).
 
@@ -43,6 +46,7 @@ SCHEMA_DEFAULTS = {
     "/$defs/layer/properties/enabled": "layers_enabled",
     "/$defs/layers/properties/default": "default_layer",
     "/$defs/hud/properties/max_items": "hud_max_items",
+    "/$defs/detail/properties/presentation": "detail_presentation",
     "/$defs/heat/properties/grid_cols": "grid_cols",
     "/$defs/heat/properties/grid_rows": "grid_rows",
     "/$defs/heat/properties/idw_power": "idw_power",
@@ -130,6 +134,14 @@ def parse_readme_scalars(readme: str) -> dict[str, object]:
     out["temperature_unit"] = _default_in(unit_cells[2]).strip('"')
     hud = _row(readme, "hud")
     out["hud_max_items"] = int(_default_in(hud, "max_items"))
+    detail = _row(readme, "detail")
+    out["detail_presentation"] = _default_in(detail, "presentation").strip('"')
+    m = re.search(r"at least (\d+) px of canvas lie right of `map_area`", detail)
+    n = re.search(r"the canvas is at least (\d+) px tall", detail)
+    if not m or not n:
+        raise ValueError("README's detail row does not state the sidebar's width and height")
+    out["detail_sidebar_width"] = int(m.group(1))
+    out["detail_sidebar_min_height"] = int(n.group(1))
     heat = _row(readme, "heat")
     out["grid_cols"] = int(_default_in(heat, "grid_cols"))
     out["grid_rows"] = int(_default_in(heat, "grid_rows"))
@@ -160,6 +172,14 @@ def collect_schema_defaults(node: object, pointer: str = "") -> dict[str, object
         for i, v in enumerate(node):
             found.update(collect_schema_defaults(v, f"{pointer}/{i}"))
     return found
+
+
+def schema_sidebar_rule(schema: dict) -> tuple[int, int] | None:
+    """The (width, height) the presentation description says the sidebar needs."""
+    desc = schema["$defs"]["detail"]["properties"]["presentation"]["description"]
+    m = re.search(r"needs a (\d+) px column of canvas right of map_area and a canvas at least "
+                  r"(\d+) px tall", desc)
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def schema_map_area_whole_canvas(schema: dict) -> bool:
@@ -214,6 +234,15 @@ def compare(dump: dict, readme: str, schema: dict) -> list[str]:
                 f"schema default at {pointer} is {found[pointer]!r}, core has {expected!r}"
             )
     try:
+        rule = schema_sidebar_rule(schema)
+        core_rule = (dump["detail_sidebar_width"], dump["detail_sidebar_min_height"])
+        if rule is None:
+            problems.append("schema presentation description does not state the sidebar's width and height")
+        elif rule != core_rule:
+            problems.append(f"schema says the sidebar needs {rule}, core has {core_rule}")
+    except KeyError as e:
+        problems.append(f"schema: no {e}")
+    try:
         if not schema_map_area_whole_canvas(schema):
             problems.append("schema map_area description does not say it defaults to the whole canvas")
     except KeyError as e:
@@ -258,6 +287,21 @@ def self_test(dump: dict, readme: str, schema: dict) -> int:
         "README band row deleted": (dump, readme_with(_band_row(readme, "air") + "\n", ""), schema),
         "README stale_after_s": (dump, readme_with("`10800` (3 h)", "`10801` (3 h)"), schema),
         "README hud max_items": (dump, readme_with("default `6`", "default `7`"), schema),
+        "README detail presentation": (
+            dump, readme_with("default `auto`", "default `takeover`"), schema),
+        "core detail presentation": (dump_with(["detail_presentation"], "sidebar"), readme, schema),
+        "README sidebar height": (
+            dump, readme_with("at least 692 px tall", "at least 680 px tall"), schema),
+        "README sidebar width": (
+            dump, readme_with("at least 360 px of canvas", "at least 344 px of canvas"), schema),
+        "core sidebar height": (dump_with(["detail_sidebar_min_height"], 700), readme, schema),
+        "core sidebar width": (dump_with(["detail_sidebar_width"], 376), readme, schema),
+        "schema sidebar height": (dump, readme, schema_with(
+            ["$defs", "detail", "properties", "presentation", "description"],
+            schema["$defs"]["detail"]["properties"]["presentation"]["description"].replace(
+                "at least 692 px tall", "at least 600 px tall"))),
+        "schema detail presentation": (dump, readme, schema_with(
+            ["$defs", "detail", "properties", "presentation", "default"], "takeover")),
         "README map_area": (
             dump, readme_with("`{0, 0, width, height}`", "`{0, 0, 960, 800}`"), schema),
         "schema map_area": (dump, readme, schema_with(

@@ -145,13 +145,13 @@ TEST_CASE("apply: tap a pin opens it; a second tap closes; another pin switches"
   const UiEvent tap_c = UiEvent::tap_map(canvas_of(c, 2));
   UiState s = initial_ui_state(c);
   s = apply(c, s, tap_a);
-  CHECK(s.overlay_pin == "a");
+  CHECK(s.selected_pin == "a");
   s = apply(c, s, tap_c);
-  CHECK(s.overlay_pin == "c");
+  CHECK(s.selected_pin == "c");
   s = apply(c, s, tap_c);
-  CHECK_FALSE(s.overlay_pin.has_value());
+  CHECK_FALSE(s.selected_pin.has_value());
   s = apply(c, s, tap_c);
-  CHECK(s.overlay_pin == "c");
+  CHECK(s.selected_pin == "c");
 }
 
 TEST_CASE("apply: tap a room, empty map or outside the map closes the overlay") {
@@ -159,13 +159,13 @@ TEST_CASE("apply: tap a room, empty map or outside the map closes the overlay") 
   for (CanvasPoint p : {CanvasPoint{150, 700}, CanvasPoint{1000, 100}}) {
     CAPTURE(p.x);
     const UiState s = apply(c, state(Layer::Temperature, "a"), UiEvent::tap_map(p));
-    CHECK_FALSE(s.overlay_pin.has_value());
+    CHECK_FALSE(s.selected_pin.has_value());
     CHECK(s.active_layer == Layer::Temperature);
   }
   Config sparse = c;
   sparse.rooms.resize(1);
   CHECK_FALSE(
-      apply(sparse, state(Layer::Temperature, "a"), UiEvent::tap_map({800, 700})).overlay_pin);
+      apply(sparse, state(Layer::Temperature, "a"), UiEvent::tap_map({800, 700})).selected_pin);
 }
 
 TEST_CASE("apply: select layer keeps the overlay; a disabled layer is ignored") {
@@ -173,7 +173,7 @@ TEST_CASE("apply: select layer keeps the overlay; a disabled layer is ignored") 
   c.layers[index_of(Layer::Air)].enabled = false;
   UiState s = apply(c, state(Layer::Temperature, "a"), UiEvent::select_layer(Layer::Soil));
   CHECK(s.active_layer == Layer::Soil);
-  CHECK(s.overlay_pin == "a");
+  CHECK(s.selected_pin == "a");
   s = apply(c, s, UiEvent::select_layer(Layer::Air));
   CHECK(s.active_layer == Layer::Soil);
 }
@@ -181,18 +181,18 @@ TEST_CASE("apply: select layer keeps the overlay; a disabled layer is ignored") 
 TEST_CASE("apply: HUD item opens its pin; an unknown id changes nothing") {
   const Config c = geo_config();
   UiState s = apply(c, state(Layer::Humidity), UiEvent::tap_hud_item("c"));
-  CHECK(s.overlay_pin == "c");
+  CHECK(s.selected_pin == "c");
   s = apply(c, s, UiEvent::tap_hud_item("c"));  // not a toggle
-  CHECK(s.overlay_pin == "c");
+  CHECK(s.selected_pin == "c");
   s = apply(c, s, UiEvent::tap_hud_item("nope"));
-  CHECK(s.overlay_pin == "c");
+  CHECK(s.selected_pin == "c");
   CHECK(s.active_layer == Layer::Humidity);
 }
 
 TEST_CASE("apply: close overlay") {
   const Config c = geo_config();
-  CHECK_FALSE(apply(c, state(Layer::Soil, "a"), UiEvent::close_overlay()).overlay_pin);
-  CHECK_FALSE(apply(c, state(Layer::Soil), UiEvent::close_overlay()).overlay_pin);
+  CHECK_FALSE(apply(c, state(Layer::Soil, "a"), UiEvent::close_detail()).selected_pin);
+  CHECK_FALSE(apply(c, state(Layer::Soil), UiEvent::close_detail()).selected_pin);
 }
 
 // --- build_view_model: HUD -------------------------------------------------------------------

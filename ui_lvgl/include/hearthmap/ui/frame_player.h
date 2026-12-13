@@ -122,12 +122,37 @@ class PresentTable {
   // ---- the writer (LVGL's thread). Reads need no lock: it is the only writer. ----
   void publish(std::size_t slot, const AnimPiece& p);
   void revoke(std::size_t slot);
-  /// Revokes every piece whose rectangle meets (x1, y1)-(x2, y2) (inclusive), grown by `margin`.
-  /// For LVGL's invalidations, which may run inside LVGL's own callbacks.
+  /// Revokes every piece whose rectangle meets (x1, y1)-(x2, y2) (inclusive), grown by `margin`,
+  /// and releases frozen and refused ones there. For LVGL's invalidations, which may run inside
+  /// LVGL's own callbacks: something changed there.
   void revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
                    std::int32_t margin);
+  /// Revokes every admitted piece that meets the area: for LVGL's renders, which would overwrite
+  /// a push landing between the render and its flush (D-082). Frozen and refused pieces are not
+  /// pushed, so a render leaves them as they are.
+  void revoke_rendered(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);
   void revoke_all();
   bool published(std::size_t slot) const { return slot < on_.size() && on_[slot] != 0; }
+  /// A piece an open overlay touches is frozen at its rectangle instead of admitted (D-082,
+  /// "Covered pieces"): never pushed and never checked; the writer leaves its descriptor on the
+  /// frame it shows. The player never sees it. Every revocation that would revoke a piece there
+  /// (revoke(), revoke_area(), revoke_all(), publish()) thaws it, as does thaw_frozen(), so its
+  /// next frame is checked again.
+  void freeze(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h);
+  bool frozen(std::size_t slot) const {
+    return slot < watch_.size() && watch_[slot].state == kFrozen;
+  }
+  /// Thaws every frozen piece (the overlay closed), admitted ones untouched.
+  void thaw_frozen();
+  /// A piece partly under something else, which cannot be pushed: refused until revoke_area()
+  /// meets it (or it is revoked), drawn meanwhile by LVGL with each frame without being checked
+  /// again.
+  void refuse(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h);
+  bool refused(std::size_t slot) const {
+    return slot < watch_.size() && watch_[slot].state == kRefused;
+  }
+  /// Where an admitted, frozen or refused piece is; false for a slot that is none of those.
+  bool watched(std::size_t slot, PlanRect* out) const;
   const AnimPiece& piece(std::size_t slot) const { return pieces_[slot]; }
   /// Replaces every batch: batch b's slots are slot_list[first, first + parts). Every slot must be
   /// published, and at most `batches` batches and 4 x `slots` slots (reserve()) are kept.
@@ -150,6 +175,7 @@ class PresentTable {
 
  private:
   void drop_batches_with(std::size_t slot);
+  void revoke_admitted(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);
 
   BusLock* lock_;
   BulkBuffer<AnimPiece> pieces_;
@@ -157,6 +183,16 @@ class PresentTable {
   BulkBuffer<AnimBatch> batches_;
   BulkBuffer<std::uint32_t> batch_slots_;
   BulkBuffer<std::uint32_t> batch_of_;  ///< per slot: its batch + 1, 0 for none
+  static constexpr std::uint8_t kAdmitted = 0, kFrozen = 1, kRefused = 2;
+  /// Per slot, where it is (what revoke_area() judges it by) and its state; kAdmitted with on_
+  /// clear is "none". The writer's alone (the player never reads it): no lock.
+  struct Watch {
+    std::int32_t x = 0, y = 0, w = 0, h = 0;
+    std::uint8_t state = kAdmitted;
+  };
+  void set_watch(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h,
+                 std::uint8_t state);
+  BulkBuffer<Watch> watch_;
   std::size_t batch_count_ = 0;
   std::size_t batch_slot_count_ = 0;
   std::uint32_t generation_ = 0;

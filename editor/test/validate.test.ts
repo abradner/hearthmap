@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "../src/lib/types";
 import { editorIssues, issueTarget, schemaIssues, validateConfig, hasErrors, effectiveBand } from "../src/lib/validate";
+import { DETAIL_SIDEBAR_MIN_HEIGHT } from "../src/lib/defaults";
 import { clone, example, examplePhotoIds } from "./helpers";
 
 const paths = (c: unknown, photos = examplePhotoIds()) => validateConfig(c, photos).map((i) => `${i.severity} ${i.path}`);
@@ -119,6 +120,32 @@ describe("editor checks", () => {
       "error /layers/temperature",
     );
     expect(paths(mutate((x) => void (x.layers = { air: { scale_min: 3000 } })))).toContain("error /layers/air");
+  });
+
+  it("finds a sidebar that would cover the map (core's sidebar_fits(), D-083)", () => {
+    // The example's map area ends at 904: 376 px left, room for the 360 px column.
+    expect(paths(mutate((x) => void (x.detail = { presentation: "sidebar" })))).not.toContain("error /detail/presentation");
+    const wide = (p: "sidebar" | "takeover" | "auto") =>
+      mutate((x) => {
+        x.canvas.map_area = { x: 40, y: 76, width: 881, height: 720 }; // ends at 921: 359 left
+        x.detail = { presentation: p };
+      });
+    expect(paths(wide("sidebar"))).toContain("error /detail/presentation");
+    expect(paths(wide("auto"))).not.toContain("error /detail/presentation");
+    expect(paths(wide("takeover"))).not.toContain("error /detail/presentation");
+  });
+
+  it("finds a sidebar on a canvas too short for its card (core's sidebar_fits(), D-083)", () => {
+    const short = (p: "sidebar" | "takeover" | "auto", height: number) =>
+      mutate((x) => {
+        x.canvas.height = height;
+        x.canvas.map_area = { x: 40, y: 76, width: 864, height: Math.min(720, height - 80) };
+        x.detail = { presentation: p };
+      });
+    expect(paths(short("sidebar", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).toContain("error /detail/presentation");
+    expect(paths(short("sidebar", DETAIL_SIDEBAR_MIN_HEIGHT))).not.toContain("error /detail/presentation");
+    expect(paths(short("auto", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).not.toContain("error /detail/presentation");
+    expect(paths(short("takeover", DETAIL_SIDEBAR_MIN_HEIGHT - 1))).not.toContain("error /detail/presentation");
   });
 
   it("finds a disabled default layer", () => {

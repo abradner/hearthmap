@@ -55,6 +55,9 @@ struct PerfPresent {
   std::uint32_t admitted = 0;         ///< pieces checked and admitted to the table
   std::uint32_t batches = 0;          ///< batches planned, at the window's end
   std::uint32_t task_stack_free = 0;  ///< the presenter task's stack never used (0: no task)
+  /// Frames of pulse pieces frozen under an open detail (D-082, "Covered pieces"): nothing was
+  /// pushed, drawn or checked for them. Appended last, after `stack free`.
+  std::uint32_t frozen = 0;
 };
 
 /// One window's totals. Times in microseconds unless the name says ms.
@@ -172,7 +175,7 @@ class PerfStats {
   /// The present line: `perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us,
   /// 11204 kpx, rotate 257 ms, draw 208 ms | checks 2736, 3900 ms | frames on main 4400 ms |
   /// unaccounted 120 ms`, then with the player: `| player 625 ticks, 2900 frames, 12 skipped,
-  /// 0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B`.
+  /// 0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B | frozen 450`.
   static std::size_t format_present(const PerfPresent& p, char* out, std::size_t size);
   /// The main loop's time in the window that none of the lines accounts for: the window less
   /// the component's own work (view, heat), LVGL's refreshes, choosing sprite frames, showing

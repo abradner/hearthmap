@@ -155,6 +155,7 @@ Config flat_config() {
   c.default_layer = Layer::Temperature;
   c.stale_after = 10800;
   c.hud.max_items = 4;
+  c.detail.presentation = DetailPresentation::Auto;
   c.heat = HeatConfig{48, 40, 2.0};
   return c;
 }

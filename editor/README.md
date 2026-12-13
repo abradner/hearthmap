@@ -52,7 +52,7 @@ SCREENSHOTS=1 npm run e2e -- -g screenshots      # regenerate docs/img/editor-*.
 - **Plant photos.** Names count Unicode code points (at most 48), as the schema and core do.
   Attach an image; the export holds `photos/<photo-id>.png`, a **128 x 128 PNG**
   cut from the centre of the image (128 px is the largest the panel draws a plant photo: the
-  detail overlay's disc). The ESPHome component converts it to RGB565 at build time.
+  detail's disc). The ESPHome component converts it to RGB565 at build time.
 - **Calibration.** Set `dry`/`wet`/`happy_min`/`happy_max` per pin, or import the
   `calibration.json` that `tools/calibrate` writes (`schema/calibration.schema.json`). Sensors the
   tool could not calibrate are skipped; confidence, warnings and default happy ranges are shown.

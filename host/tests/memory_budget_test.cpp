@@ -304,8 +304,9 @@ void long_walk(hearthmap::ui::Worker* worker, bool present_table = false) {
     }
     tap_pin(8);
     run(200);
-    display.tap(20, 780);  // the scrim
+    display.tap(20, 780);  // the map, no pin near: the sidebar closes (D-083)
     (void)app.process_events();
+    REQUIRE_FALSE(app.ui_state().selected_pin.has_value());  // closed, not switched
     run(200);
 
     const std::size_t baseline = heap.in_use.load();
@@ -335,6 +336,7 @@ void long_walk(hearthmap::ui::Worker* worker, bool present_table = false) {
       run(300);
       display.tap(20, 780);
       (void)app.process_events();
+      REQUIRE_FALSE(app.ui_state().selected_pin.has_value());  // each round reopens it
       run(300);
     }
     const std::size_t peak = heap.peak.load();

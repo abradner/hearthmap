@@ -335,13 +335,15 @@ int main() {
     pr.admitted = 40;
     pr.batches = 9;
     pr.task_stack_free = 5120;
+    pr.frozen = 450;
     pr.by = "presenter core 1";
     const std::size_t q2 = PerfStats::format_present(pr, line, sizeof(line));
     std::printf("%s\n", line);
     CHECK(q2 == std::strlen(line));
     CHECK(std::strstr(line, "perf present: by presenter core 1, 2736 pushes") != nullptr);
     CHECK(std::strstr(line, "| unaccounted 120 ms | player 625 ticks, 2900 frames, 12 skipped, "
-                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B") != nullptr);
+                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B "
+                            "| frozen 450") != nullptr);
     CHECK(q2 < 470);
     char mid[200];
     CHECK(PerfStats::format_present(pr, mid, sizeof(mid)) == sizeof(mid) - 1);  // truncated, terminated
@@ -908,7 +910,7 @@ int main() {
   p.update(rs, 1000, st3, 57000);
   for (int k = 0; k < 3; ++k) CHECK(!p.heat_step(1, 57000));  // rebuild in flight
   UiState st4 = apply(p.config(), st3, UiEvent::tap_hud_item(p.config().pins[0].id));
-  CHECK(st4.overlay_pin.has_value());
+  CHECK(st4.selected_pin.has_value());
   p.update(rs, 1000, st4, 57010);
   CHECK(p.view().overlay.has_value());
   CHECK(p.view().active_layer == others[1]);
@@ -1338,7 +1340,7 @@ int main() {
   hearthmap_device::apply_state(readings, "sensor.example_monstera_moisture", "unknown", 5000);
   hearthmap_device::restamp(readings, true, 6000);  // R8 must leave a non-value alone
   UiState state = initial_ui_state(c);
-  state.overlay_pin = std::string("plant_monstera");
+  state.selected_pin = std::string("plant_monstera");
   ViewModel vm;
   build_view_model(c, readings, 6000, state, vm);
   if (!vm.overlay) { std::printf("NO OVERLAY\n"); return 1; }

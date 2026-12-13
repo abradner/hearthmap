@@ -53,7 +53,7 @@ TEST_CASE("the counter sees allocations (positive control)") {
 
 // The contract (view_model.h, build_view_model): no allocation once warm while the overlay
 // state is unchanged. Opening or switching an overlay may allocate, so nothing is asserted
-// about the frame on which overlay_pin changes.
+// about the frame on which selected_pin changes.
 struct VmCtx {
   Config config = flat_config();
   Readings readings = flat_thirsty_many();
@@ -78,7 +78,7 @@ TEST_CASE("a warmed-up build_view_model with no overlay does not allocate") {
 
 TEST_CASE("a warmed-up build_view_model with the same overlay open does not allocate") {
   VmCtx ctx;
-  ctx.ui.overlay_pin = std::string("plant_fiddle");
+  ctx.ui.selected_pin = std::string("plant_fiddle");
   vm_frame(&ctx);  // warm up, overlay open
   REQUIRE(ctx.vm.overlay.has_value());
   CHECK(allocations_during(vm_frame, &ctx) == 0);
@@ -91,9 +91,9 @@ TEST_CASE("a warmed-up build_view_model with the same overlay open does not allo
 
 TEST_CASE("a closed overlay stays allocation-free on later frames") {
   VmCtx ctx;
-  ctx.ui.overlay_pin = std::string("plant_fiddle");
+  ctx.ui.selected_pin = std::string("plant_fiddle");
   vm_frame(&ctx);
-  ctx.ui.overlay_pin.reset();
+  ctx.ui.selected_pin.reset();
   vm_frame(&ctx);  // the closing frame: not asserted
   CHECK_FALSE(ctx.vm.overlay.has_value());
   CHECK(allocations_during(vm_frame, &ctx) == 0);
@@ -105,7 +105,7 @@ TEST_CASE("warmed up on healthy readings, plants turning thirsty does not alloca
     INFO("overlay open: " << overlay);
     VmCtx ctx;
     ctx.readings = flat_all_ok();
-    if (overlay) ctx.ui.overlay_pin = std::string("plant_fiddle");
+    if (overlay) ctx.ui.selected_pin = std::string("plant_fiddle");
     vm_frame(&ctx);  // warm up: HUD empty
     REQUIRE(ctx.vm.hud.items.empty());
     CHECK(allocations_during(vm_frame, &ctx) == 0);
@@ -120,7 +120,7 @@ TEST_CASE("same overlay open, a missing reading arrives with a unit within capac
   VmCtx ctx;
   ctx.readings = flat_all_ok();
   ctx.readings.by_entity.erase("sensor.example_fiddle_battery");
-  ctx.ui.overlay_pin = std::string("plant_fiddle");
+  ctx.ui.selected_pin = std::string("plant_fiddle");
   vm_frame(&ctx);  // warm up with the battery row empty
   CHECK(allocations_during(vm_frame, &ctx) == 0);
   // The reading arrives with a unit of exactly the capacity: longer than libstdc++'s inline
@@ -146,7 +146,7 @@ TEST_CASE("a unit longer than the capacity is still shown in full") {
   // Allowed to allocate (view_model.h); only correctness is checked.
   VmCtx ctx;
   ctx.readings = flat_all_ok();
-  ctx.ui.overlay_pin = std::string("plant_fiddle");
+  ctx.ui.selected_pin = std::string("plant_fiddle");
   vm_frame(&ctx);
   const std::string long_unit(3 * kOverlayUnitCapacity, 'w');
   ctx.readings.by_entity["sensor.example_fiddle_battery"].unit = long_unit;

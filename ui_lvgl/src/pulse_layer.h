@@ -146,6 +146,13 @@ class PulseLayer {
   /// until resumed, since coarsening gives every set up. The embedder pauses it when memory
   /// runs short (D-064).
   void set_paused(bool paused);
+  /// Suspended: the map is not on screen (a takeover covers the whole canvas, D-083). tick()
+  /// chooses no frame and invalidates nothing, prepare_step() captures, composes and adopts
+  /// nothing, a set being built is dropped (one out on the worker is asked to stop, as by
+  /// set_paused(), and collected after the resume), and the frames already listed are dropped.
+  /// Resumed, the next tick shows each tile the frame the clock says, with no catch-up.
+  void set_suspended(bool suspended);
+  bool suspended() const { return suspended_; }
   struct Due {
     lv_obj_t* image;
     lv_image_dsc_t* dsc;
@@ -479,6 +486,8 @@ class PulseLayer {
   bool defer_ = false;
   bool frozen_ = false;
   bool paused_ = false;
+  bool suspended_ = false;
+  bool restart_dropped_accounting_ = false;  ///< set on resume: the next tick restarts shown_ms
   lv_timer_t* timer_ = nullptr;
   bool veiled_ = false;
   bool alive_ = true;

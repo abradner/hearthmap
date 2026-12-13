@@ -1,5 +1,6 @@
 #include "hearthmap/ui/present.h"
 
+#include <cstdint>
 #include <initializer_list>
 
 #include "lvgl_private.h"
@@ -25,17 +26,49 @@ bool transformed_style(const lv_obj_t* o) {
          lv_obj_get_style_transform_skew_y(o, LV_PART_MAIN) != 0;
 }
 
-// Whether `o` itself puts pixels on the screen (a background, border, outline, shadow or
-// background image), for the layer objects, which are transparent only by default.
-bool draws_itself(const lv_obj_t* o) {
-  return lv_obj_get_style_bg_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP ||
-         lv_obj_get_style_bg_image_src(o, LV_PART_MAIN) != nullptr ||
-         (lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_border_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP) ||
-         (lv_obj_get_style_outline_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_outline_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP) ||
-         (lv_obj_get_style_shadow_width(o, LV_PART_MAIN) > 0 &&
-          lv_obj_get_style_shadow_opa(o, LV_PART_MAIN) > LV_OPA_TRANSP);
+// Whether `o`'s `part` puts pixels on the screen (a background, border, outline, shadow or
+// background image): LV_PART_MAIN for the layer objects, which are transparent only by default,
+// and LV_PART_SCROLLBAR for a scrollable container.
+bool draws_itself(const lv_obj_t* o, lv_part_t part = LV_PART_MAIN) {
+  return lv_obj_get_style_bg_opa(o, part) > LV_OPA_TRANSP ||
+         lv_obj_get_style_bg_image_src(o, part) != nullptr ||
+         (lv_obj_get_style_border_width(o, part) > 0 &&
+          lv_obj_get_style_border_opa(o, part) > LV_OPA_TRANSP) ||
+         (lv_obj_get_style_outline_width(o, part) > 0 &&
+          lv_obj_get_style_outline_opa(o, part) > LV_OPA_TRANSP) ||
+         (lv_obj_get_style_shadow_width(o, part) > 0 &&
+          lv_obj_get_style_shadow_opa(o, part) > LV_OPA_TRANSP);
+}
+
+// Whether `o` can draw a scrollbar: LVGL draws it in the base class's post-draw, after the
+// object's children, from the LV_PART_SCROLLBAR styles, whenever the object is scrollable and
+// its scrollbar mode is not OFF (whether it overflows right now is not asked: that can change
+// without anything over the tile moving).
+bool may_draw_scrollbar(lv_obj_t* o) {
+  return lv_obj_is_scrollable(o) && lv_obj_get_scrollbar_mode(o) != LV_SCROLLBAR_MODE_OFF &&
+         draws_itself(o, LV_PART_SCROLLBAR);
+}
+
+// A plain container that puts no pixels of its own on the screen: the base class (which draws
+// only its style), no style part that draws, no scrollbar it could draw, and no event callback
+// that could draw. Its children
+// are what count (the Screen's `base`, the container of the top bar, map and HUD, draws nothing).
+bool draws_nothing(lv_obj_t* o) {
+  if (lv_obj_get_class(o) != &lv_obj_class || draws_itself(o) || may_draw_scrollbar(o)) {
+    return false;
+  }
+  const std::uint32_t n = lv_obj_get_event_count(o);
+  for (std::uint32_t i = 0; i < n; ++i) {
+    const lv_event_dsc_t* d = lv_obj_get_event_dsc(o, i);
+    if (d == nullptr) continue;
+    const std::uint32_t code =
+        d->filter & ~static_cast<std::uint32_t>(LV_EVENT_PREPROCESS | LV_EVENT_MARKED_DELETING);
+    if (code == LV_EVENT_ALL ||
+        (code >= LV_EVENT_DRAW_MAIN_BEGIN && code <= LV_EVENT_DRAW_TASK_ADDED)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Styles that make LVGL draw a subtree into a layer and composite it (translucent, masked or
@@ -65,7 +98,7 @@ struct CoverWalk {
       covered = true;
       return;
     }
-    if (after && check_self) {
+    if (after && check_self && !draws_nothing(o)) {
       lv_area_t a;
       lv_obj_get_coords(o, &a);
       const int32_t ext = lv_obj_get_ext_draw_size(o);
@@ -84,6 +117,19 @@ struct CoverWalk {
     }
   }
 };
+
+// Runs `walk` over the screen, then over the top and system layers, which draw over every
+// screen. The layer objects are screen-sized and transparent by default, so a layer counts by
+// its children, and by itself only if it has been styled to draw.
+void walk_over(CoverWalk& walk, lv_obj_t* screen, lv_display_t* disp) {
+  walk.visit(screen, false);
+  for (lv_obj_t* layer : {lv_display_get_layer_top(disp), lv_display_get_layer_sys(disp)}) {
+    if (layer == nullptr) continue;
+    lv_obj_update_layout(layer);
+    walk.after = true;
+    walk.visit(layer, draws_itself(layer));
+  }
+}
 
 }  // namespace
 
@@ -156,18 +202,21 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc) {
     if (!inside(area, pa)) return PresentBlock::Clipped;
   }
   CoverWalk walk{image, area};
-  walk.visit(screen, false);
-  // The top and system layers draw over every screen. The layer objects are screen-sized and
-  // transparent by default, so a layer counts by its children, and by itself only if it has
-  // been styled to draw.
-  for (lv_obj_t* layer : {lv_display_get_layer_top(disp), lv_display_get_layer_sys(disp)}) {
-    if (layer == nullptr) continue;
-    lv_obj_update_layout(layer);
-    walk.after = true;
-    walk.visit(layer, draws_itself(layer));
-  }
+  walk_over(walk, screen, disp);
   if (walk.covered) return PresentBlock::Covered;
   return PresentBlock::Ok;
+}
+
+bool reaches_into(lv_obj_t* root, const lv_area_t& area) {
+  if (root == nullptr) return false;
+  lv_obj_update_layout(root);
+  // The cover walk with every object counting as drawn after the tile: the root and everything
+  // under it that is shown and draws (a plain container counts by its children only), at its
+  // area grown by its extra draw size, or anything transformed.
+  CoverWalk walk{nullptr, area};
+  walk.after = true;
+  walk.visit(root, true);
+  return walk.covered;
 }
 
 TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint16_t* frame,

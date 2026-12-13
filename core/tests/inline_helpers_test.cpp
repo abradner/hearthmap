@@ -176,7 +176,7 @@ TEST_CASE("a default-constructed Config carries the documented defaults") {
   }
   const UiState s = initial_ui_state(c);
   CHECK(s.active_layer == c.default_layer);
-  CHECK_FALSE(s.overlay_pin.has_value());
+  CHECK_FALSE(s.selected_pin.has_value());
 }
 
 TEST_CASE("severity rank puts stale between ok and warn") {
@@ -212,5 +212,5 @@ TEST_CASE("UiEvent factories set the type and payload") {
   CHECK(UiEvent::tap_map(CanvasPoint{1.0, 2.0}).type == UiEvent::Type::TapMap);
   CHECK(UiEvent::select_layer(Layer::Soil).layer == Layer::Soil);
   CHECK(UiEvent::tap_hud_item("plant_basil").pin_id == "plant_basil");
-  CHECK(UiEvent::close_overlay().type == UiEvent::Type::CloseOverlay);
+  CHECK(UiEvent::close_detail().type == UiEvent::Type::CloseDetail);
 }

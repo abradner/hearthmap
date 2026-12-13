@@ -150,7 +150,14 @@ them into `UiEvent`s. **Amended (contract round 1, R12):** while an overlay is o
 a tap on the scrim sends only `CloseOverlay`, a tap on the card sends nothing, and `TapMap` is sent
 only when no overlay is open (`view_model.h`, `UiEvent`). **Why:** core stays free of widget layout, and every UI behaviour is still
 a pure, tested function. **Would change if:** the overlay grows multiple pages or the map gains
-zoom.
+zoom. **Amended (D-083, issue 49): the overlay is the selected pin's detail, and its modality
+depends on where it is.** `UiState::overlay_pin` is `selected_pin`, and `CloseOverlay` is
+`CloseDetail`. A tap is turned into an event by core's `route_touch()` (`view_model.h`), from
+what LVGL says was touched and whether the detail is open: as a sidebar it is not modal (a tap on
+another pin switches the detail in place, on the selected pin, a room or empty map closes it, a
+HUD row selects, a layer tab keeps the selection, the back pill closes); as a takeover it is
+modal (only its close control closes it, nothing else answers). The scrim and its "tap anywhere
+outside" rule are gone with the card (D-083).
 
 ### D-014 Deferred work is tracked in GitHub issues on this repo (provisional)
 
@@ -722,7 +729,8 @@ from the new pixels", the cover test, and the unchanged tap-routing cases);
 `host/tests/perf_proxy_test.cpp` prints what each tap costs (informative, no budget yet).
 Goldens overlay-plant and overlay-climate change for (1) only. **Would change if:** the owner
 prefers the darkened backdrop at the cost of a slower overlay, or the device shows the card's own
-repaint is still too slow.
+repaint is still too slow. **Superseded (D-083):** the card, its scrim and its hint pill are gone;
+the detail is a sidebar beside the map or a takeover of the whole canvas.
 
 ### D-053 Pulses are pre-rendered opaque sprites; the drawing budget is a cost model (provisional)
 
@@ -1006,6 +1014,8 @@ screen ran; the boot budget now lasts until that image is logged.
 pre-cut circle, the same look); a rebuild takes about twice as long in wall time. **Would change
 if:** the owner wants the rounded card back (a pre-rendered card background would bring it at
 little cost once the overlay is slow nowhere else), or the press ring is unwelcome.
+**Amended (D-083):** (1) and (3) stand; the floating card of (2) is gone, and its recipe (square,
+opaque, stroke as four fills, the photo pre-cut round) carries over to the sidebar's card.
 
 ### D-057 The P4's hardware is used through the Blitter, only where the bench shows it wins (provisional)
 
@@ -1873,8 +1883,9 @@ revokes the pieces it covers, at `LV_EVENT_RENDER_START`, after LVGL joins its a
 it draws (which also stops a push landing between a render and its flush), and the piece is
 admitted again at its next frame (found in review; screen test "an admitted piece inside an area
 LVGL joined for its refresh is revoked before it draws", red without it); pieces covered
-by an open overlay are checked every frame while it stays open, as before (they are refused, so
-never admitted); the first frame of a newly admitted piece reaches the panel at the player's next
+by an open overlay were checked every frame while it stayed open, as before (refused, so never
+admitted), and each fell back to an invalidation that made LVGL repaint the card there: amended
+below ("Covered pieces"); the first frame of a newly admitted piece reaches the panel at the player's next
 tick (within 8 ms) rather than in the same pass. If the Screen cannot finish setting the table up
 (the port refuses a planning buffer after the table was sized) it releases the table, and the
 component starts no player: the main loop keeps the presenter and frames are checked one by one,
@@ -1965,6 +1976,125 @@ loop rate unchanged with `frames on main` small (the cost was elsewhere: read `u
 tearing or stripes appearing with `presenter_task: true` and not with `false`. **Would change
 if:** LVGL becomes thread-safe in ESPHome (then LVGL itself could flush from the task), or the
 panel shows the lock held long (then smaller batches).
+**Amended (2026-12-03, rewritten 2026-12-13): covered pieces are frozen.** An open overlay (the
+plant or room card, opaque and square, with its rounded "Tap outside to close" hint pill) lies over
+some pulse pieces and beside others. **Default (the freeze rule):** while the overlay is open,
+every pulse piece its tree touches at all is *frozen*: anything under the scrim that draws (the
+card, the hint pill, everything in them) reaching into the piece at its area grown by its extra
+draw size, or transformed, by `reaches_into()` (`present.h`, the same walk as `present_check()`;
+the scrim itself draws nothing and counts by its children). A frozen piece stays on the frame it
+shows: the Screen points its descriptor at the current frame once and has LVGL draw it once (so
+the panel shows exactly what the descriptor holds, whatever frame the player last pushed), then
+`PresentTable::freeze()` takes it out of the table, and from then on its frames cost nothing: no
+push, no check, no invalidation, no repaint, no admission, and the descriptor is not moved. Only
+pieces wholly clear of the overlay keep animating through the player. A frozen piece thaws when
+anything revokes over it (an LVGL invalidation meeting it, the pulse layer moving, re-cutting or
+freeing it, `revoke_all()`) and when the overlay closes (`thaw_frozen()`); its next frame is
+checked and it rejoins at the frame the clock says, with no catch-up. Its picture is a valid one
+at every step: the panel and LVGL's own render of the descriptor are the same frame, including the
+step the card closes. LVGL's renders (`revoke_rendered()`) revoke admitted pieces only: a frozen or
+refused piece is not pushed, so a render over it overwrites nothing and must not thaw it. The
+Screen follows the overlay's opening and closing in `show_due_frames()`: opening revokes every
+piece the overlay's tree reaches (its own invalidation covers the scrim's box only, and a draw
+margin may reach past it); closing thaws every frozen piece (the closing invalidation covers the
+same box only). Pieces wholly under the card are frozen like the rest: parking (below) is gone,
+one mechanism instead of two. A piece covered by anything else (the press marker, a label) is
+*refused*: drawn by LVGL with each frame, its check run once and again only after a change over
+it (`PresentTable::refuse()`, kept from 99b33d5; LVGL now draws the whole piece).
+**Why, from the panel (a8c7663, 2026-12-13, a card held open about 75 s, sprites at /1, 30
+frames a second, every 5 s window alike):** `loop 8-10/s, gap max 166-220 ms | lvgl 41-51 refr,
+2134-2407 ms (42-48%), max 93 ms, flush 546 ms in 425, 18 kpx/s flushed, 27 kpx/s invalidated |
+refresh max by cause: anim 93 ms | sprites 66-80 frames/s (rate /1), 1667-3306 dropped | present
+~1900 / fallback 0` and `perf present: ... 2195 pushes ... | checks 225-281, 445-507 ms | frames on
+main 1552-1580 ms | ... | player 627 ticks, 3134 frames, 0 skipped, 0 refused, 136 restarts |
+admitted 250, batches 9`; idle on the same build, `loop 58-59/s, lvgl 0 refr, checks 0`. So with a
+card open the loop ran at a sixth of idle. Only 27 kpx/s was invalidated, but every refresh that
+touches the card's region pays a large fixed cost (the card's text and graph are drawn again for
+any area inside it, about 50 ms each), and each render revoked pieces that were then checked
+(about 1.9 ms each) and admitted again: about 250 checks and admissions per window. `frames on
+main` (all of `show_due_frames()`) was the checks (445-507 ms, timed) plus, untimed in `checks`,
+`visible_rects()` for each re-admission of a covered piece (one walk of the whole object tree to
+list what lies over it, one more per rectangle left, up to 16, and LVGL's cover test per opaque
+part) and the sliver invalidations with every frame: about 1 s. **Tried and rejected, in order:**
+(1) b8f0fba: covered pieces checked and invalidated with every frame (`fallback 780 (covered)`,
+loop 8/s); (2) 36e18ac: pieces wholly under the card *parked* (never pushed, descriptor still
+moved) and pieces hidden along one edge pushed *cropped*; the panel then showed 228 checks and 228
+fallbacks per window at the card's corners and hint pill (loop 31-32/s at rate /4); (3) 99b33d5:
+partly covered pieces split into up to eight visible rectangles pushed directly, with the
+"slivers" some drawn object touches (the hint pill's rounded corners and its label's 5 px draw
+margin) left to LVGL to repaint with each frame (`visible_rects()`, `publish_parts()`,
+`repaint()`), a refused piece checked once. Each fixed the per-frame checks and fallbacks the
+host test counted, and none bounded LVGL's refreshes, the pixels it was asked to repaint,
+admissions or restarts: the third's slivers kept LVGL refreshing with every frame (55 refreshes
+in 1.8 s on the host at /1, 44 kpx invalidated), which on the panel is the 10 refreshes a second
+above. The earlier build's better loop (32/s) was the ladder at /4, not the mechanism. Freezing
+makes the split and the slivers dead code, so they are removed, not kept beside it. **Measured on
+the host** (`plant_rows()`, soil, sprites at /1, the card open 1.8 s over the top row, pushed
+alone): steady, 0 refreshes, 0 px invalidated, 0 checks, 0 admissions, 0 restarts, 0 fallbacks,
+1,555 frozen frames, and the 47 pieces clear of the card pushed at 802 pushes a second for 788
+frames a second due; before (a8c7663, the same test), 55 refreshes, 44.3 kpx invalidated, and 226
+piece-steps admitted where the overlay reaches (the host did not reproduce the panel's admissions
+churn; which of the panel's renders met admitted pieces was not established, and with nothing
+invalidated there are no such renders). Opening cost 4 refreshes and 9 checks
+(pieces in the overlay's box that it does not touch, admitted again), closing 1 refresh and 46
+checks (one per thawed piece). **Guard:** `host/tests/present_table_test.cpp` "an open card over
+pulsing rings costs no work per frame, at /1" (steady: refreshes, invalidated pixels, checks,
+admissions, restarts and fallbacks all 0; nothing the overlay reaches admitted or pushed; frozen
+exactly the pieces it touches; the rest pushed at their full rate; the opening at most 4
+refreshes and the closing one round of checks; after the close nothing frozen and pushes back
+where the card was): red at a8c7663 (55 refreshes), red with the freeze removed (85 refreshes,
+8.3 Mpx invalidated), red with every piece frozen while the overlay is open (9 frozen clear of
+it). "with a card open over pulsing rings, and as it closes, the panel equals LVGL's render at
+every step, at /1 and /4, alone and batched" compares the panel after every step with LVGL's own
+render of the whole screen into a buffer of its own (`lvgl_render()`, which invalidates nothing,
+so the comparing run plays exactly as the counting one; its positive control equals a full
+refresh): red with the one LVGL draw at freezing removed (448,384 px at /1). Pixel equality cannot
+catch a piece never thawed (both sides read its held descriptor), so the same test asserts that
+after the close nothing is frozen and pieces are pushed where the card was: red with thawing
+removed (43 frozen, 0 pushes). "pieces only an overlay's draw margin reaches, past its box, are
+frozen while it is open and thawed when it closes" (the hint given a 16 px outline and the overlay
+moved to just above the second row): red without the opening's revocation (226 piece-steps
+admitted where the overlay reaches) and without `thaw_frozen()` (2 frozen after the close).
+`present_test.cpp` covers `reaches_into()`; `frame_player_test.cpp` freezing, thawing, refusal
+and `revoke_rendered()`; `screen_test.cpp` "a piece refused as partly covered is not checked again
+until something changes there" (24 checks without the own-invalidation guard). **Limit, stated:**
+a re-cut while a piece is frozen (a neighbour's ring turning on or off with the card open) points
+its descriptor at the tile's latest frame without a repaint where its rectangle is unchanged; it
+is thawed by the same re-cut and frozen again, with its one repaint, at its next frame, so the
+panel can lag LVGL's descriptor for at most one frame time (the bound D-082's Trades already
+allow an admitted piece). **On the panel with a card open** expect, once it is steady: the loop
+near its idle rate, `lvgl` refreshes only for the card's own changes (0 from pulses), `checks 0`,
+`admitted 0`, `restarts 0`, `fallback 0`, `frozen` (appended to the `perf present:` line) about
+30 a second per piece the card touches at /1, and pushes down by those pieces' share. `dropped`
+will fall with the loop's gaps but not to 0 at /1: the counter counts a frame shown half a frame
+or more late as dropped even when none was skipped (`PulseLayer::tick()` compares the time since
+the last frame change with 1.5 frame times; a host run at /2 counted 26 drops in 100 main-loop
+passes of 60 ms, none of which could skip a 66 ms frame). Not verified on the panel.
+**Amended (D-083, issue 49): nothing in normal operation triggers the freeze rule any more.** The
+floating card is gone: the detail is a sidebar beside the map (it reaches no pulse piece: the
+pieces are clipped to the map area, and the card keeps any draw margin inside its own padding)
+or a takeover, under which the map is hidden, the table emptied and the pulse layer suspended
+(nothing to freeze). The rule stays as the generic safety net, with `w.detail` in place of the
+scrim: `present_table_test.cpp`'s safety-net cases move the sidebar's card over the top row
+themselves and still pass the assertions above (one change: the "past its box" case uses the
+back pill's outline, the card forced just right of the fourth plant's ring). That nothing
+normal triggers it is asserted: `frozen` is 0 in every phase of "sidebar: open beside pulsing
+rings..." and of "takeover: while it covers the map...". On the panel, `frozen` on the
+`perf present:` line should now read 0 always; anything else is a bug.
+**Amended (review of issue 49's PR): LVGL's FULL render mode.** With ESPHome's `lvgl:
+full_refresh: true` LVGL 9.6 runs in `LV_DISPLAY_RENDER_MODE_FULL`, where `lv_inv_area()` sends
+no `LV_EVENT_INVALIDATE_AREA` at all: it queues the whole screen and sends only
+`LV_EVENT_REFR_REQUEST` (`lv_refr.c`). Every rule above that hangs on an invalidation then did
+nothing: an admitted piece stayed admitted until `LV_EVENT_RENDER_START` (correct on the panel,
+since the render revokes before it draws, but later than stated), and a refused piece was never
+checked again, so with the press marker gone it stayed refused and repainted the whole screen
+with each frame. The Screen now also listens for `LV_EVENT_REFR_REQUEST` and, in FULL mode
+only, takes it as an invalidation of the whole screen (which it is there). LVGL also sends it
+when a layout is marked dirty with nothing invalidated; revoking then costs checks only. The
+example does not set `full_refresh` (PARTIAL mode). **Guard:** `screen_test.cpp` "in LVGL's
+full-refresh mode an invalidation still revokes, and clears refusals" (the host display switched
+to FULL; red without the listener: the piece is never checked again).
+
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),
 with the centre pushed once. Measured on the host at the panel's scale (`present_table_test.cpp`,
@@ -1988,3 +2118,131 @@ the panel's capture of 2026-12-03 (`rate /2`, 8,403 KiB) means 15 frames a secon
 and they cost what D-072 describes. 30 frames a second for 18 rings needs about twice the sprite
 memory the panel gives them now (D-053's budget, three quarters of the PSRAM left past the
 reserve and the bake), or frames that cost less to store.
+
+### D-083 The detail never covers the visible map: a sidebar beside it, or a takeover of the whole canvas (provisional)
+
+**Question (issue 49):** a tapped pin opened a card floating over the middle of the map. Anything
+LVGL draws over the map fights the pulse sprites, which are pushed straight to the display
+(D-082): on the panel the card cost the main loop dearly, and the fix (freezing every pulse piece
+the card touches, D-082's amendment) is fast but leaves stills well past the card. **Default (the
+owner's decision): no floating card.** One detail panel with two placements, and the visible map
+is never covered. (1) **Config:** `detail.presentation` (`auto`, `sidebar` or `takeover`, default
+`auto`; schema, `config.h` `DetailConfig`). `sidebar` puts the panel in the HUD column, the
+rightmost 360 px of the canvas below the top bar, in place of the thirsty-plant list while it is
+open; `takeover` gives it the whole canvas. `auto` resolves to `sidebar` when the column fits
+(`sidebar_fits()`: at least `kDetailSidebarWidth`, 360 px, of canvas right of `map_area`, and a
+canvas at least `kDetailSidebarMinHeight`, 692 px, tall: see the height rule below), else
+`takeover` (`detail_placement()`). The number is the mock-up's: a 344 px card 8 px inside a 360
+px slot, every row of its layout drawn for that width. The UI spec's map region (ending at x 920
+on the 1280 px panel, the editor's default for a new project) leaves exactly 360; the example's
+map area (ending at 904) leaves 376. An explicit `sidebar` without the room is refused by
+`validate()` (the panel would cover the map); the editor repeats that check as politeness
+(D-040). (2) **Tap routing** (D-013, amended): core's `route_touch(placement, detail_open,
+touch)` turns what LVGL says was touched (the map, a layer tab, a HUD row, the detail's close
+control, the rest of the detail) into an event or nothing. Sidebar: not modal; a tap on another
+pin switches the detail in place, on the selected pin, a room or empty map closes it (`apply()`
+already did exactly this for `TapMap`), a HUD row selects, the back pill closes. **Layer tabs,
+decided here:** selecting a layer keeps the selection in sidebar mode (the detail's graphs follow
+the active layer where a climate pin keeps both series, D-081; closing it would lose the pin for
+no gain). Takeover: modal; only its close control answers (the map, tabs and HUD are not visible
+under it). Every branch is a test in `core/tests/detail_routing_test.cpp`. **Rejected:** a
+floating card with less freezing (D-082's ladder already showed that anything over the map costs
+refreshes or stills); a sidebar that narrows the map (the map area is the config's, D-001, and a
+heat image of another width is another bake, D-055); `auto` judged on height too (on width alone; the
+first version judged width only and its card overflowed canvases 600 to 680 px tall, so height is
+judged too, below). **Would change if:** the panel gains a portrait
+layout with a HUD row below the map (then `auto` needs a second rule), or the owner wants the
+detail and the thirsty list side by side.
+**The panel (issue 49, step 2).** One content builder in the Screen, laid out by
+`layout_detail()` (`ui_lvgl/include/hearthmap/ui/detail_layout.h`, pure numbers: placement,
+canvas size and the pin's shape in, boxes out), so every size can be tested without LVGL.
+**Proposal, no convention existed:** a layout of a panel is a pure function returning boxes,
+applied to widgets built once; the widgets never compute a position. The sidebar is the mock-up's
+(a 344 x 720 card at 928, 72 on the 1280 x 800 panel): back pill with the HUD's count, a 96 px
+disc, readings one to a row (three side by side do not fit 312 px), the main graph 328 px wide
+(312 columns) and as tall as the rows leave (a plant's 232 px; a climate pin's 192 and 128), its
+scale values inside the plot, none on the second graph. While it is open the thirsty list is
+hidden; it is rewritten when the panel closes. **Departures from the mock-up, each for a stated
+reason:** the card is square with its stroke as four fills (D-056's cost, not its rounded 12 px
+corner); "Soil moisture" shortens to "Moisture" when the verdict beside it is long ("40%  water
+soon" and the label do not both fit 312 px at the approved sizes); a range sharing its title's
+line shortens to "19.6° to 22.8°" when both would not fit ("Temperature" with "low 19.6°   high
+22.8°" in 312 px). **Icons:** "‹" and "×" are drawn lines (a draw callback), not glyphs: the
+component uses `builtin_fonts()`, the same Montserrat as the host's, and its glyph set is ASCII
+plus the degree sign (`ui_lvgl/README.md`), which has neither character, so a glyph would draw a
+missing-character box on both; drawn, both draw the same pixels, which the goldens compare. (An
+earlier version of this entry said the panel's fonts are made by ESPHome from named glyphs:
+wrong, the component takes no ESPHome fonts.) **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
+already generates, cut round once per photo (the panel cannot scale RGB565, D-039), so the
+codegen's photo sizes are unchanged. **Graph buffers:** each graph's image buffer is as large as the tallest shape needs: the
+sidebar's 328 x (392 + 128) x 2 = 341,120 B (the main graph's 392 is a one-reading pin on 1280 x
+800, the second graph's 128 its cap); the wide takeover's (504 + 136) x 744 x 2 = 952,320 B
+(computed from `layout_detail()` at 1280 x 800, every shape). Both are PSRAM bulk memory
+(`BulkBuffer`, `ui/memory.h`), allocated when a graph is first drawn, kept for the Screen's
+lifetime (a redraw reuses it), and released only when an allocation for a graph fails (the
+graph then reads "History not shown: out of memory"). A smaller canvas needs less.
+**Graph columns:** `Screen::history_columns()` (an instance
+method now: it depends on the placement) is the plot's width capped at a week's 336 buckets; a
+wider plot (the takeover's) spreads the 336 columns and joins them straight (`graph_column_x()`),
+where asking core for 728 columns would repeat buckets into stairs. **Measured on the host**
+(`host/tests/present_table_test.cpp` "sidebar: open beside pulsing rings...", `plant_rows()`,
+soil, sprites at /1, 18 rings in 90 pieces): steady with the sidebar open, 0 refreshes, 0 px
+invalidated, 0 checks, 0 admissions, 0 restarts, 0 frozen, pushes at the rate due (1,733 and
+1,642 a second for 1,636 frames due); opening it from a HUD row 1 refresh of 248 kpx, switching
+pins 1 refresh of 103 kpx, a reading for the selected plant 1 refresh of 6.7 kpx, closing 1 of
+260 kpx, none of it on the map, no check or admission in any of them. Not measured on the panel.
+**The sidebar's minimum height (review fix).** `sidebar_fits()` also requires the canvas to be
+`kDetailSidebarMinHeight` = 692 px tall, so `auto` falls back to the takeover and an explicit
+`sidebar` is refused by `validate()` (the editor and `schema/README.md` repeat it). Derivation, the
+layout's worst case: the card is canvas height - 80 tall; a climate pin with six readings and a
+second graph reaches the divider at y 382, the main graph's title and range lines put its image at
+y 440, and both images at their 48 px minimum (`kDetailMinGraphH`) with the axis and the second
+title between them end at y 600; the layout keeps a 12 px margin: 80 + 600 + 12 = 692. A plant
+(moisture block, three readings, one graph) needs 616. The first version's claim that the layout
+"fits any landscape canvas wide enough" was false: 1280 x 640 ran a second graph to y 600 on a 560
+px card, 1280 x 600 ended a plant's axis at 524 on a 520 px card. Held by
+`detail_layout_test.cpp` (every height from the minimum to 900, every shape, every box inside the
+card and above the margin; one pixel less overflows) and `detail_routing_test.cpp`.
+**What a finger's tap on another pin costs (review fix).** The figures above inject the tap, so
+they leave out D-056's press ring, which a real press on a pin draws on the map at once and the
+release clears: with the sidebar open that now happens on every switch or close tap on a pin. It
+is not free, and it is not one ring box: the ring's own box is 3.1 kpx (56 px square), but every
+pulse piece under it is revoked by the invalidation and checked and admitted again. Measured
+(`present_table_test.cpp` "sidebar: a real press and release on another pin is bounded", soil,
+/1, 18 rings in 90 pieces, the press held for four ticks): 79.1 kpx of the map invalidated, 3
+refreshes, 10 checks, 8 admissions, 4 fallbacks, no restart, nothing frozen, and the pulses push
+at their rate again afterwards (the next 600 ms: no check, no map invalidation, pushes within
+10% of the injected run's). The run is deterministic (five runs alike); the test holds those numbers plus 1 kpx and one of each count, with the injected run's 0 px on the map as its control. The press ring's
+behaviour is unchanged; the cost is accepted, one burst per tap. Not measured on the panel.
+**The takeover (issue 49, step 3).** The panel takes the whole canvas, laid out by the same
+function: two columns from 960 x 560 up (the mock-up's: facts in 360 px on the left, the graphs
+from x 496 with their scale values in a gutter, a 64 px round close control top right), one
+column below that (readings three to a row, the graphs full width with the scale inside), tested
+directly down to 480 x 480 (`detail_layout_test.cpp`), which is not yet a valid config. A plot
+wider than a week's 336 buckets (728 px here) is given 336 columns, spread and joined straight.
+**While it is open the map is not visible, so nothing about it may cost anything:** the
+Screen's top bar, map and HUD are one container (`ScreenWidgets::base`), hidden while the
+takeover is open, so LVGL invalidates and draws none of it whatever changes there (a reading, a
+heat rebuild); every piece in the present table is revoked when the takeover opens
+(`set_map_suspended()` calls `PresentTable::revoke_all()`), so the player pushes nothing from
+that moment. (An earlier version left this to the card's invalidation through D-082's
+`on_invalidate()`; LVGL sends no invalidation event in its FULL render mode, ESPHome's
+`full_refresh: true`, so there the player could push until the next render started. The
+explicit revocation holds whatever events LVGL sends: screen test "opening a takeover revokes
+every admitted piece itself, without LVGL's events", red without it. The card's invalidation
+revokes too, in every mode since D-082's FULL-mode amendment; the takeover does not rely on
+it.) The pulse
+layer is suspended (`PulseLayer::set_suspended()`: no frame chosen, nothing captured, composed
+or adopted, frames already listed dropped; a set already out on the worker is asked to stop, as
+a pause does, and is discarded after the close: screen test "a sprite job out on the worker when
+a takeover opens is cancelled, not finished", red without it, when the job ran to its end under
+the takeover); `Screen::prepare_step()` and `show_due_frames()`
+return at once. Closing shows the container again and resumes the pulses at the frame the clock
+says; each piece is checked and admitted afresh (one round of checks, as after any full
+repaint). **Measured on the host** (`present_table_test.cpp` "takeover: while it covers the map
+the player is paused...", `plant_rows()` as a takeover config, soil, /1, a reading changing
+under it): open for 75 steps, 0 pushes, 0 checks, 0 admissions, 0 restarts, 0 refreshes, 0 px
+invalidated, no capture, no set built, sprite and memory-port bytes unchanged; after the close
+90 checks and admissions once and every push (over 100) the clock's frame. The golden
+`takeover-closed` (opened and closed) equals `thirsty-many` pixel for pixel. Not measured on the
+panel.

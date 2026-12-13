@@ -17,6 +17,7 @@ add_executable(hearthmap_core_tests
   semantic_cases_test.cpp
   severity_test.cpp
   view_model_test.cpp
+  detail_routing_test.cpp
   support/flat_fixture.cpp
 )
 target_include_directories(hearthmap_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")

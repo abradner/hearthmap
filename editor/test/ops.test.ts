@@ -16,6 +16,7 @@ import {
   reorderRoom,
   setCalibration,
   setDefaultLayer,
+  setDetailPresentation,
   setHudMax,
   setLayerField,
   setOutdoor,
@@ -24,6 +25,7 @@ import {
   setRoomId,
   setStaleAfter,
 } from "../src/lib/ops";
+import { serialiseConfig } from "../src/lib/serialise";
 import { schemaIssues } from "../src/lib/validate";
 import type { Config, MapPoint } from "../src/lib/types";
 import { clone, example } from "./helpers";
@@ -204,6 +206,14 @@ describe("layers and settings", () => {
     c = setHudMax(setStaleAfter(c, 600), 7);
     expect([c.stale_after_s, c.hud]).toEqual([600, { max_items: 7 }]);
     expect(setHudMax(setStaleAfter(c, undefined), undefined)).not.toHaveProperty("hud");
+  });
+
+  it("sets and clears the detail presentation (D-083)", () => {
+    const c = setDetailPresentation(blankConfig(), "takeover");
+    expect(c.detail).toEqual({ presentation: "takeover" });
+    expect(setDetailPresentation(c, "sidebar").detail).toEqual({ presentation: "sidebar" });
+    expect(setDetailPresentation(c, undefined)).not.toHaveProperty("detail");
+    expect(serialiseConfig(c).indexOf('"detail"')).toBeGreaterThan(serialiseConfig(c).indexOf('"pins"'));
   });
 
   it("fits the map area to a floor plan's proportions inside the panel's map space", () => {

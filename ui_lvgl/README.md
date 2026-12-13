@@ -42,11 +42,23 @@ and passes a `SourceStatus` (D-046, D-047).
 - **Diffing.** Each widget's shown state (text, colours, flags, ring length) is computed and
   compared with the previous update; LVGL is touched only where it changed. `Screen::writes()`
   counts the touches and the tests pin it. A value change below display precision writes nothing.
-- **Touch.** Pins are not click targets: a tap in the map area is `TapMap` with the tap point,
-  and core's `hit_test()` decides what was hit. Tabs send `SelectLayer`, HUD cards
-  `TapHudItem`. While the overlay is open its scrim takes every tap outside the card (it draws nothing and is
-  only the card's size, but its click area reaches past every screen edge, D-052): a tap on it
-  sends `CloseOverlay`, a tap on the card sends nothing (`docs/decisions.md` D-013, amended).
+- **Touch.** Pins are not click targets: the widgets say what was touched (the map with the tap
+  point, a tab, a HUD card, the detail's close control or its body) and core's `route_touch()`
+  says which event that is, if any (`docs/decisions.md` D-013 as amended by D-083); on the map,
+  core's `hit_test()` decides what was hit. With the detail open as the sidebar the map, tabs
+  and back pill all answer; open as a takeover, only its round close control does.
+- **The takeover** (D-083). The detail over the whole canvas, in two columns from 960 x 560 up
+  (one below). While it is open the top bar, map and HUD (`ScreenWidgets::base`) are hidden, the
+  present table is emptied and the pulse layer suspended: nothing under it is drawn, checked,
+  pushed, captured or built. Closing resumes the pulses at the frame the clock says.
+- **The detail panel** (D-083, `include/hearthmap/ui/detail_layout.h`). One content builder,
+  laid out by `layout_detail()` for its placement: the sidebar, a 344 x 720 card in the HUD
+  column's 360 px (at 1280 x 800) in place of the thirsty list, which comes back when it closes;
+  a back pill "‹ Thirsty plants" with the HUD's count; photo disc, name, room, seen time; the
+  moisture bar and verdict ("Soil moisture" shortens to "Moisture" beside a verdict too long to
+  share its line); one reading a row; then the graphs. The "‹" and "×" are drawn, not font
+  glyphs (the built-in Montserrat's glyph set is ASCII plus the degree sign, with neither). Rows move only
+  when the pin's shape (moisture block, readings, second graph) changes.
 - **Heat image.** Colour is resolved per heat cell through core's `ColourLut`, never per pixel.
   The rasterizer blends neighbouring cells of the pixel's own room in integer arithmetic (so the
   image is bit-identical across compilers), draws outdoor rooms in the outdoor fill, and draws
@@ -83,23 +95,24 @@ and passes a `SourceStatus` (D-046, D-047).
   background under it first. While the image is behind its layer every strip is hidden (the map
   shows the background under walls, labels and pins); when it catches up the strips come back
   one per 30 ms, so the new image is revealed in bands.
-- **The overlay's history graphs** (D-081, `src/sparkline.h`). `ViewModel::overlay_history`
-  holds two graphs; the overlay draws each as a 536 px wide opaque RGB565 image, 34 px from the
-  card's right edge, with the scale's top and bottom values labelled in a gutter at its left
-  (the scale auto-ranges, so it is labelled): the main graph up to 192 px tall (a plant's, or a
-  climate pin's with up to three stats; 136 px with more), a climate pin's second quantity 56 px
-  below it. Each shows the comfort band (the bar's green at 35 %) where it falls in range, with
+- **The detail's history graphs** (D-081, D-083, `src/sparkline.h`). `ViewModel::overlay_history`
+  holds two graphs; the panel draws each as an opaque RGB565 image the layout's width (the
+  sidebar's 328 px, 312 columns) and as tall as its rows leave (a plant's 232 px; a climate
+  pin's 192 and, for its second quantity, 128), with the scale's top and bottom values over the
+  main graph's left edge (the scale auto-ranges, so it is labelled; the second graph's range
+  line says its low and high instead). A plot wider than a week's 336 buckets is asked for 336
+  columns, spread over it and joined straight (`graph_column_x()`), so the line has no stairs. Each shows the comfort band (the bar's green at 35 %) where it falls in range, with
   its dry and wet edges at 70 % where they are in range, a faint line and a foot tick at every
   local midnight, the line (3 px; 2 px in the small graph) broken at gaps, dots on the window's
   low and high, and the newest sample as a ringed dot at the right. Labels around it: the title,
-  "low X  high Y" on its line, and under the main graph "-7d", weekday letters centred in each
-  day that clear the ends, and "now Z". Each image is drawn by integer code into a buffer from the
+  "low X   high Y" on a line of its own in the sidebar (on the title's line elsewhere, shortened
+  to "X to Y" where both would not fit), and under the main graph "-7d", weekday letters centred
+  in each day that clear the ends, and "now Z". Each image is drawn by integer code into a buffer from the
   memory port the first time and again only when its graph changes, and placed on the 8 px grid
-  with a cover check, so LVGL just copies it. Pass `Screen::sparkline_columns()` (520) to core as
-  `HistorySource::columns`. A graph with too few samples says "No history yet" (or "History not
-  shown: out of memory" when the port refuses the buffer). The rest of the card's text is one
-  size step smaller than in round 1 (title 30 px, subtitle 20, verdict 24, stat values 26; 20 px
-  is the floor) and its rows tighter.
+  with a cover check, so LVGL just copies it. Pass `Screen::history_columns()` (312 in the
+  sidebar) to core as `HistorySource::columns`. A graph with too few samples says "No history
+  yet" (or "History not shown: out of memory" when the port refuses the buffer). Text: title 30
+  px, room, seen time and labels 20, verdict 24, reading values 22; 20 px is the floor.
 - **LVGL 9.6 clipping.** `overflow_visible` alone no longer lets children draw outside their
   parent: they are clipped to the parent's extended draw area. Containers whose children stick
   out (pin value labels, badges) set one (`allow_overflow()` in `screen.cpp`); a render test
@@ -120,7 +133,8 @@ PM2.5 units read "ug/m3".
 |---|---|---|
 | Heat image (example map area 864 x 720, RGB565) | 1,244,160 | Owned by the embedder |
 | Rasterizer working set | 643,008 | Per-pixel room index (1 byte) plus small tables |
-| Overlay graphs: main 536 x 192 RGB565 plus its 520 columns, second 536 x 56 plus 520 | 205,824 + 1,040 and 60,032 + 1,040 | Memory port; each taken the first time it is shown, then kept |
+| Detail graphs (sidebar): main 328 x 392 RGB565 (the tallest any pin's rows leave) plus its 312 columns, second 328 x 128 plus 312 | 257,152 + 624 and 83,968 + 624 | Memory port; each taken the first time it is shown, then kept |
+| Detail disc photo: each plant's 128 px photo cut round at the disc's 96 px, once per photo opened | 18,432 each | Memory port, kept |
 | LVGL draw buffer, full frame RGB565 | 2,048,000 | The host uses one; a device can use partial buffers (e.g. 1/10 screen = 204,800 each) |
 
 Software rotation on the device (800 x 1280 panel shown as 1280 x 800) needs its own buffer on

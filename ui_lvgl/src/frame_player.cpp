@@ -158,7 +158,8 @@ bool PresentTable::reserve(std::size_t slots, std::size_t batches) {
   batch_count_ = 0;
   batch_slot_count_ = 0;
   if (!pieces_.resize(slots) || !on_.assign(slots, 0) || !batch_of_.assign(slots, 0) ||
-      !batches_.resize(batches) || !batch_slots_.resize(slots)) {
+      !batches_.resize(batches) || !batch_slots_.resize(slots) || !watch_.assign(slots, Watch{})) {
+    watch_.release();
     pieces_.release();
     on_.release();
     batch_of_.release();
@@ -176,6 +177,7 @@ void PresentTable::release() {
   batch_of_.release();
   batches_.release();
   batch_slots_.release();
+  watch_.release();
   batch_count_ = 0;
   batch_slot_count_ = 0;
   ++generation_;
@@ -192,6 +194,7 @@ void PresentTable::drop_batches_with(std::size_t slot) {
 
 void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
   if (slot >= pieces_.size()) return;
+  set_watch(slot, p.x, p.y, p.w, p.h, kAdmitted);
   const Locked hold(*lock_);
   drop_batches_with(slot);
   pieces_[slot] = p;
@@ -200,7 +203,45 @@ void PresentTable::publish(std::size_t slot, const AnimPiece& p) {
   ++membership_;
 }
 
+void PresentTable::set_watch(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                             std::int32_t h, std::uint8_t state) {
+  Watch& wt = watch_[slot];
+  wt.x = x;
+  wt.y = y;
+  wt.w = w;
+  wt.h = h;
+  wt.state = state;
+}
+
+void PresentTable::freeze(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                          std::int32_t h) {
+  if (slot >= watch_.size()) return;
+  revoke(slot);
+  set_watch(slot, x, y, w, h, kFrozen);
+}
+
+void PresentTable::thaw_frozen() {
+  for (Watch& w : watch_) {
+    if (w.state == kFrozen) w.state = kAdmitted;
+  }
+}
+
+void PresentTable::refuse(std::size_t slot, std::int32_t x, std::int32_t y, std::int32_t w,
+                          std::int32_t h) {
+  if (slot >= watch_.size()) return;
+  revoke(slot);
+  set_watch(slot, x, y, w, h, kRefused);
+}
+
+bool PresentTable::watched(std::size_t slot, PlanRect* out) const {
+  if (slot >= watch_.size() || (watch_[slot].state == kAdmitted && on_[slot] == 0)) return false;
+  const Watch& w = watch_[slot];
+  *out = PlanRect{w.x, w.y, w.w, w.h};
+  return true;
+}
+
 void PresentTable::revoke(std::size_t slot) {
+  if (slot < watch_.size()) watch_[slot].state = kAdmitted;
   if (slot >= on_.size() || on_[slot] == 0) return;
   const Locked hold(*lock_);
   drop_batches_with(slot);
@@ -209,22 +250,45 @@ void PresentTable::revoke(std::size_t slot) {
   ++membership_;
 }
 
+namespace {
+bool meets_rect(std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h, std::int32_t x1,
+                std::int32_t y1, std::int32_t x2, std::int32_t y2) {
+  return x <= x2 && x1 < x + w && y <= y2 && y1 < y + h;
+}
+}  // namespace
+
 void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
                                std::int32_t margin) {
   x1 -= margin;
   y1 -= margin;
   x2 += margin;
   y2 += margin;
+  // Each slot is judged by its watched rectangle (the writer's alone, read without the lock): an
+  // admitted piece's own, or where a frozen or refused one is. Frozen and refused pieces are
+  // released the same way: anything that changes over them may uncover them.
+  auto meets = [&](const Watch& w) { return meets_rect(w.x, w.y, w.w, w.h, x1, y1, x2, y2); };
   bool any = false;
-  for (std::size_t s = 0; s < on_.size() && !any; ++s) {
-    const AnimPiece& p = pieces_[s];
-    any = on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h;
+  for (std::size_t s = 0; s < on_.size(); ++s) {
+    Watch& w = watch_[s];
+    if (w.state != kAdmitted && meets(w)) w.state = kAdmitted;
+    any = any || (on_[s] != 0 && meets(w));
   }
   if (!any) return;  // the common case (a pin, a label): no lock taken
+  revoke_admitted(x1, y1, x2, y2);
+}
+
+void PresentTable::revoke_admitted(std::int32_t x1, std::int32_t y1, std::int32_t x2,
+                                   std::int32_t y2) {
+  auto meets = [&](std::size_t s) {
+    const AnimPiece& p = pieces_[s];
+    return on_[s] != 0 && meets_rect(p.x, p.y, p.w, p.h, x1, y1, x2, y2);
+  };
+  bool any = false;
+  for (std::size_t s = 0; s < on_.size() && !any; ++s) any = meets(s);
+  if (!any) return;
   const Locked hold(*lock_);
   for (std::size_t s = 0; s < on_.size(); ++s) {
-    const AnimPiece& p = pieces_[s];
-    if (on_[s] != 0 && p.x <= x2 && x1 < p.x + p.w && p.y <= y2 && y1 < p.y + p.h) {
+    if (meets(s)) {
       drop_batches_with(s);
       on_[s] = 0;
     }
@@ -233,7 +297,15 @@ void PresentTable::revoke_area(std::int32_t x1, std::int32_t y1, std::int32_t x2
   ++membership_;
 }
 
+void PresentTable::revoke_rendered(std::int32_t x1, std::int32_t y1, std::int32_t x2,
+                                   std::int32_t y2) {
+  // Admitted pieces only: a frozen or refused piece is not pushed, so a render over it (its own
+  // repaint, or LVGL joining areas) overwrites nothing and releases nothing.
+  revoke_admitted(x1, y1, x2, y2);
+}
+
 void PresentTable::revoke_all() {
+  for (Watch& w : watch_) w.state = kAdmitted;
   const Locked hold(*lock_);
   for (std::size_t s = 0; s < on_.size(); ++s) {
     on_[s] = 0;

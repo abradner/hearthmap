@@ -54,6 +54,9 @@ KINDS = {
     "air_quality": "AirQuality",
     "plant": "Plant",
 }
+# detail.presentation's schema strings and core's DetailPresentation enumerators (D-083).
+DETAIL_PRESENTATIONS = {"auto": "Auto", "sidebar": "Sidebar", "takeover": "Takeover"}
+
 LAYERS = (
     ("temperature", "Temperature"),
     ("humidity", "Humidity"),
@@ -287,6 +290,7 @@ def schema_defaults(schema: dict) -> dict[str, Any]:
         "layer.enabled": default(defs["layer"]["properties"]["enabled"]),
         "layers.default": default(defs["layers"]["properties"]["default"]),
         "hud.max_items": default(defs["hud"]["properties"]["max_items"]),
+        "detail.presentation": default(defs["detail"]["properties"]["presentation"]),
         "heat.grid_cols": default(defs["heat"]["properties"]["grid_cols"]),
         "heat.grid_rows": default(defs["heat"]["properties"]["grid_rows"]),
         "heat.idw_power": default(defs["heat"]["properties"]["idw_power"]),
@@ -571,6 +575,10 @@ def emit_config_source(document: dict, schema: dict, source_name: str) -> Genera
     w(f"  c.heat.idw_power = {cpp_double(heat.get('idw_power', d['heat.idw_power']))};")
     hud = document.get("hud", {})
     w(f"  c.hud.max_items = {cpp_int(hud.get('max_items', d['hud.max_items']), '/hud/max_items')};")
+    # The schema checker has refused any other string; core's validate() judges whether a
+    # sidebar fits (D-083), so that rule does not live here.
+    presentation = document.get("detail", {}).get("presentation", d["detail.presentation"])
+    w(f"  c.detail.presentation = DetailPresentation::{DETAIL_PRESENTATIONS[presentation]};")
     w("}")
     w("")
     w("using BuildFn = void (*)(Config &);")

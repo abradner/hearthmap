@@ -1,9 +1,9 @@
-// Internal: the overlay's history graphs as opaque RGB565 pixels (D-081).
+// Internal: the detail's history graphs as opaque RGB565 pixels (D-081).
 //
-// Drawn by plain integer code into a buffer from the memory port, once when the overlay opens
+// Drawn by plain integer code into a buffer from the memory port, once when the detail opens
 // and again only when the graph changes (a bucket completes, a seed lands, a day passes): LVGL
 // then copies an opaque image, the cheapest thing it draws (D-053's cost model), instead of
-// drawing lines, markers and a translucent band itself on every repaint of the card. Nothing
+// drawing lines, markers and a translucent band itself on every repaint of the panel. Nothing
 // animates. Text (the title, low and high, the time axis) is LVGL labels around the image.
 #pragma once
 
@@ -13,19 +13,18 @@
 
 namespace hearthmap::ui::detail {
 
-/// The images' width, and the plot inside it: columns kGraphMargin .. kGraphMargin +
-/// kGraphColumns - 1, so the newest-value marker at the last column is not cut off. Every size
-/// is a multiple of theme::kTileAlign, and the Screen places the images at aligned display
-/// positions, so LVGL's 8 px rounding of a repaint never pokes past them (D-053).
-inline constexpr int kGraphWidth = 536;
+/// The plot inside an image: columns kGraphMargin .. width - kGraphMargin - 1, so the
+/// newest-value marker at the last column is not cut off. The images' sizes and places come
+/// from the detail's layout (detail_layout.h), each a multiple of theme::kTileAlign at an
+/// aligned display position, so LVGL's 8 px rounding of a repaint never pokes past them (D-053).
 inline constexpr int kGraphMargin = 8;
-inline constexpr int kGraphColumns = kGraphWidth - 2 * kGraphMargin;  // 520
-/// The image's gap to the card's right edge; the card's left side holds the scale labels.
-inline constexpr int kGraphRightGap = 34;
-/// The main graph's tallest (a plant's, or a climate pin's with up to three stats), and the
-/// second graph's height.
-inline constexpr int kGraphMaxHeight = 192;
-inline constexpr int kGraphSmallHeight = 56;
+
+/// The pixel column (from the image's left edge) that view column `c` of `columns` is drawn at,
+/// in an image `width` wide. With as many columns as the plot has pixels, column c is pixel
+/// kGraphMargin + c. With fewer (a wide plot over a week's 336 buckets, D-083) the columns are
+/// spread evenly from the plot's first pixel to its last, and render_graph() joins them with
+/// straight segments, so the line has no stairs.
+int graph_column_x(int c, int columns, int width);
 
 /// How one graph is drawn.
 struct GraphStyle {
@@ -51,7 +50,8 @@ int sparkline_row(int value, int scale_min, int scale_max, int height);
 /// - with markers, a dot (radius 3, theme::kTextSecondary) on the low and the high sample;
 /// - the newest sample as a dot of `latest_radius` in theme::kTextPrimary inside a card-coloured
 ///   ring two pixels wide.
-/// Column c of the view is pixel column kGraphMargin + c; columns past the view draw no line.
+/// Column c of the view is at graph_column_x(c, columns, width); between two columns the line
+/// runs straight from one's row to the next's, one pixel column at a time.
 void render_graph(const HistoryView& view, std::uint16_t* px, int width, int height,
                   const GraphStyle& style);
 

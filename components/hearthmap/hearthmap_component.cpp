@@ -521,9 +521,10 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
   // R8: confirmed while the HA connection that subscribed to states is up; aging otherwise.
   hearthmap_device::restamp(this->readings_, connected, now);
   hm::HistorySource history;
-  if (this->history_storage_ != nullptr) {
+  if (this->history_storage_ != nullptr && this->screen_ != nullptr) {
     history.history = &this->history_;
-    history.columns = hm::ui::Screen::sparkline_columns();
+    // The graphs' columns in this config's detail placement (D-083).
+    history.columns = this->screen_->history_columns();
     // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
     history.utc_offset_seconds = ESPTime::timezone_offset();
   }
@@ -824,6 +825,7 @@ void HearthmapComponent::log_perf_() {
   pr.frames_us = this->shown_frames_.elapsed_us;
   const uint32_t admitted = this->shown_frames_.admitted;
   const uint32_t batches = this->shown_frames_.batches;
+  const uint32_t frozen = this->shown_frames_.frozen;
   if (this->screen_) {
     const hm::ui::PulseCounters c = this->screen_->pulse_counters();
     w.sprite_frames = c.frames - this->last_sprite_frames_;
@@ -939,6 +941,7 @@ void HearthmapComponent::log_perf_() {
   }
   pr.admitted = admitted;
   pr.batches = batches;
+  pr.frozen = frozen;
   pr.task_stack_free = this->presenter_task_ ? this->presenter_task_->stack_free() : 0U;
   pr.unaccounted_us =
       hearthmap_device::PerfStats::unaccounted_us(w, pr.frames_us, this->last_log_us_);
@@ -960,7 +963,7 @@ constexpr uint32_t kHistoryObserveMs = 60000;
 // PSRAM, never internal
 // RAM: an earlier build exhausted internal RAM with many sub-16 KiB buffers and killed the hosted
 // Wi-Fi link (D-063, D-064). psram_memory() refuses rather than fall back, whatever `ui_storage`
-// says. Without the block the panel runs on with no history (the overlay says "No history yet").
+// says. Without the block the panel runs on with no history (the detail says "No history yet").
 // Seed targets follow the same order, so plants are asked for first.
 void HearthmapComponent::start_history_() {
   const hm::Config& config = this->pipeline_->config();
@@ -1155,7 +1158,7 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
     this->seed_buckets_ += static_cast<uint32_t>(buckets);
     ESP_LOGD(TAG, "history: %s: %u hours, %u buckets filled", entity, static_cast<unsigned>(p.rows),
              static_cast<unsigned>(buckets));
-    this->dirty_ = true;  // the open overlay's sparkline may have changed
+    this->dirty_ = true;  // the open detail's graphs may have changed
   }
 }
 #endif

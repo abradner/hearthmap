@@ -213,9 +213,9 @@ std::size_t PerfStats::format_present(const PerfPresent& p, char* out, std::size
         std::snprintf(out + len, size - len,
                       " | player %" PRIu32 " ticks, %" PRIu32 " frames, %" PRIu32
                       " skipped, %" PRIu32 " refused, %" PRIu32 " restarts | admitted %" PRIu32
-                      ", batches %" PRIu32 ", stack free %" PRIu32 " B",
+                      ", batches %" PRIu32 ", stack free %" PRIu32 " B | frozen %" PRIu32,
                       p.player_ticks, p.player_frames, p.player_skipped, p.player_refused,
-                      p.player_restarts, p.admitted, p.batches, p.task_stack_free);
+                      p.player_restarts, p.admitted, p.batches, p.task_stack_free, p.frozen);
     if (m > 0)
       len +=
           static_cast<std::size_t>(m) < size - len ? static_cast<std::size_t>(m) : size - len - 1;

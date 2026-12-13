@@ -122,6 +122,7 @@ TEST_CASE(
   Tile t(d.screen(), 30, 20);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
   lv_obj_t* over = box(d.screen(), 40, 30, 10, 10);  // created after: drawn on top
+  lv_obj_set_style_bg_opa(over, LV_OPA_50, 0);       // it draws (an empty box would not)
   RecordingPresenter p;
   PresentBlock why = PresentBlock::Ok;
   CHECK(show_tile_frame(t.obj, t.dsc, t.b.data(), p, &why) == TileShown::Invalidated);
@@ -153,7 +154,8 @@ TEST_CASE("present: anything on the top layer over the tile blocks") {
   clean(d);
   Tile t(d.screen(), 30, 20);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
-  box(lv_display_get_layer_top(d.display()), 35, 25, 5, 5);
+  lv_obj_t* dot = box(lv_display_get_layer_top(d.display()), 35, 25, 5, 5);
+  lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
   clean(d);
 }
@@ -286,4 +288,76 @@ TEST_CASE("present: not while a screen-load animation is running") {
   d.run_timers();
   CHECK(lv_display_get_screen_active(d.display()) == next);
   CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+}
+
+TEST_CASE("present: an empty box over the tile draws nothing and blocks nothing; its children do") {
+  // The Screen's `base` (top bar, map and HUD) is such a box: only what it holds puts pixels on
+  // the screen.
+  host::HeadlessDisplay d(200, 120);
+  clean(d);
+  Tile t(d.screen(), 30, 20);
+  lv_obj_t* empty = box(d.screen(), 20, 10, 60, 60);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_t* child = box(empty, 50, 50, 8, 8);  // outside the tile: still nothing over it
+  lv_obj_set_style_bg_opa(child, LV_OPA_COVER, 0);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_set_pos(child, 15, 15);  // over the tile now
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  lv_obj_set_pos(child, 50, 50);
+  // A scrollable box whose scrollbar is styled to draw can put a scrollbar over the tile (LVGL
+  // draws it after the box's children), whatever its main style; not scrollable, it cannot.
+  lv_obj_set_style_bg_opa(empty, LV_OPA_COVER, LV_PART_SCROLLBAR);
+  lv_obj_set_style_width(empty, 6, LV_PART_SCROLLBAR);
+  lv_obj_set_scrollbar_mode(empty, LV_SCROLLBAR_MODE_ON);
+  REQUIRE(lv_obj_is_scrollable(empty));
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  lv_obj_set_scrollable(empty, false);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  lv_obj_set_scrollable(empty, true);
+  lv_obj_set_scrollbar_mode(empty, LV_SCROLLBAR_MODE_OFF);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Ok);
+  // A box that draws through a callback of its own counts as drawing, whatever its style.
+  lv_obj_add_event_cb(empty, [](lv_event_t*) {}, LV_EVENT_DRAW_MAIN, nullptr);
+  CHECK(present_check(t.obj, t.dsc) == PresentBlock::Covered);
+  clean(d);
+}
+
+TEST_CASE("present: what an overlay's tree reaches, by its drawing objects and their margins") {
+  // The Screen freezes every pulse piece its overlay reaches (D-082, "Covered pieces"): the
+  // overlay's root is a plain box that draws nothing; what it holds counts, with each object's
+  // extra draw size, and a hidden root reaches nothing.
+  host::HeadlessDisplay d(200, 120);
+  clean(d);
+  const lv_area_t piece{30, 20, 45, 35};
+  lv_obj_t* root = box(d.screen(), 20, 10, 100, 100);  // over the piece, draws nothing
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_t* card = box(root, 40, 40, 30, 30);  // at 60..89 x 50..79: clear of the piece
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_pos(card, 26, 26);  // its corner at (46, 36): one pixel past the piece's corner
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_pos(card, 25, 25);  // its corner on the piece's corner pixel
+  CHECK(reaches_into(root, piece));
+  // Clear again, but with a 2 px outline: its draw margin reaches the piece.
+  lv_obj_set_pos(card, 27, 27);
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_style_outline_width(card, 2, 0);
+  lv_obj_set_style_outline_opa(card, LV_OPA_COVER, 0);
+  lv_obj_refresh_ext_draw_size(card);
+  CHECK(reaches_into(root, piece));
+  lv_obj_set_style_outline_width(card, 0, 0);
+  lv_obj_refresh_ext_draw_size(card);
+  CHECK_FALSE(reaches_into(root, piece));
+  // Something transformed anywhere in it: its untransformed area says nothing, so it reaches.
+  lv_obj_set_style_transform_rotation(card, 100, 0);
+  CHECK(reaches_into(root, piece));
+  lv_obj_set_style_transform_rotation(card, 0, 0);
+  // A root that draws itself counts by itself too.
+  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  CHECK(reaches_into(root, piece));
+  // Hidden, it reaches nothing.
+  lv_obj_set_hidden(root, true);
+  CHECK_FALSE(reaches_into(root, piece));
+  CHECK_FALSE(reaches_into(nullptr, piece));
+  clean(d);
 }

@@ -90,9 +90,8 @@ void App::refresh() {
   } else {
     advance_history(history_, now_);
   }
-  build_view_model(
-      config_, readings_, now_, state_, vm_,
-      HistorySource{&history_, ui::Screen::sparkline_columns(), utc_offset_minutes_ * 60});
+  build_view_model(config_, readings_, now_, state_, vm_,
+                   HistorySource{&history_, screen_->history_columns(), utc_offset_minutes_ * 60});
   if (heat_layer_ != vm_.active_layer) render_heat(vm_.active_layer);
   ui::HeaderText header{clock_text(now_, utc_offset_minutes_), ui::summary_text(vm_.summary)};
   ui::SourceStatus status;
