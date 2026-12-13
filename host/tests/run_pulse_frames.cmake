@@ -1,4 +1,4 @@
-# One whole-screen pulse check (D-084), run by ctest as `cmake -P run_pulse_frames.cmake` with:
+# One whole-screen pulse check (D-085), run by ctest as `cmake -P run_pulse_frames.cmake` with:
 #   MEASURE  path to hearthmap_pulse_measure   GOLDEN  the committed hashes (.txt)
 #   OUTDIR   where the actual hashes go         NAME    the case name
 #   ARGS_BAR the tool's arguments, |-separated (`<house> frames <N,...> <layer>`)

@@ -1,4 +1,4 @@
-// pulse_measure.cpp — pulse sprite memory and rebuild cost for N thirsty plants (D-084).
+// pulse_measure.cpp — pulse sprite memory and rebuild cost for N thirsty plants (D-085).
 //
 // Not a test: a measuring tool, built with the host tests and never run by ctest.
 //
@@ -18,7 +18,7 @@
 //
 // `frames` prints instead a hash of the whole screen as LVGL draws it at 48 moments of a cycle,
 // for each N (worst order) and each rate step (the budget set to that step's own need): two
-// builds that print the same hashes show the same pixels (D-084 compared its pieces with the
+// builds that print the same hashes show the same pixels (D-085 compared its pieces with the
 // per-tile code this way, and ctest's pulse.frames.* cases hold them to hashes the per-tile code
 // printed). On a layer other than soil (temperature, humidity, air), N of the indoor pins feeding
 // it are put at danger and the others in their comfort band.
@@ -45,7 +45,7 @@ using namespace hearthmap::host::test;
 namespace {
 
 constexpr double kReach = 58.0;          // pulse_layer.cpp's kRingReach
-constexpr double kComposeMpxPerS = 6.0;  // the device's composing rate (D-084's model)
+constexpr double kComposeMpxPerS = 6.0;  // the device's composing rate (D-085's model)
 constexpr std::size_t kMuch = 512U * 1024U * 1024U;
 
 struct Plant {

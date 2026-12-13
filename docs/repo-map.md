@@ -89,7 +89,7 @@ private configuration repository, never from this one (`AGENTS.md` §7).
    need to know. The embedder's `SourceStatus` (offline, re-stamped, heat image behind) is
    plumbing state, not UI state, and core never sees it (D-046).
 
-4. **Pulse frame to the panel (D-058, D-082, D-084).** Worker task: composes a ring piece's or
+4. **Pulse frame to the panel (D-058, D-082, D-085).** Worker task: composes a ring piece's or
    outline cell's frame set -> main loop: adopts it (`PulseLayer::finish_job()`), LVGL's pulse
    timer lists its pieces due -> `Screen::show_due_frames()`: a piece not yet admitted is checked once
    (`present_check()`) and admitted to the `PresentTable` -> presenter task: `FramePlayer::tick()`

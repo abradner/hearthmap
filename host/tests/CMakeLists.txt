@@ -163,7 +163,7 @@ add_test(NAME host.check_refuses_collinear_room
     "-DEXPECT_TEXT=error at /rooms/0/polygon"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
 
-# The pulse sprites' measuring tool (D-084). Any config it measures is given at run time; ctest
+# The pulse sprites' measuring tool (D-085). Any config it measures is given at run time; ctest
 # runs only its `frames` mode, on the fictional houses, against whole-screen hashes the per-tile
 # layer printed (run_pulse_frames.cmake says where they came from).
 add_executable(hearthmap_pulse_measure pulse_measure.cpp)

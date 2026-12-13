@@ -164,7 +164,7 @@ TileBox local_box(lv_area_t area, const lv_area_t& tile) {
 }
 
 // Where a ring centred at (cx, cy) can draw, as plan_area() asks (one pixel wider on the right
-// and bottom than the tile it was aligned from: a table it never draws into, as before D-084).
+// and bottom than the tile it was aligned from: a table it never draws into, as before D-085).
 lv_area_t ring_reach(float cx, float cy) {
   return lv_area_t{
       static_cast<std::int32_t>(cx) - kRingReach, static_cast<std::int32_t>(cy) - kRingReach,
@@ -358,7 +358,7 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   lv_obj_set_pos(ring_box_, 0, 0);
   lv_obj_set_size(ring_box_, map_size.x, map_size.y);
   lv_obj_add_event_cb(ring_box_, opaque_tiles_cover_cb, LV_EVENT_COVER_CHECK, nullptr);
-  // A cut per layer, of the tiles of the pins that can pulse there (D-084): a pin that never
+  // A cut per layer, of the tiles of the pins that can pulse there (D-085): a pin that never
   // pulses on a layer does not cut its rings into more, smaller pieces. The pieces, their images
   // and their present slots are made once for the largest cut; every list a piece or ring keeps
   // is reserved now for the most any layer puts in it, so a layer change grows nothing (D-064).
@@ -459,7 +459,7 @@ PulseLayer::PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size
   if (!ensure_staging()) ++stats_.alloc_failures;  // asked again at the first capture
 }
 
-// The fixed cut (D-084): every ring tile, in config order, splits the rectangles already cut
+// The fixed cut (D-085): every ring tile, in config order, splits the rectangles already cut
 // into the part inside it and the parts outside, and adds what no rectangle covered yet. Each
 // rectangle is then inside or outside every tile; those inside the same tiles that together make
 // a rectangle are merged. Pins never move, so the cut never changes: a ring starting or stopping
@@ -952,7 +952,7 @@ void PulseLayer::set_ring(std::size_t pin, bool on) {
     freed = true;
   }
   // The pieces it holds or reaches: rebuilt where what they show changes, freed where no ring
-  // holds them any more (D-084).
+  // holds them any more (D-085).
   mark_ring_neighbours(pin);
   if (freed) admit_waiting();
   choose_divisor();
@@ -1110,7 +1110,7 @@ void PulseLayer::set_veiled(bool veiled) {
 
 void PulseLayer::cut_tiles() {
   // Ring pieces are disjoint by construction and drawn after every cell; a cell is cut against
-  // the tiles of the rings shown, which their pieces fill exactly (D-070, D-084).
+  // the tiles of the rings shown, which their pieces fill exactly (D-070, D-085).
   constexpr std::size_t kMaxRects = 16;
   for (Cell& c : cells_) {
     Tile& t = c.t;
@@ -1270,7 +1270,7 @@ void PulseLayer::mark_current(RingPiece& p) {
 
 // Calls `ring(j, reach)` for every ring a unit at `area` owned by `top` composes, in order (its
 // own ring first, then the others in config order: what the per-tile layer drew where that
-// ring's tile was on top, D-084), and `room(k)` for every pulsing room reaching it, in config
+// ring's tile was on top, D-085), and `room(k)` for every pulsing room reaching it, in config
 // order; each returns false to stop. `near` and `rooms_near` list the candidates.
 template <class RingFn, class RoomFn>
 bool PulseLayer::planned(const lv_area_t& area, std::size_t top,
@@ -2156,7 +2156,7 @@ bool PulseLayer::verify_shown(const char** why) {
   };
   for (RingPiece& p : pieces_) {
     if (!verify_tile(p.t, why)) return false;
-    // A ring piece shown belongs to a shown ring's tile (D-084: a ring appears whole).
+    // A ring piece shown belongs to a shown ring's tile (D-085: a ring appears whole).
     if (alive_ && p.t.vis) {
       bool any = false;
       for (std::size_t j : p.cover) any = any || rings_[j].vis;

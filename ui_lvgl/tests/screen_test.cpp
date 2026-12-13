@@ -102,7 +102,7 @@ std::uint32_t bg_rgb(lv_obj_t* o) {
 
 /// Lets pins `pins` of `c` pulse on the temperature layer, as a test view model that puts them at
 /// danger there assumes: the Screen cuts each layer's ring tiles by the pins whose bindings feed
-/// it (D-084), as build_view_model() decides on_active_layer. A pin whose kind cannot feed
+/// it (D-085), as build_view_model() decides on_active_layer. A pin whose kind cannot feed
 /// temperature (a plant) becomes a temperature pin; the others gain a temperature binding.
 void feeds_temperature(Config& c, std::initializer_list<std::size_t> pins) {
   for (std::size_t i : pins) {
@@ -1226,7 +1226,7 @@ void count_invalidation(lv_event_t* e) {
 
 namespace {
 
-// The piece of pin `pin`'s ring (D-084: a ring is drawn by the pieces of its tile) that holds
+// The piece of pin `pin`'s ring (D-085: a ring is drawn by the pieces of its tile) that holds
 // screen point (x, y), its descriptor, and the point's index in each of its frames.
 struct PieceAt {
   lv_obj_t* img = nullptr;
@@ -1263,7 +1263,7 @@ TEST_CASE("pulses are sprites: smooth frames from the tick, no LVGL animation") 
   REQUIRE_FALSE(hidden(w.pin_pulse[0]));
   REQUIRE_FALSE(hidden(w.room_pulse[0]));
   // The ring is drawn by opaque RGB565 images, the pieces of its tile (the ring's reach): each
-  // the size of its descriptor, together filling the tile exactly (D-084).
+  // the size of its descriptor, together filling the tile exactly (D-085).
   lv_area_t tile;
   lv_obj_get_coords(w.pin_pulse[0], &tile);
   std::size_t tile_px = 0;
@@ -1593,7 +1593,7 @@ struct TileDiff {
 TileDiff diff_without_tile(Rig& rig, lv_obj_t* tile, float cx, float cy, float inner, float outer) {
   lv_area_t a;
   lv_obj_get_coords(tile, &a);
-  // The ring is drawn by its tile's pieces (D-084): hide them all, in their container.
+  // The ring is drawn by its tile's pieces (D-085): hide them all, in their container.
   tile = rig.w().ring_pulse;
   rig.display.render();
   const std::vector<std::uint16_t> with = rig.display.framebuffer();
@@ -3064,7 +3064,7 @@ TEST_CASE("a room admitted while builds are paused does not take a playing ring'
 TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of rings it overlaps") {
   // Room for two rings, not three, at a fixed rate (min divisor 8: the rate never changes, so
   // nothing else recomposes every tile). The fern's ring overlaps the west pin's, so those two
-  // need less than two rings far apart (D-084: the overlap is stored once): the budget is
+  // need less than two rings far apart (D-085: the overlap is stored once): the budget is
   // exactly what two far apart need.
   Config c = test::small_config();
   c.pins[1].position = MapPoint{0.25, 0.33};
@@ -3095,7 +3095,7 @@ TEST_CASE("a ring admitted from the waiting list is drawn into the tiles of ring
   REQUIRE(rig.screen->pulse_counters().rings_shown == 2);
 
   // D stops; W gets its memory. The pieces B's tile shares with W's must be recomposed too, or
-  // W never shows (a ring shows only once every piece of its tile shows it, D-084); W's own
+  // W never shows (a ring shows only once every piece of its tile shows it, D-085); W's own
   // pieces are built; nothing outside W's tile is captured.
   const std::uint32_t before = rig.screen->pulse_counters().captures;
   danger(3, false);
@@ -3359,7 +3359,7 @@ struct CountingMemory final : BulkMemory {
   }
 };
 
-/// The frame pin `pin`'s ring tile shows now, copied out of its pieces (D-084) into one frame
+/// The frame pin `pin`'s ring tile shows now, copied out of its pieces (D-085) into one frame
 /// of the tile's size; empty if a piece shows nothing.
 std::vector<std::uint16_t> ring_frame(const Rig& rig, std::size_t pin) {
   lv_area_t tile;

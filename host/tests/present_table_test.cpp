@@ -1131,7 +1131,7 @@ TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") 
   // the same in three runs (the run is deterministic). The bounds are those numbers plus a fixed
   // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring. (With
   // one frame set per ring tile, D-070's cut, it was 79.1 kpx, 10 checks, 8 admissions and 4
-  // fallbacks in 90 pieces: D-084's fixed cut is finer where the 12 watered plants' tiles cross
+  // fallbacks in 90 pieces: D-085's fixed cut is finer where the 12 watered plants' tiles cross
   // the dry ones', so a few more pieces sit under the ring.)
   // The injected run is the control: the same switch with no press draws nothing on the map.
   CHECK(injected.switching.map_invalidated == 0);
@@ -1423,7 +1423,7 @@ TEST_CASE(
   // plant_rows(), 18 rings. Each unit's tables (2 bytes a pixel per pulse reaching it) are freed
   // once its set is built, so the need counts them for one unit in composition (D-053's
   // amendment: /2 then needed 17,579 KiB, and this budget ran /2), and every ring pixel's frames
-  // are stored once, in the piece of the fixed cut that holds it (D-084: /1, 4/3, /2 need 22,959
+  // are stored once, in the piece of the fixed cut that holds it (D-085: /1, 4/3, /2 need 22,959
   // / 17,502 / 12,045 KiB). An 18 MiB budget must now run 4/3 with every ring animated, and what
   // the sprites hold once built must be inside it.
   const Scenario s = plant_rows();
@@ -1441,7 +1441,7 @@ TEST_CASE(
 }
 
 TEST_CASE("plant rows: every ring pixel's frames are stored once, at the size of the union") {
-  // D-084: the 18 pulsing rings' tiles overlap in two rows of 8; with a frame set per tile the
+  // D-085: the 18 pulsing rings' tiles overlap in two rows of 8; with a frame set per tile the
   // overlap was stored once per tile holding it (17,579 KiB at /2, ring units the sum of the
   // tiles). Now the units holding ring frames are the pieces of a fixed cut, and their pixels are
   // exactly the union of the pulsing rings' tiles: counted here from the tiles' own markers.

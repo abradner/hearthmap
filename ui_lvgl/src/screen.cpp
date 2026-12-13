@@ -2445,7 +2445,7 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_heat_dim(status.heat_behind);
   impl_->update_baked(status.heat_baked);
   impl_->update_tabs(vm);
-  // The shown layer's cut of the ring tiles, before any ring of it starts (D-084).
+  // The shown layer's cut of the ring tiles, before any ring of it starts (D-085).
   if (impl_->pulses) impl_->pulses->set_layer(index_of(vm.active_layer));
   impl_->update_rooms(vm);
   impl_->update_pins(vm);

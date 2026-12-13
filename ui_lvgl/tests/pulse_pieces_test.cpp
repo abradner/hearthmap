@@ -1,4 +1,4 @@
-// The pulse layer's ring pieces (docs/decisions.md D-084): rings are drawn by the pieces of a
+// The pulse layer's ring pieces (docs/decisions.md D-085): rings are drawn by the pieces of a
 // fixed cut of every pin's ring tile, each holding its own frames. These tests drive the layer
 // directly over a plain LVGL map (coloured blocks, pin discs, room outlines), so every piece can
 // be compared with what the per-tile layer composed for the same pixels.
@@ -515,7 +515,7 @@ TEST_CASE("ring pieces: a ring starting or stopping rebuilds only the pieces who
     before = after;
     f.layer->set_ring(k, true);
     // While its pieces are rebuilt the ring stays hidden: it appears whole, with every piece of
-    // its tile showing it (D-084).
+    // its tile showing it (D-085).
     bool shown_early = false, more = true;
     while (more) {
       more = f.layer->prepare_step();

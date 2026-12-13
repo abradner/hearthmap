@@ -74,7 +74,7 @@ and passes a `SourceStatus` (D-046, D-047).
 - **Pulses are pre-rendered sprites** (D-053, `src/pulse_layer.h`). Danger rings and room
   outlines are opaque RGB565 images above the pins: rings through the pieces of a fixed cut of
   every pin's ring tile, each piece holding the frames of its own pixels, so no pixel is stored
-  twice (D-084); outlines through the cells of a 64 px grid. What lies under a piece or cell is
+  twice (D-085); outlines through the cells of a 64 px grid. What lies under a piece or cell is
   captured once through LVGL's own renderer (`render_area()`, twice: without and with the pins),
   and each frame is composed by `SpriteComposer::compose()` from look-up tables (ring alpha by
   distance, outline coverage), keeping the pins' pixels; LVGL only copies the image. Rings run 20 frames over 1.6 s
@@ -138,7 +138,7 @@ PM2.5 units read "ug/m3".
 | Detail graphs (sidebar): main 328 x 392 RGB565 (the tallest any pin's rows leave) plus its 312 columns, second 328 x 128 plus 312 | 257,152 + 624 and 83,968 + 624 | Memory port; each taken the first time it is shown, then kept |
 | Detail disc photo: each plant's 128 px photo cut round at the disc's 96 px, once per photo opened | 18,432 each | Memory port, kept |
 | LVGL draw buffer, full frame RGB565 | 2,048,000 | The host uses one; a device can use partial buffers (e.g. 1/10 screen = 204,800 each) |
-| Pulse sprites: per live ring piece (D-084) or outline cell of `px` pixels, two captures and a frame set | px x 4 + (px x frames + 32 + width) x 2 | Memory port, within `ScreenDeps::pulse_memory_bytes`. Frames per cycle: rings 48 / 36 / 24 / 12 / 6, cells 24 / 18 / 12 / 6 / 3 at the rate steps /1, 4/3, /2, /4, /8. The live ring pieces are exactly the union of the pulsing rings' tiles (each at most 128 px square) |
+| Pulse sprites: per live ring piece (D-085) or outline cell of `px` pixels, two captures and a frame set | px x 4 + (px x frames + 32 + width) x 2 | Memory port, within `ScreenDeps::pulse_memory_bytes`. Frames per cycle: rings 48 / 36 / 24 / 12 / 6, cells 24 / 18 / 12 / 6 / 3 at the rate steps /1, 4/3, /2, /4, /8. The live ring pieces are exactly the union of the pulsing rings' tiles (each at most 128 px square) |
 | Pulse sprites: capture staging, and one unit in composition | 2 x largest unit x 2, plus its new set and 2 bytes a pixel per pulse reaching it | Staging held from construction; the rest only while that unit is composed. `need_at()` is the sum at its peak (D-053) |
 
 Software rotation on the device (800 x 1280 panel shown as 1280 x 800) needs its own buffer on

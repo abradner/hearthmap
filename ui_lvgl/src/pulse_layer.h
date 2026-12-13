@@ -1,9 +1,9 @@
-// pulse_layer.h — danger rings and room outlines as pre-rendered opaque sprites (D-053, D-084).
+// pulse_layer.h — danger rings and room outlines as pre-rendered opaque sprites (D-053, D-085).
 //
 // Every pulse is shown by opaque RGB565 lv_images over the map, above the pins. Rings are drawn
 // by the pieces of a fixed cut: at construction the ring tiles of every pin (each the ring's
 // whole reach) are cut into disjoint rectangles, each inside or outside every tile, so no pixel
-// belongs to two pieces and a piece's frames are stored once (D-084). A piece needs frames while
+// belongs to two pieces and a piece's frames are stored once (D-085). A piece needs frames while
 // a pulsing ring's tile holds it. Outlines are drawn by the cells of a kCellPx grid that some
 // room's stroke passes through, one tile per cell whichever rooms share it, so outline tiles
 // never overlap one another and each can be presented (D-058). Frames are
@@ -82,7 +82,7 @@ struct PulseStats {
   std::uint64_t captured_px = 0;     ///< pixels rendered by captures (two per unit built)
   std::size_t ring_units = 0;        ///< units holding ring frames, or needing them, now
   std::size_t ring_unit_px = 0;      ///< their pixels
-  std::size_t ring_pieces = 0;       ///< pieces in the cut of the shown layer (D-084)
+  std::size_t ring_pieces = 0;       ///< pieces in the cut of the shown layer (D-085)
   std::size_t ring_slivers = 0;      ///< of those, pieces with a side of kTileAlign px or less
 };
 
@@ -125,7 +125,7 @@ class PulseLayer {
   /// everything already in `map`, so construct this after the pins.
   ///
   /// `pin_layers`: per pin, a bit per layer (index_of(Layer)) on which its ring can pulse. Each
-  /// layer's ring tiles are cut by only those pins (D-084); empty: every pin on one layer, 0.
+  /// layer's ring tiles are cut by only those pins (D-085); empty: every pin on one layer, 0.
   /// The cut of layer 0 is shown until set_layer().
   PulseLayer(lv_obj_t* map, lv_point_t map_origin, lv_point_t map_size,
              const std::vector<std::vector<lv_point_precise_t>>& room_outlines,
@@ -224,14 +224,14 @@ class PulseLayer {
   /// The LVGL objects must not be touched any more (their parent was deleted).
   void forget_objects();
 
-  /// For tests and tools (D-084): the ring pieces of the fixed cut, and the pieces inside ring
+  /// For tests and tools (D-085): the ring pieces of the fixed cut, and the pieces inside ring
   /// `ring`'s tile.
   /// The pieces of the shown layer's cut are piece 0 to piece_count() - 1.
   std::size_t piece_count() const { return piece_n_; }
   PulsePieceView piece_view(std::size_t piece) const;
   std::vector<std::size_t> pieces_of_ring(std::size_t ring) const;
   lv_area_t ring_tile(std::size_t ring) const { return rings_[ring].area; }
-  /// For tests (D-084): ring `ring`'s whole tile composed for the moment `t_ms` as one tile
+  /// For tests (D-085): ring `ring`'s whole tile composed for the moment `t_ms` as one tile
   /// (its own ring first, then every other pulsing ring reaching the tile in config order, the
   /// pulsing rooms reaching it under them), from captures of the whole tile taken now: what the
   /// layer showed there before its frames were stored per piece. `out` gets the tile's w x h.
@@ -330,7 +330,7 @@ class PulseLayer {
     BulkVector<std::size_t> touch;   ///< the pieces inside its tile or within its reach
   };
   /// One disjoint rectangle of the fixed cut of every ring tile: inside or outside each tile.
-  /// Its own frames are composed from its own captures; no pixel is in two pieces (D-084).
+  /// Its own frames are composed from its own captures; no pixel is in two pieces (D-085).
   struct RingPiece {
     Tile t;
     BulkVector<std::size_t> cover;       ///< the rings whose tile holds it, in config order
@@ -537,7 +537,7 @@ class PulseLayer {
   void admit_waiting();
   /// Ring `ring` started, stopped or was admitted: the pieces it holds or reaches whose set no
   /// longer matches are recomposed, those no ring holds any more are freed, and the rest are
-  /// marked current (D-084: nothing else is rebuilt).
+  /// marked current (D-085: nothing else is rebuilt).
   void mark_ring_neighbours(std::size_t ring);
   /// The same for room `room`'s ring pieces (its cells are marked by mark_dirty_cells()).
   void mark_room_pieces(std::size_t room);
