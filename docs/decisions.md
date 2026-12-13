@@ -2365,10 +2365,16 @@ smaller pieces: a few more checks under a press (D-083's amendment) and, on a de
 `plant_rows()`, more pushes for the same pixels. A cut per layer (only the pins that can pulse on
 the shown layer) would remove that; not built. Room outline cells are unchanged (their storage
 was not shared). **Guard:** `ui_lvgl/tests/pulse_pieces_test.cpp`: the cut is disjoint, each piece
-inside or outside every tile, and the union of the tiles; every frame of every live piece equals
-the per-tile composition of the same moment (`PulseLayer::tile_reference()`, the old list built
-word for word) at every rate step, for two and three overlapping rings, a dense row and rings
-over two pulsing rooms; `need_at()` equals the peak the layer and the memory port measure through
+inside or outside every tile, and the union of the tiles; every frame of every live piece, and
+every pixel of every pulsing tile as LVGL draws the screen at seven moments, equals the per-tile
+composition of the same moment (`PulseLayer::tile_reference()`, the old list built word for word)
+of the tile the test itself puts on top there (the last pulsing ring in config order whose tile
+holds it), at every rate step, for two and three overlapping rings, a dense row and rings over two
+pulsing rooms; ctest's `pulse.frames.*` cases run the tool's `frames` mode on `plant_rows()` and
+the example (soil, temperature, humidity, air) against 1,920 whole-screen hashes the per-tile
+layer printed (`host/tests/pulse_frames/`, from d23597d's ui_lvgl): neither leans on the pieces'
+planning code (a review found the first version picked its tile through it, so `top_ring()`
+returning the first pulsing ring of a cover passed every test; both are red on that now); `need_at()` equals the peak the layer and the memory port measure through
 a full rebuild, for 1 to 6 rings of the dense row at every step; the dense row's bytes at /2 are
 pinned and equal the per-piece sum over the union; a ring stopping and starting rebuilds exactly
 the pieces it reaches and frees exactly those only its tile held, with nothing else captured, and

@@ -148,27 +148,33 @@ std::array<std::size_t, 5> needs(const Scene& s) {
 }
 
 /// Every frame of every live piece against the per-tile composition of the same moment, cropped
-/// to the piece (the tile of the last pulsing ring holding the piece: the tile the per-tile layer
-/// showed there). Returns the frames compared; `bad` counts those that differ.
-std::size_t compare_with_tiles(Fixture& f, std::size_t& bad) {
+/// to the piece. The tile is the one the per-tile layer showed there, decided here and not by the
+/// layer: the last ring of `on` (the pulsing rings, in config order) whose tile holds the piece.
+/// Returns the frames compared; `bad` counts those that differ.
+std::size_t compare_with_tiles(Fixture& f, const std::vector<std::size_t>& on, std::size_t& bad) {
   std::map<std::pair<std::size_t, std::uint32_t>, BulkBuffer<std::uint16_t>> refs;
   std::size_t compared = 0;
   for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
     const PulsePieceView v = f.layer->piece_view(i);
     if (!v.live) continue;
     REQUIRE(v.frames != nullptr);
-    const lv_area_t tile = f.layer->ring_tile(v.top);
-    REQUIRE(v.area.x1 >= tile.x1);  // a piece lies inside its top ring's tile
-    REQUIRE(v.area.x2 <= tile.x2);
-    REQUIRE(v.area.y1 >= tile.y1);
-    REQUIRE(v.area.y2 <= tile.y2);
+    constexpr std::size_t kNone = ~std::size_t{0};
+    std::size_t top = kNone;
+    for (std::size_t r : on) {
+      const lv_area_t a = f.layer->ring_tile(r);
+      if (v.area.x1 >= a.x1 && v.area.x2 <= a.x2 && v.area.y1 >= a.y1 && v.area.y2 <= a.y2) {
+        top = r;
+      }
+    }
+    REQUIRE(top != kNone);  // a live piece lies inside a pulsing ring's tile
+    const lv_area_t tile = f.layer->ring_tile(top);
     const auto pw = static_cast<std::size_t>(lv_area_get_width(&v.area));
     const auto ph = static_cast<std::size_t>(lv_area_get_height(&v.area));
     const auto tw = static_cast<std::size_t>(lv_area_get_width(&tile));
     for (std::uint32_t k = 0; k < v.count; ++k) {
       const std::uint32_t moment = k * v.frame_ms;
-      auto& ref = refs[{v.top, moment}];
-      if (ref.empty()) REQUIRE(f.layer->tile_reference(v.top, moment, ref));
+      auto& ref = refs[{top, moment}];
+      if (ref.empty()) REQUIRE(f.layer->tile_reference(top, moment, ref));
       const std::uint16_t* frame = v.frames + static_cast<std::size_t>(k) * pw * ph;
       bool same = true;
       for (std::size_t y = 0; y < ph && same; ++y) {
@@ -182,6 +188,58 @@ std::size_t compare_with_tiles(Fixture& f, std::size_t& bad) {
     }
   }
   return compared;
+}
+
+/// The screen at `t_ms` as LVGL draws it, every ring piece on the frame the layer's clock picks.
+void draw_at(Fixture& f, std::uint32_t t_ms) {
+  f.display.set_time_ms(t_ms);
+  f.layer->set_defer(true);  // no cap on how many pieces move in one tick
+  f.layer->tick(t_ms);
+  for (const PulseLayer::Due& d : f.layer->take_due()) {
+    d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+    lv_obj_invalidate(d.image);
+  }
+  lv_obj_invalidate(f.display.screen());
+  f.display.render();
+}
+
+/// Every screen pixel inside a pulsing ring's tile, at `t_ms`, against what the per-tile layer
+/// showed there, decided here and not by the layer's planning: the tile on top at a pixel is the
+/// last pulsing ring's, in config order, whose tile holds it (tiles were drawn in config order,
+/// D-070), and it showed its own composition for the moment its clock picked (the frame time at
+/// this rate step, counted from the start of the cycle). Returns the pixels that differ;
+/// `checked` and `overlap` count the pixels compared and those two or more tiles hold.
+std::size_t screen_against_tiles(Fixture& f, const Scene& s, std::uint32_t t_ms,
+                                 std::uint32_t rate3, std::size_t& checked, std::size_t& overlap) {
+  draw_at(f, t_ms);
+  const std::uint32_t fm = PulseLayer::kRingFrameMs * rate3 / 3U;
+  const std::uint32_t moment = (t_ms % PulseLayer::kCycleMs) / fm * fm;
+  std::map<std::size_t, BulkBuffer<std::uint16_t>> refs;
+  const std::vector<std::uint16_t>& fb = f.display.framebuffer();
+  const auto sw = static_cast<std::size_t>(f.display.width());
+  std::size_t bad = 0;
+  for (std::int32_t y = 0; y < f.display.height(); ++y) {
+    for (std::int32_t x = 0; x < f.display.width(); ++x) {
+      std::size_t top = s.pins.size(), holders = 0;
+      for (std::size_t r : s.rings_on) {  // config order: s.rings_on is sorted
+        const lv_area_t a = f.layer->ring_tile(r);
+        if (x < a.x1 || x > a.x2 || y < a.y1 || y > a.y2) continue;
+        ++holders;
+        top = r;
+      }
+      if (holders == 0) continue;
+      auto& ref = refs[top];
+      if (ref.empty()) REQUIRE(f.layer->tile_reference(top, moment, ref));
+      const lv_area_t a = f.layer->ring_tile(top);
+      const auto tw = static_cast<std::size_t>(lv_area_get_width(&a));
+      const std::uint16_t want =
+          ref[static_cast<std::size_t>(y - a.y1) * tw + static_cast<std::size_t>(x - a.x1)];
+      ++checked;
+      overlap += holders > 1 ? 1U : 0U;
+      bad += fb[static_cast<std::size_t>(y) * sw + static_cast<std::size_t>(x)] == want ? 0U : 1U;
+    }
+  }
+  return bad;
 }
 
 std::size_t union_px(const Fixture& f, const std::vector<std::size_t>& rings) {
@@ -276,13 +334,48 @@ TEST_CASE("ring pieces: every frame equals the per-tile composition, at every ra
       REQUIRE(st.frame_rate3 == PulseLayer::kRateLadder3[step]);
       REQUIRE(st.rings_shown == s.rings_on.size());
       std::size_t bad = 0;
-      const std::size_t compared = compare_with_tiles(f, bad);
+      const std::size_t compared = compare_with_tiles(f, s.rings_on, bad);
       CHECK(compared >= 48U * 3U / PulseLayer::kRateLadder3[step]);
       CHECK(bad == 0U);
       const char* why = "";
       const bool ok = f.layer->verify_shown(&why);
       INFO(why);
       CHECK(ok);
+    }
+  }
+}
+
+TEST_CASE("ring pieces: the screen shows the tile on top at every pixel, at every rate step") {
+  // Overlapping rings of different phases, drawn by LVGL at moments across the cycle (and between
+  // frame boundaries): every pixel of every pulsing tile, and above all where tiles overlap, is
+  // what the tile on top showed before frames were stored per piece. The tile on top is decided
+  // by the test (screen_against_tiles()), so a wrong owner in the layer's planning shows here.
+  const std::vector<std::pair<const char*, Scene>> scenes = {
+      {"two rings", two_rings()},
+      {"three rings", three_rings()},
+      {"a dense row", dense_row()},
+      {"rings over pulsing rooms", rings_over_rooms()}};
+  for (const auto& named : scenes) {
+    const char* name = named.first;
+    const Scene& s = named.second;
+    const std::array<std::size_t, 5> need = needs(s);
+    for (std::size_t step = 0; step < 5; ++step) {
+      CAPTURE(name);
+      CAPTURE(step);
+      Fixture f(s, need[step]);
+      f.start(s);
+      const PulseStats st = f.stats();
+      REQUIRE(st.frame_rate3 == PulseLayer::kRateLadder3[step]);
+      REQUIRE(st.rings_shown == s.rings_on.size());
+      for (const std::uint32_t t : {0U, 205U, 433U, 811U, 1190U, 1583U, 1584U + 700U}) {
+        CAPTURE(t);
+        std::size_t checked = 0, overlap = 0;
+        const std::size_t bad =
+            screen_against_tiles(f, s, t, PulseLayer::kRateLadder3[step], checked, overlap);
+        CHECK(overlap > 0U);
+        CHECK(checked > overlap);
+        CHECK(bad == 0U);
+      }
     }
   }
 }
@@ -434,7 +527,7 @@ TEST_CASE("ring pieces: a ring starting or stopping rebuilds only the pieces who
     CHECK(after.rings_shown == s.rings_on.size());
     CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[k]));
     std::size_t bad = 0;
-    CHECK(compare_with_tiles(f, bad) > 0U);
+    CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
     CHECK(bad == 0U);
   }
 }
@@ -454,7 +547,7 @@ TEST_CASE("ring pieces: a ring shows only once every piece of its tile shows it"
     if (lv_obj_is_hidden(f.layer->ring_objects()[2])) continue;
     checked = true;
     std::size_t bad = 0;
-    CHECK(compare_with_tiles(f, bad) > 0U);
+    CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
     CHECK(bad == 0U);
   }
   CHECK(checked);

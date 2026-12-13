@@ -163,10 +163,33 @@ add_test(NAME host.check_refuses_collinear_room
     "-DEXPECT_TEXT=error at /rooms/0/polygon"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
 
-# The pulse sprites' measuring tool (D-084): built with the tests so it keeps compiling, never run
-# by ctest. Any config it measures is given at run time.
+# The pulse sprites' measuring tool (D-084). Any config it measures is given at run time; ctest
+# runs only its `frames` mode, on the fictional houses, against whole-screen hashes the per-tile
+# layer printed (run_pulse_frames.cmake says where they came from).
 add_executable(hearthmap_pulse_measure pulse_measure.cpp)
 target_link_libraries(hearthmap_pulse_measure PRIVATE hearthmap_host)
 target_compile_definitions(hearthmap_pulse_measure PRIVATE
   HEARTHMAP_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 hearthmap_strict_warnings(hearthmap_pulse_measure)
+
+# Each case: name|house|N list|layer. 48 moments of a cycle at every rate step, per N.
+set(HEARTHMAP_PULSE_FRAME_CASES
+  "rows-soil|rows|3,8|soil"
+  "flat-soil|example|2,8|soil"
+  "flat-temperature|example|3,6|temperature"
+  "flat-humidity|example|4|humidity"
+  "flat-air|example|2|air")
+foreach(case IN LISTS HEARTHMAP_PULSE_FRAME_CASES)
+  string(REPLACE "|" ";" _parts "${case}")
+  list(GET _parts 0 _name)
+  list(GET _parts 1 _house)
+  list(GET _parts 2 _ns)
+  list(GET _parts 3 _layer)
+  add_test(NAME "pulse.frames.${_name}"
+    COMMAND "${CMAKE_COMMAND}"
+      "-DMEASURE=$<TARGET_FILE:hearthmap_pulse_measure>"
+      "-DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/pulse_frames/${_name}.txt"
+      "-DOUTDIR=${PROJECT_BINARY_DIR}/pulse-frames-out" "-DNAME=${_name}"
+      "-DARGS_BAR=${_house}|frames|${_ns}|${_layer}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/run_pulse_frames.cmake")
+endforeach()

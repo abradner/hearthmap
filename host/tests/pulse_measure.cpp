@@ -3,7 +3,7 @@
 // Not a test: a measuring tool, built with the host tests and never run by ctest.
 //
 //   hearthmap_pulse_measure [example | rows | <config.json>] [all | N,N,...]
-//   hearthmap_pulse_measure [example | rows | <config.json>] frames [N,N,...]
+//   hearthmap_pulse_measure [example | rows | <config.json>] frames [N,N,...] [layer]
 //
 // `example` (the default) is examples/flat; `rows` is the host tests' fictional plant_rows()
 // house (30 plants); a path loads any config at run time, so a private house can be measured
@@ -19,7 +19,9 @@
 // `frames` prints instead a hash of the whole screen as LVGL draws it at 48 moments of a cycle,
 // for each N (worst order) and each rate step (the budget set to that step's own need): two
 // builds that print the same hashes show the same pixels (D-084 compared its pieces with the
-// per-tile code this way).
+// per-tile code this way, and ctest's pulse.frames.* cases hold them to hashes the per-tile code
+// printed). On a layer other than soil (temperature, humidity, air), N of the indoor pins feeding
+// it are put at danger and the others in their comfort band.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -76,6 +78,42 @@ Readings with_dry(const Config& c, Readings r, const std::vector<std::size_t>& d
   return r;
 }
 
+// The pins that can pulse on `layer`: plants on soil (as the tool always measured), and every
+// indoor pin with a binding that feeds the layer on the others.
+bool candidate(const Config& c, const Pin& p, Layer layer) {
+  if (layer == Layer::Soil) return p.kind == PinKind::Plant;
+  for (const Room& r : c.rooms) {
+    if (r.id == p.room_id && r.outdoor) return false;  // never judged against indoor bands
+  }
+  for (const EntityBinding& e : p.entities) {
+    if (layer_of(e.role) == layer && feeds_layer(p.kind, e.role)) return true;
+  }
+  return false;
+}
+
+// The readings with exactly the pins in `danger` at danger on `layer` (not soil), every other
+// pin feeding it in its comfort band.
+Readings with_danger(const Config& c, Readings r, Layer layer,
+                     const std::vector<std::size_t>& danger, Timestamp now) {
+  const Band& b = c.layer(layer).band;
+  for (std::size_t i = 0; i < c.pins.size(); ++i) {
+    const Pin& p = c.pins[i];
+    for (const EntityBinding& e : p.entities) {
+      if (layer_of(e.role) != layer || !feeds_layer(p.kind, e.role)) continue;
+      double v = (b.comfort_min + b.comfort_max) / 2.0;
+      if (std::find(danger.begin(), danger.end(), i) != danger.end()) {
+        v = b.danger_above ? *b.danger_above + 1.0 : b.danger_below.value_or(b.scale_min) - 1.0;
+      }
+      Reading rd;
+      rd.state = ReadingState::Value;
+      rd.value = v;
+      rd.last_updated = now - 60;
+      r.by_entity[e.entity_id] = rd;
+    }
+  }
+  return r;
+}
+
 // Writes every push into a panel-sized buffer, batching up to the panel's 128 x 128 block, and
 // counts pushes and pixels.
 struct CountingPresenter final : ui::Presenter {
@@ -116,22 +154,26 @@ std::uint64_t fnv(const std::vector<std::uint16_t>& px) {
   return h;
 }
 
-// The screen's hash at 48 moments of a cycle, at every rate step, with exactly `dry` thirsty.
-void frame_hashes(const Scenario& s, const std::vector<std::size_t>& dry, std::size_t n) {
-  const Readings readings = with_dry(s.config, s.readings, dry, s.now);
+// The screen's hash at 48 moments of a cycle, at every rate step, with exactly `dry` thirsty
+// (or, on another layer, at danger).
+void frame_hashes(const Scenario& s, const std::vector<std::size_t>& dry, std::size_t n,
+                  Layer layer) {
+  const Readings readings = layer == Layer::Soil
+                                ? with_dry(s.config, s.readings, dry, s.now)
+                                : with_danger(s.config, s.readings, layer, dry, s.now);
   std::array<std::size_t, 5> need{};
   {
     HeadlessDisplay display(1280, 800);
     SizedPhotos photos;
     App app(display.screen(), s.config, readings, s.now, 0, &photos, kMuch);
-    app.set_layer(Layer::Soil);
+    app.set_layer(layer);
     need = app.screen().pulse_counters().need_bytes;
   }
   for (std::size_t step = 0; step < 5; ++step) {
     HeadlessDisplay display(1280, 800);
     SizedPhotos photos;
     App app(display.screen(), s.config, readings, s.now, 0, &photos, need[step]);
-    app.set_layer(Layer::Soil);
+    app.set_layer(layer);
     settle(app);
     const ui::PulseCounters c = app.screen().pulse_counters();
     // Deferred, the clock lists every frame that changed (undeferred it moves at most 20 tiles a
@@ -170,10 +212,26 @@ int main(int argc, char** argv) {
   }
   const Config& base = s.config;
   const double mw = base.canvas.map_area.width, mh = base.canvas.map_area.height;
-  std::vector<Plant> plants;
+  const bool frames = argc > 2 && std::string(argv[2]) == "frames";
+  // `frames` takes a layer after the list (soil by default): its pins are made to pulse.
+  Layer layer = Layer::Soil;
+  if (frames && argc > 4) {
+    const std::string l = argv[4];
+    if (l == "temperature") {
+      layer = Layer::Temperature;
+    } else if (l == "humidity") {
+      layer = Layer::Humidity;
+    } else if (l == "air") {
+      layer = Layer::Air;
+    } else if (l != "soil") {
+      std::fprintf(stderr, "unknown layer %s\n", l.c_str());
+      return 1;
+    }
+  }
+  std::vector<Plant> plants;  // the pins that can pulse on `layer` (plants on soil)
   for (std::size_t i = 0; i < base.pins.size(); ++i) {
     const Pin& p = base.pins[i];
-    if (p.kind == PinKind::Plant) plants.push_back(Plant{i, p.position.x * mw, p.position.y * mh});
+    if (candidate(base, p, layer)) plants.push_back(Plant{i, p.position.x * mw, p.position.y * mh});
   }
   const std::size_t total = plants.size();
   if (total == 0) {
@@ -181,7 +239,6 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::vector<std::size_t> ns;
-  const bool frames = argc > 2 && std::string(argv[2]) == "frames";
   const std::string list = argc > (frames ? 3 : 2) ? argv[frames ? 3 : 2] : "";
   if (list == "all") {
     for (std::size_t n = 1; n <= total; ++n) ns.push_back(n);
@@ -266,7 +323,7 @@ int main(int argc, char** argv) {
   };
 
   if (frames) {
-    for (std::size_t n : ns) frame_hashes(s, pins_of(worst, n), n);
+    for (std::size_t n : ns) frame_hashes(s, pins_of(worst, n), n, layer);
     return 0;
   }
   std::printf("pins %zu, plants %zu, map %.0f x %.0f\n", base.pins.size(), total, mw, mh);
