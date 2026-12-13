@@ -3370,15 +3370,18 @@ struct CountingMemory final : BulkMemory {
 };
 
 /// The frame pin `pin`'s ring tile shows now, copied out of its pieces (D-085) into one frame
-/// of the tile's size; empty if a piece shows nothing.
+/// of the tile's size; empty if it has no pieces or a piece shows nothing (hidden, or no frame),
+/// so an empty answer never compares equal to a real frame.
 std::vector<std::uint16_t> ring_frame(const Rig& rig, std::size_t pin) {
   lv_area_t tile;
   lv_obj_get_coords(rig.w().pin_pulse[pin], &tile);
   const auto tw = static_cast<std::size_t>(lv_area_get_width(&tile));
+  const std::vector<lv_obj_t*> pieces = rig.screen->pulse_ring_pieces(pin);
+  if (pieces.empty()) return {};
   std::vector<std::uint16_t> out(tw * static_cast<std::size_t>(lv_area_get_height(&tile)));
-  for (lv_obj_t* img : rig.screen->pulse_ring_pieces(pin)) {
+  for (lv_obj_t* img : pieces) {
     const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
-    if (dsc == nullptr || dsc->data == nullptr) return {};
+    if (dsc == nullptr || dsc->data == nullptr || lv_obj_is_hidden(img)) return {};
     lv_area_t a;
     lv_obj_get_coords(img, &a);
     const auto* px = reinterpret_cast<const std::uint16_t*>(dsc->data);
@@ -3454,7 +3457,9 @@ TEST_CASE("a built pulse set holds no tables; the need counts them for one tile 
     CHECK(mem.held - held0 == c.tile_bytes - idle);
     rig.display.set_time_ms(400 + 1584);  // the same moment of the next cycle
     rig.display.run_timers();
-    CHECK(ring_frame(rig, 0) == before);
+    const std::vector<std::uint16_t> after = ring_frame(rig, 0);
+    REQUIRE(after.size() == px);
+    CHECK(after == before);
     const char* why = "";
     const bool ok = rig.screen->verify_pulse_frames(&why);
     INFO(std::string(why));

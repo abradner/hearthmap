@@ -442,7 +442,7 @@ TEST_CASE("ring pieces: the need is the measured peak of a rebuild, for 1 to 6 r
   // recoloured, so no recapture equals the last). The peak of what the layer says it holds, and
   // of what the memory port really holds, is exactly need_at() for the step it runs at.
   CountingMemory mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     const Scene row = dense_row();
     for (std::size_t n = 1; n <= 6; ++n) {
@@ -481,7 +481,7 @@ TEST_CASE("ring pieces: the need is the measured peak of a rebuild, for 1 to 6 r
       }
     }
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
 TEST_CASE("ring pieces: the dense row holds each pixel's frames once, at /2") {
@@ -1263,7 +1263,7 @@ TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece 
       shown_pieces += f.layer->piece_view(i).shown ? 1U : 0U;
     }
     REQUIRE(shown_pieces > PulseLayer::kMaxInvalidationsPerTick + 10U);  // the cap binds
-    std::size_t split = 0;
+    std::size_t split = 0, lost = 0;
     std::uint32_t worst_lag = 0;
     std::vector<std::uint32_t> since(f.layer->piece_count(), 0);  // ticks since it matched
     const std::uint32_t t0 = 2000;
@@ -1274,6 +1274,9 @@ TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece 
         int frame = -2;
         for (std::size_t n : f.layer->pieces_of_ring(r)) {
           const int k = shown_frame(f, n);
+          // Every ring is on and settled: every piece of it shows a frame at every tick (a piece
+          // hidden by the scheduler would otherwise pass the checks below by being skipped).
+          lost += k < 0 ? 1U : 0U;
           if (k < 0) continue;
           if (frame == -2) frame = k;
           split += k != frame ? 1U : 0U;
@@ -1290,6 +1293,7 @@ TEST_CASE("ring pieces: undeferred, a ring never shows two moments and no piece 
     }
     MESSAGE("cap " << cap << ": worst lag " << worst_lag << " ticks");
     CHECK(split == 0U);
+    CHECK(lost == 0U);
     // A frame lasts two or three ticks (33 ms against 16): with room for every group a piece
     // matches the clock at once; taking turns, within the ticks the groups need to go round.
     CHECK(worst_lag <= (cap >= 11U ? 0U : 2U));
@@ -1303,6 +1307,16 @@ class ManualWorker final : public Worker {
   ManualWorker() : Worker(true, nullptr, 0) {}
   void run_all() { run_pending(); }
 };
+
+/// Runs whatever is still queued on `w` when the test leaves its scope: a fatal assertion with
+/// a job out would otherwise leave PulseLayer's destructor polling, forever, for a job only the
+/// test thread can run. Declare it after the fixture, so it runs before the layer is destroyed.
+struct Drain {
+  ManualWorker& w;
+  Drain(const Drain&) = delete;
+  Drain& operator=(const Drain&) = delete;
+  ~Drain() { w.run_all(); }
+};
 }  // namespace
 
 TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the need, bounded") {
@@ -1312,7 +1326,7 @@ TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the 
   // need, by at most that one job (its piece's captures, set and tables). Measured by the layer
   // and by the memory port; afterwards the layer is back within the need.
   CountingMemory mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     ManualWorker worker;
     // Two overlapping rings (pieces smaller than a tile) and a third alone (one whole tile, the
@@ -1322,6 +1336,7 @@ TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the 
     s.pins.push_back(lv_point_t{520, 380});
     s.rings_on = {0, 1, 3};
     Fixture f(s, kMuch, 1, PulseLayer::kMaxInvalidationsPerTick, &worker);
+    const Drain drain{worker};
     const std::size_t idle = f.stats().tile_bytes;
     const std::size_t held0 = mem.held;
     for (std::size_t r : s.rings_on) f.layer->set_ring(r, true);
@@ -1366,7 +1381,7 @@ TEST_CASE("ring pieces: a threaded job out for a piece that is freed passes the 
     CHECK(st.tile_bytes <= st.need_bytes[0]);
     CHECK(mem.held - held0 == st.tile_bytes - idle);
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
 TEST_CASE(
@@ -1378,7 +1393,7 @@ TEST_CASE(
   // whole tile, must not stay with the re-laid piece: the need counts that piece at its new size,
   // so the layer would hold more than the need until the piece was next built.
   CountingMemory mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     ManualWorker worker;
     Scene s;
@@ -1386,6 +1401,7 @@ TEST_CASE(
     s.layers = {3, 2};
     s.rings_on = {0};
     Fixture f(s, kMuch, 1, PulseLayer::kMaxInvalidationsPerTick, &worker);
+    const Drain drain{worker};
     const std::size_t idle = f.stats().tile_bytes;
     const std::size_t held0 = mem.held;
     f.layer->set_ring(0, true);
@@ -1421,7 +1437,7 @@ TEST_CASE(
     CHECK(f.layer->verify_shown(&why));
     INFO(why);
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
 }
 
 TEST_CASE("ring pieces: more rings than a piece composes are counted and hold no table") {
@@ -1429,7 +1445,7 @@ TEST_CASE("ring pieces: more rings than a piece composes are counted and hold no
   // kMaxComposed rings. The layer says so (crowded_pieces), plans and holds tables for at most
   // kMaxComposed per piece, and the need is still the measured peak of a rebuild.
   CountingMemory mem;
-  REQUIRE(set_bulk_memory(&mem));
+  InstalledPort port(&mem);
   {
     Scene s;
     for (int i = 0; i < 18; ++i) {
@@ -1462,7 +1478,7 @@ TEST_CASE("ring pieces: more rings than a piece composes are counted and hold no
     INFO(why);
     CHECK(ok);
   }
-  REQUIRE(set_bulk_memory(nullptr));
+  CHECK(port.restore());
   Fixture g(dense_row(), kMuch);  // the control: six rings reach no piece more than 16 times
   CHECK(g.stats().crowded_pieces == 0U);
 }
