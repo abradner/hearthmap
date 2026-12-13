@@ -335,13 +335,15 @@ int main() {
     pr.admitted = 40;
     pr.batches = 9;
     pr.task_stack_free = 5120;
+    pr.frozen = 450;
     pr.by = "presenter core 1";
     const std::size_t q2 = PerfStats::format_present(pr, line, sizeof(line));
     std::printf("%s\n", line);
     CHECK(q2 == std::strlen(line));
     CHECK(std::strstr(line, "perf present: by presenter core 1, 2736 pushes") != nullptr);
     CHECK(std::strstr(line, "| unaccounted 120 ms | player 625 ticks, 2900 frames, 12 skipped, "
-                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B") != nullptr);
+                            "0 refused, 1 restarts | admitted 40, batches 9, stack free 5120 B "
+                            "| frozen 450") != nullptr);
     CHECK(q2 < 470);
     char mid[200];
     CHECK(PerfStats::format_present(pr, mid, sizeof(mid)) == sizeof(mid) - 1);  // truncated, terminated

@@ -504,8 +504,10 @@ perf present: by main, 2736 pushes, 465 ms, mean 170 us, max 912 us, 11204 kpx, 
   restarts` (piece frames pushed, frames the clock passed between two pushes of a piece, pushes
   the presenter refused, pushes abandoned because the table changed mid-tick), then `admitted A,
   batches B, stack free N B` (pieces checked and admitted in the window, batches planned, and
-  the presenter task's stack never touched; 0 without the task). `checks` then counts admissions
-  and refusals, not frames.
+  the presenter task's stack never touched; 0 without the task), then `frozen Z` (frames of
+  pulse pieces an open overlay touches, frozen on the frame they show: nothing pushed, drawn or
+  checked for them, D-082 "Covered pieces"; 0 with no overlay open). `checks` then counts
+  admissions and refusals, not frames.
 
 First reading (c182d6b, real config of the panel-sized shape, temperature layer, nobody
 touching): `loop 13/s, gap max 86 ms | lvgl 64 refr, 3902 ms (76%), max 67 ms, flush 989 ms in

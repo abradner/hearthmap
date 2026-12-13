@@ -310,103 +310,42 @@ TEST_CASE("present: an empty box over the tile draws nothing and blocks nothing;
   clean(d);
 }
 
-TEST_CASE("present: wholly under one later opaque object, and nothing else counts as wholly") {
+TEST_CASE("present: what an overlay's tree reaches, by its drawing objects and their margins") {
+  // The Screen freezes every pulse piece its overlay reaches (D-082, "Covered pieces"): the
+  // overlay's root is a plain box that draws nothing; what it holds counts, with each object's
+  // extra draw size, and a hidden root reaches nothing.
   host::HeadlessDisplay d(200, 120);
   clean(d);
-  lv_obj_t* below = box(d.screen(), 20, 10, 60, 60);  // opaque, but drawn before the tile
-  lv_obj_set_style_bg_opa(below, LV_OPA_COVER, 0);
-  Tile t(d.screen(), 30, 20);
-  CHECK_FALSE(covered_whole(t.obj));
-  lv_obj_t* card = box(d.screen(), 25, 15, 30, 30);  // after it, opaque, the whole tile inside
+  const lv_area_t piece{30, 20, 45, 35};
+  lv_obj_t* root = box(d.screen(), 20, 10, 100, 100);  // over the piece, draws nothing
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_t* card = box(root, 40, 40, 30, 30);  // at 60..89 x 50..79: clear of the piece
   lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_update_layout(card);
-  CHECK(covered_whole(t.obj));
-  lv_obj_set_style_bg_opa(card, LV_OPA_80, 0);  // translucent: the tile shows through
-  CHECK_FALSE(covered_whole(t.obj));
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(card, 12, 0);  // its rounded corners leave the tile's corner showing
-  lv_obj_set_pos(card, 34, 24);
-  lv_obj_set_size(card, 16, 16);
-  lv_obj_set_pos(card, 30, 20);
-  lv_obj_update_layout(card);
-  CHECK_FALSE(covered_whole(t.obj));
-  lv_obj_set_style_radius(card, 0, 0);
-  lv_obj_set_size(card, 10, 30);  // only part of it
-  CHECK_FALSE(covered_whole(t.obj));
-  clean(d);
-}
-
-TEST_CASE("present: what shows of a tile under an opaque object, by edge, corner and rounding") {
-  host::HeadlessDisplay d(200, 120);
-  clean(d);
-  Tile t(d.screen(), 30, 20);                        // 30..45 x 20..35
-  lv_obj_t* card = box(d.screen(), 40, 0, 60, 100);  // hides x 40..45 of the tile
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  REQUIRE(present_check(t.obj, t.dsc) == PresentBlock::Covered);
-  VisibleRects v;
-  REQUIRE(visible_rects(t.obj, &v));
-  REQUIRE(v.npush == 1);
-  CHECK(v.nrepaint == 0);
-  CHECK(v.push[0].x1 == 30);
-  CHECK(v.push[0].x2 == 39);
-  CHECK(v.push[0].y1 == 20);
-  CHECK(v.push[0].y2 == 35);
-  // Over one corner: two rectangles show, both pushable.
-  lv_obj_set_pos(card, 40, 30);
-  REQUIRE(visible_rects(t.obj, &v));
-  CHECK(v.npush == 2);
-  CHECK(v.nrepaint == 0);
-  std::int32_t px = 0;
-  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
-  CHECK(px == 16 * 16 - 6 * 6);  // all but the hidden 6 x 6 corner
-  // Something translucent drawn over what shows: only its own 4 x 4 must be drawn by LVGL.
-  lv_obj_t* pin = box(d.screen(), 32, 22, 4, 4);
-  lv_obj_set_style_bg_opa(pin, LV_OPA_50, 0);
-  REQUIRE(visible_rects(t.obj, &v));
-  REQUIRE(v.nrepaint == 1);
-  CHECK(lv_area_get_size(&v.repaint[0]) == 4 * 4);
-  px = 0;
-  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
-  CHECK(px == 16 * 16 - 6 * 6 - 4 * 4);
-  // Opaque, it hides its part too.
-  lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
-  REQUIRE(visible_rects(t.obj, &v));
-  CHECK(v.nrepaint == 0);
-  px = 0;
-  for (std::size_t i = 0; i < v.npush; ++i) px += lv_area_get_size(&v.push[i]);
-  CHECK(px == 16 * 16 - 6 * 6 - 4 * 4);
-  // A ninth rectangle is past what a piece is split into: none at all then.
-  lv_obj_t* more[4];
-  for (int k = 0; k < 4; ++k) {
-    more[k] = box(d.screen(), 31 + 2 * k, 28 + (k % 2) * 3, 1, 1);
-    lv_obj_set_style_bg_opa(more[k], LV_OPA_COVER, 0);
-  }
-  CHECK_FALSE(visible_rects(t.obj, &v));
-  for (lv_obj_t* m : more) lv_obj_delete(m);
-  lv_obj_delete(pin);
-  // A translucent card hides nothing: what it overlaps is LVGL's to draw, the rest is pushed.
-  lv_obj_set_style_bg_opa(card, LV_OPA_70, 0);
-  REQUIRE(visible_rects(t.obj, &v));
-  REQUIRE(v.nrepaint == 1);
-  CHECK(lv_area_get_size(&v.repaint[0]) == 6 * 6);
-  CHECK(v.npush == 2);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  // A rounded card across the tile's middle: its corners (inside the tile) blend, so they are
-  // LVGL's; the rest of the card hides, and the rest of the tile is pushed.
-  lv_obj_set_pos(card, 25, 24);
-  lv_obj_set_size(card, 30, 8);  // y 24..31, x 25..54: the tile's middle band, ends outside
-  lv_obj_set_style_radius(card, 3, 0);
-  REQUIRE(visible_rects(t.obj, &v));
-  CHECK(v.nrepaint == 0);  // its corners are outside the tile
-  CHECK(v.npush == 2);
-  lv_obj_set_pos(card, 34, 24);  // now its left corners are inside the tile
-  REQUIRE(visible_rects(t.obj, &v));
-  CHECK(v.nrepaint >= 1);
-  std::int32_t rep = 0;
-  for (std::size_t i = 0; i < v.nrepaint; ++i) rep += lv_area_get_size(&v.repaint[i]);
-  // Its two left corners (3 x 3 each) and the strips of the tile beside them that the cut leaves
-  // with them: never the hidden middle.
-  CHECK(rep >= 2 * 3 * 3);
-  CHECK(rep <= 2 * 3 * 7);
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_pos(card, 26, 26);  // its corner at (46, 36): one pixel past the piece's corner
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_pos(card, 25, 25);  // its corner on the piece's corner pixel
+  CHECK(reaches_into(root, piece));
+  // Clear again, but with a 2 px outline: its draw margin reaches the piece.
+  lv_obj_set_pos(card, 27, 27);
+  CHECK_FALSE(reaches_into(root, piece));
+  lv_obj_set_style_outline_width(card, 2, 0);
+  lv_obj_set_style_outline_opa(card, LV_OPA_COVER, 0);
+  lv_obj_refresh_ext_draw_size(card);
+  CHECK(reaches_into(root, piece));
+  lv_obj_set_style_outline_width(card, 0, 0);
+  lv_obj_refresh_ext_draw_size(card);
+  CHECK_FALSE(reaches_into(root, piece));
+  // Something transformed anywhere in it: its untransformed area says nothing, so it reaches.
+  lv_obj_set_style_transform_rotation(card, 100, 0);
+  CHECK(reaches_into(root, piece));
+  lv_obj_set_style_transform_rotation(card, 0, 0);
+  // A root that draws itself counts by itself too.
+  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  CHECK(reaches_into(root, piece));
+  // Hidden, it reaches nothing.
+  lv_obj_set_hidden(root, true);
+  CHECK_FALSE(reaches_into(root, piece));
+  CHECK_FALSE(reaches_into(nullptr, piece));
   clean(d);
 }

@@ -824,6 +824,7 @@ void HearthmapComponent::log_perf_() {
   pr.frames_us = this->shown_frames_.elapsed_us;
   const uint32_t admitted = this->shown_frames_.admitted;
   const uint32_t batches = this->shown_frames_.batches;
+  const uint32_t frozen = this->shown_frames_.frozen;
   if (this->screen_) {
     const hm::ui::PulseCounters c = this->screen_->pulse_counters();
     w.sprite_frames = c.frames - this->last_sprite_frames_;
@@ -939,6 +940,7 @@ void HearthmapComponent::log_perf_() {
   }
   pr.admitted = admitted;
   pr.batches = batches;
+  pr.frozen = frozen;
   pr.task_stack_free = this->presenter_task_ ? this->presenter_task_->stack_free() : 0U;
   pr.unaccounted_us =
       hearthmap_device::PerfStats::unaccounted_us(w, pr.frames_us, this->last_log_us_);

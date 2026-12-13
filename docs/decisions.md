@@ -1966,74 +1966,100 @@ loop rate unchanged with `frames on main` small (the cost was elsewhere: read `u
 tearing or stripes appearing with `presenter_task: true` and not with `false`. **Would change
 if:** LVGL becomes thread-safe in ESPHome (then LVGL itself could flush from the task), or the
 panel shows the lock held long (then smaller batches).
-**Amended (2026-12-03): covered pieces.** A soak sample of b8f0fba, taken while the owner had a
-card open over pulsing plants, read `loop 8/s, gap max 257 ms ... present 841 / fallback 780
-(covered)`. The mechanism, reproduced on the host (`plant_rows()`, soil, the card open 1.8 s over
-the top row): every frame of every piece the card reached ran `present_check()` (a walk of the
-object tree; about 1 ms a check on the panel, see above) and fell back to an invalidation, and
-for a piece wholly under the card LVGL then started its repaint from the card (its top object
-for that area) and redrew the card's text and graph there: 190 checks and 190 fallbacks, 1,040
-kpx asked to repaint. Both costs, every frame. **Default:** (1) a piece wholly under one object
-drawn after it that covers its area opaquely, by LVGL's own test (`lv_refr_get_top_obj()`, which
-asks the object's `LV_EVENT_COVER_CHECK`: the square opaque card of D-056 passes, a translucent
-or rounded one does not), is *parked* in the present table (`PresentTable::park()`,
-`covered_whole()` in `present.h`): never pushed, never invalidated, never checked, its
-descriptor still moved so a repaint shows the current frame. Any revocation that would revoke a
-piece there unparks it (an LVGL invalidation or refresh over it, the card closing, the layer
-moving or freeing it), and it is checked again at its next frame. (2) A piece the object hides
-along one whole edge is admitted cropped to what shows (`visible_part()`, since replaced by `visible_rects()`, below), if nothing else drawn
-after it reaches into the rest; it is watched over the whole image, so the card closing revokes
-it (`PresentTable::publish()` with a watched rectangle). (3) `present_check()` no longer counts
-a plain container that puts no pixels of its own on the screen (the base object class, no style
-part that draws, no draw callback): the overlay's scrim, a box the size of the card and its
-hint, made every piece that touched that box Covered; its children still count. Pieces the card
-reaches only at a corner, or that the hint pill reaches, still fall back each frame. **Measured
-on the host:** 13 checks and 13 fallbacks in the same 1.8 s, 133 frames parked, 117 kpx asked
-to repaint. **Guard:** `host/tests/present_table_test.cpp` "an open card over pulsing rings costs
-no work per frame" (red before: 190 fallbacks; red with parking, cropping or the plain-container
-rule removed, each alone; red at the end-of-run comparison with the crop watched only over
-itself, or with parked pieces never unparked) and "with a card open over pulsing rings, and as it
-closes, the panel equals LVGL's render at every step"; `present_test.cpp` (an empty box blocks
-nothing and its drawing children do; wholly covered only by an opaque, square, later object;
-the crop's band at each edge, refused at a corner, under anything else, or behind translucency);
-`frame_player_test.cpp` (parking and the watched rectangle). Two existing present tests used an
-empty box as "something over the tile"; they now give it a background. **What the panel should
-show** with a card open over pulsing plants: `fallback` near zero (a few a second, from pieces at
-the card's corners or under its hint), the loop back near its idle rate, and `checks` in single
-figures per window. Not verified on the panel.
-**Measured on the panel (36e18ac, 2026-12-04, a plant card held open ~90 s, rate /4, about 30
-pins pulsing):** loop 31-32/s against 58 idle; `fallback 228 (covered)` and `checks 228, ~300 ms`
-per 5 s window: six pieces a frame, each checked again every frame (about 1.3 ms a check) and
-each repainted by LVGL (38 refreshes, ~1,350 ms). Read on the host from the owner's config
-(counts only, nothing from it here): the pieces at the card's two left corners, and those the
-hint pill reaches (rounded, radius 6, and a label's extra draw margin of 5 px), which the
-one-band crop could not express. **Amended:** (1) a piece refused as partly covered stays refused
-until something changes over its image (`PresentTable::refuse()`, released by the same
-invalidations that release a parked piece): its check runs once. LVGL's renders no longer revoke
-by a piece's whole image but by what is pushed of it (`revoke_rendered()`: a render can only
-overwrite a push), and the Screen's own repaints of a piece's slivers revoke nothing
-(`repaint_own()`: they lie inside that piece's image). (2) What shows of a covered piece is
-worked out as rectangles (`visible_rects()`): every object drawn after it takes away its opaque
-part by LVGL's own cover test (for a rounded one, the two bands its corners leave); each
-rectangle left is pushed if nothing is drawn over it, and otherwise split along what is drawn
-there (an object's area grown by its extra draw size), so LVGL draws only those slivers. Up to
-eight of each; a piece shown in parts is pushed as all of them in one hold and never batched
-(`PresentTable::publish_parts()`), watched over its whole image. Past eight, or if the presenter
-refuses a part, the piece is refused whole (drawn by LVGL, not rechecked). **Host, the same
-scene:** 0 fallbacks and 0 checks while open (13 and 13 at 36e18ac), 41 slivers repainted in
-1.8 s, 5.5 kpx asked to repaint (117 before; 1,040 at b8f0fba); the owner's config read the same
-way: 0 fallbacks, 0 checks (40 and 0 with the sticky refusal alone, 60 and 60 at 36e18ac). The
-slivers are the only per-frame LVGL work left: a few hundred pixels at the hint's corners and
-margin, for pieces the hint reaches. **Guard:** the host card test now asserts 0 fallbacks and 0
-checks, and fails with parts limited to one, the drawn-area split removed, own repaints
-revoking, or renders revoking by image; a refused piece's single check is
-`screen_test.cpp` "a piece refused as partly covered is not checked again until something
-changes there" (24 checks without the sticky state); `frame_player_test.cpp` covers parts,
-`revoke_rendered()` against `revoke_area()` and refusal. The overlay test with a graph redrawn
-under rings caught one fault while this was built (a sliver repaint skipped when no tally was
-passed). **On the panel with a card open** expect `fallback` 0, `checks` 0 at steady state, LVGL
-refreshes only for the card's own changes and the slivers (a few small areas a frame when the
-hint reaches a pulsing pin), and the loop close to its idle rate. Not verified on the panel.
+**Amended (2026-12-03, rewritten 2026-12-13): covered pieces are frozen.** An open overlay (the
+plant or room card, opaque and square, with its rounded "Tap outside to close" hint pill) lies over
+some pulse pieces and beside others. **Default (the freeze rule):** while the overlay is open,
+every pulse piece its tree touches at all is *frozen*: anything under the scrim that draws (the
+card, the hint pill, everything in them) reaching into the piece at its area grown by its extra
+draw size, or transformed, by `reaches_into()` (`present.h`, the same walk as `present_check()`;
+the scrim itself draws nothing and counts by its children). A frozen piece stays on the frame it
+shows: the Screen points its descriptor at the current frame once and has LVGL draw it once (so
+the panel shows exactly what the descriptor holds, whatever frame the player last pushed), then
+`PresentTable::freeze()` takes it out of the table, and from then on its frames cost nothing: no
+push, no check, no invalidation, no repaint, no admission, and the descriptor is not moved. Only
+pieces wholly clear of the overlay keep animating through the player. A frozen piece thaws when
+anything revokes over it (an LVGL invalidation meeting it, the pulse layer moving, re-cutting or
+freeing it, `revoke_all()`) and when the overlay closes (`thaw_frozen()`); its next frame is
+checked and it rejoins at the frame the clock says, with no catch-up. Its picture is a valid one
+at every step: the panel and LVGL's own render of the descriptor are the same frame, including the
+step the card closes. LVGL's renders (`revoke_rendered()`) revoke admitted pieces only: a frozen or
+refused piece is not pushed, so a render over it overwrites nothing and must not thaw it. The
+Screen follows the overlay's opening and closing in `show_due_frames()`: opening revokes every
+piece the overlay's tree reaches (its own invalidation covers the scrim's box only, and a draw
+margin may reach past it); closing thaws every frozen piece (the closing invalidation covers the
+same box only). Pieces wholly under the card are frozen like the rest: parking (below) is gone,
+one mechanism instead of two. A piece covered by anything else (the press marker, a label) is
+*refused*: drawn by LVGL with each frame, its check run once and again only after a change over
+it (`PresentTable::refuse()`, kept from 99b33d5; LVGL now draws the whole piece).
+**Why, from the panel (a8c7663, 2026-12-13, a card held open about 75 s, sprites at /1, 30
+frames a second, every 5 s window alike):** `loop 8-10/s, gap max 166-220 ms | lvgl 41-51 refr,
+2134-2407 ms (42-48%), max 93 ms, flush 546 ms in 425, 18 kpx/s flushed, 27 kpx/s invalidated |
+refresh max by cause: anim 93 ms | sprites 66-80 frames/s (rate /1), 1667-3306 dropped | present
+~1900 / fallback 0` and `perf present: ... 2195 pushes ... | checks 225-281, 445-507 ms | frames on
+main 1552-1580 ms | ... | player 627 ticks, 3134 frames, 0 skipped, 0 refused, 136 restarts |
+admitted 250, batches 9`; idle on the same build, `loop 58-59/s, lvgl 0 refr, checks 0`. So with a
+card open the loop ran at a sixth of idle. Only 27 kpx/s was invalidated, but every refresh that
+touches the card's region pays a large fixed cost (the card's text and graph are drawn again for
+any area inside it, about 50 ms each), and each render revoked pieces that were then checked
+(about 1.9 ms each) and admitted again: about 250 checks and admissions per window. `frames on
+main` (all of `show_due_frames()`) was the checks (445-507 ms, timed) plus, untimed in `checks`,
+`visible_rects()` for each re-admission of a covered piece (one walk of the whole object tree to
+list what lies over it, one more per rectangle left, up to 16, and LVGL's cover test per opaque
+part) and the sliver invalidations with every frame: about 1 s. **Tried and rejected, in order:**
+(1) b8f0fba: covered pieces checked and invalidated with every frame (`fallback 780 (covered)`,
+loop 8/s); (2) 36e18ac: pieces wholly under the card *parked* (never pushed, descriptor still
+moved) and pieces hidden along one edge pushed *cropped*; the panel then showed 228 checks and 228
+fallbacks per window at the card's corners and hint pill (loop 31-32/s at rate /4); (3) 99b33d5:
+partly covered pieces split into up to eight visible rectangles pushed directly, with the
+"slivers" some drawn object touches (the hint pill's rounded corners and its label's 5 px draw
+margin) left to LVGL to repaint with each frame (`visible_rects()`, `publish_parts()`,
+`repaint()`), a refused piece checked once. Each fixed the per-frame checks and fallbacks the
+host test counted, and none bounded LVGL's refreshes, the pixels it was asked to repaint,
+admissions or restarts: the third's slivers kept LVGL refreshing with every frame (55 refreshes
+in 1.8 s on the host at /1, 44 kpx invalidated), which on the panel is the 10 refreshes a second
+above. The earlier build's better loop (32/s) was the ladder at /4, not the mechanism. Freezing
+makes the split and the slivers dead code, so they are removed, not kept beside it. **Measured on
+the host** (`plant_rows()`, soil, sprites at /1, the card open 1.8 s over the top row, pushed
+alone): steady, 0 refreshes, 0 px invalidated, 0 checks, 0 admissions, 0 restarts, 0 fallbacks,
+1,555 frozen frames, and the 47 pieces clear of the card pushed at 802 pushes a second for 788
+frames a second due; before (a8c7663, the same test), 55 refreshes, 44.3 kpx invalidated, and 226
+piece-steps admitted where the overlay reaches (the host did not reproduce the panel's admissions
+churn; which of the panel's renders met admitted pieces was not established, and with nothing
+invalidated there are no such renders). Opening cost 4 refreshes and 9 checks
+(pieces in the overlay's box that it does not touch, admitted again), closing 1 refresh and 46
+checks (one per thawed piece). **Guard:** `host/tests/present_table_test.cpp` "an open card over
+pulsing rings costs no work per frame, at /1" (steady: refreshes, invalidated pixels, checks,
+admissions, restarts and fallbacks all 0; nothing the overlay reaches admitted or pushed; frozen
+exactly the pieces it touches; the rest pushed at their full rate; the opening at most 4
+refreshes and the closing one round of checks; after the close nothing frozen and pushes back
+where the card was): red at a8c7663 (55 refreshes), red with the freeze removed (85 refreshes,
+8.3 Mpx invalidated), red with every piece frozen while the overlay is open (9 frozen clear of
+it). "with a card open over pulsing rings, and as it closes, the panel equals LVGL's render at
+every step, at /1 and /4, alone and batched" compares the panel after every step with LVGL's own
+render of the whole screen into a buffer of its own (`lvgl_render()`, which invalidates nothing,
+so the comparing run plays exactly as the counting one; its positive control equals a full
+refresh): red with the one LVGL draw at freezing removed (448,384 px at /1). Pixel equality cannot
+catch a piece never thawed (both sides read its held descriptor), so the same test asserts that
+after the close nothing is frozen and pieces are pushed where the card was: red with thawing
+removed (43 frozen, 0 pushes). "pieces only an overlay's draw margin reaches, past its box, are
+frozen while it is open and thawed when it closes" (the hint given a 16 px outline and the overlay
+moved to just above the second row): red without the opening's revocation (226 piece-steps
+admitted where the overlay reaches) and without `thaw_frozen()` (2 frozen after the close).
+`present_test.cpp` covers `reaches_into()`; `frame_player_test.cpp` freezing, thawing, refusal
+and `revoke_rendered()`; `screen_test.cpp` "a piece refused as partly covered is not checked again
+until something changes there" (24 checks without the own-invalidation guard). **Limit, stated:**
+a re-cut while a piece is frozen (a neighbour's ring turning on or off with the card open) points
+its descriptor at the tile's latest frame without a repaint where its rectangle is unchanged; it
+is thawed by the same re-cut and frozen again, with its one repaint, at its next frame, so the
+panel can lag LVGL's descriptor for at most one frame time (the bound D-082's Trades already
+allow an admitted piece). **On the panel with a card open** expect, once it is steady: the loop
+near its idle rate, `lvgl` refreshes only for the card's own changes (0 from pulses), `checks 0`,
+`admitted 0`, `restarts 0`, `fallback 0`, `frozen` (appended to the `perf present:` line) about
+30 a second per piece the card touches at /1, and pushes down by those pieces' share. `dropped`
+will fall with the loop's gaps but not to 0 at /1: the counter counts a frame shown half a frame
+or more late as dropped even when none was skipped (`PulseLayer::tick()` compares the time since
+the last frame change with 1.5 frame times; a host run at /2 counted 26 drops in 100 main-loop
+passes of 60 ms, none of which could skip a 66 ms frame). Not verified on the panel.
 
 **Ring strips (stage D), measured and not built.** The proposal: store and push only what changes
 between a pulsing pin's frames (the ring band, as four strips around the pin's static centre),

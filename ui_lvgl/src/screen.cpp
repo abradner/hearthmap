@@ -315,78 +315,41 @@ struct Screen::Impl {
   /// The map's display position when the pulse layer was built: the pieces' positions are taken
   /// from it. show_due_frames() admits nothing once the map is elsewhere (the parent moved).
   lv_point_t map_at_build{};
-  bool own_repaint = false;  ///< inside repaint_own(): its invalidations revoke nothing
+  bool own_invalidation = false;  ///< inside invalidate_own(): it revokes and thaws nothing
+  /// The overlay was open at the last show_due_frames(): its opening and closing are seen there.
+  bool overlay_was_open = false;
 
-  /// Has LVGL repaint slot's repaint() rectangles (its own parts that LVGL must draw). Returns
-  /// how many.
-  std::uint32_t repaint_own(PresentTable& table, std::size_t slot) {
-    std::size_t n = 0;
-    const PlanRect* r = table.repaint(slot, &n);
-    lv_display_t* disp = lv_obj_get_display(w.root);
-    if (n == 0 || disp == nullptr) return 0;
-    own_repaint = true;
-    for (std::size_t i = 0; i < n; ++i) {
-      const lv_area_t a{r[i].x, r[i].y, r[i].x + r[i].w - 1, r[i].y + r[i].h - 1};
-      lv_inv_area(disp, &a);
-    }
-    own_repaint = false;
-    return static_cast<std::uint32_t>(n);
+  /// Has LVGL draw a piece's own image, without that invalidation revoking or thawing anything:
+  /// it lies inside that piece, which no other piece shares, and a frozen or refused piece must
+  /// stay so through its own repaint (D-082). A render of it still revokes admitted pieces
+  /// LVGL joins into it (on_render_start()).
+  void invalidate_own(lv_obj_t* image) {
+    own_invalidation = true;
+    lv_obj_invalidate(image);
+    own_invalidation = false;
   }
 
-  enum class Covered : std::uint8_t { Parked, Admitted, Refused };
-  /// A piece present_check() found Covered: parked if nothing of it shows, admitted as the
-  /// rectangles that show alone (pushed) plus those LVGL must draw (repaint()), or refused and
-  /// drawn by LVGL; either of the last two until something changes over its image.
-  Covered admit_covered(PresentTable& table, const detail::PulseLayer::Due& d,
-                        const Presenter& presenter) {
-    lv_area_t a;
-    lv_obj_get_coords(d.image, &a);
-    const std::int32_t aw = lv_area_get_width(&a), ah = lv_area_get_height(&a);
-    auto rect = [](const lv_area_t& r) {
-      return PlanRect{r.x1, r.y1, lv_area_get_width(&r), lv_area_get_height(&r)};
-    };
-    VisibleRects v;
-    if (visible_rects(d.image, &v)) {
-      if (v.npush == 0 && v.nrepaint == 0) {
-        table.park(d.slot, a.x1, a.y1, aw, ah);
-        return Covered::Parked;
-      }
-      PlanRect rep[VisibleRects::kMax];
-      for (std::size_t i = 0; i < v.nrepaint; ++i) rep[i] = rect(v.repaint[i]);
-      AnimPiece whole;
-      bool ok = v.npush > 0 && v.npush <= 1 + PresentTable::kMaxExtraParts &&
-                v.nrepaint <= PresentTable::kMaxRepaint && pulses->anim_piece(d.slot, whole) &&
-                whole.x == a.x1 && whole.y == a.y1;
-      AnimPiece parts[VisibleRects::kMax];
-      for (std::size_t i = 0; ok && i < v.npush; ++i) {
-        const lv_area_t& r = v.push[i];
-        AnimPiece p = whole;
-        p.px += static_cast<std::size_t>(r.y1 - whole.y) * static_cast<std::size_t>(whole.stride) +
-                static_cast<std::size_t>(r.x1 - whole.x);
-        p.x = r.x1;
-        p.y = r.y1;
-        p.w = lv_area_get_width(&r);
-        p.h = lv_area_get_height(&r);
-        ok = presenter.accepts(p.x, p.y, p.w, p.h);
-        parts[i] = p;
-      }
-      if (ok) {
-        table.publish_parts(d.slot, parts, v.npush, a.x1, a.y1, aw, ah, rep, v.nrepaint);
-        repaint_own(table, d.slot);
-        return Covered::Admitted;
-      }
-      if (v.npush == 0 && v.nrepaint <= PresentTable::kMaxRepaint) {
-        table.refuse(d.slot, a.x1, a.y1, aw, ah, rep, v.nrepaint);
-        repaint_own(table, d.slot);
-        return Covered::Refused;
+  /// The overlay's opening and closing, seen by show_due_frames() (D-082, "Covered pieces").
+  /// Opening: every piece it touches is revoked, admitted or refused, so its next frame freezes
+  /// it (its own invalidation revokes only what meets the scrim's box; its hint pill's draw
+  /// margin may reach past that). Closing: every frozen piece thaws (the same margin may lie
+  /// past the closing invalidation), so its next frame is checked and admitted at the frame
+  /// the clock says.
+  void follow_overlay(PresentTable& table) {
+    const bool open = w.scrim != nullptr && !lv_obj_is_hidden(w.scrim);
+    if (open == overlay_was_open) return;
+    overlay_was_open = open;
+    if (!open) {
+      table.thaw_frozen();
+      return;
+    }
+    for (std::size_t s = 0; s < table.slots(); ++s) {
+      PlanRect r;
+      if (!table.watched(s, &r) || table.frozen(s)) continue;
+      if (reaches_into(w.scrim, lv_area_t{r.x, r.y, r.x + r.w - 1, r.y + r.h - 1})) {
+        table.revoke(s);
       }
     }
-    // Not split into few enough rectangles (or the presenter refused one): LVGL draws it whole,
-    // until something changes over it.
-    const PlanRect whole_rect{a.x1, a.y1, aw, ah};
-    table.refuse(d.slot, a.x1, a.y1, aw, ah, &whole_rect, 1);
-    repaint_own(table, d.slot);
-    return Covered::Refused;
   }
   BulkBuffer<PlanRect> plan_rects;
   BulkBuffer<std::uint32_t> plan_slots;
@@ -583,9 +546,9 @@ struct Screen::Impl {
   static void on_invalidate(lv_event_t* e) {
     auto* s = static_cast<Impl*>(lv_event_get_user_data(e));
     const auto* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
-    // The Screen's own repaint of a piece's parts (repaint_own()) changes nothing over anything:
-    // it lies inside that piece's image, which no other piece shares.
-    if (s->own_repaint) return;
+    // The Screen's own repaint of a frozen or refused piece (invalidate_own()) changes nothing
+    // over anything: it lies inside that piece's image, which no other piece shares.
+    if (s->own_invalidation) return;
     if (s->deps.present_table != nullptr && a != nullptr) {
       s->deps.present_table->revoke_area(a->x1, a->y1, a->x2, a->y2, 0);
     }
@@ -672,7 +635,6 @@ struct Screen::Impl {
         std::size_t n = 0;
         for (std::size_t s = 0; s < table.slots() && n < plan_rects.size(); ++s) {
           if (!table.published(s) || table.piece(s).frame_ms != times[ti]) continue;
-          if (table.extra_count(s) != 0) continue;  // shown in parts: pushed alone
           const AnimPiece& p = table.piece(s);
           plan_rects[n] = PlanRect{p.x, p.y, p.w, p.h};
           plan_slots[n++] = static_cast<std::uint32_t>(s);
@@ -2249,25 +2211,20 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     lv_obj_get_coords(impl_->w.map, &now);
     moved = now.x1 != impl_->map_at_build.x || now.y1 != impl_->map_at_build.y;
     if (moved) table->revoke_all();
+    impl_->follow_overlay(*table);
   }
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
-    if (table != nullptr && table->parked(d.slot)) {
-      // Wholly under an opaque object: nothing of it shows, so nothing is drawn, pushed or
-      // checked. LVGL's copy follows, for the repaint that uncovers it (which unparks it).
-      d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
-      if (tally != nullptr) ++tally->parked;
+    if (table != nullptr && table->frozen(d.slot)) {
+      // The open overlay touches it: it stays on the frame it shows, which is what the panel
+      // shows and what any LVGL repaint there draws. Nothing is pushed, drawn or checked.
+      if (tally != nullptr) ++tally->frozen;
       continue;
     }
     if (table != nullptr && table->published(d.slot)) {
-      // Admitted: the player pushes it. LVGL's copy follows, for any repaint of its own, and
-      // draws the small parts under a rounded corner over it (repaint(), usually none).
+      // Admitted: the player pushes it. LVGL's copy follows, for any repaint of its own.
       d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
-      const std::uint32_t repainted = impl_->repaint_own(*table, d.slot);
-      if (tally != nullptr) {
-        ++tally->presented;
-        tally->repainted += repainted;
-      }
+      if (tally != nullptr) ++tally->presented;
       continue;
     }
     if (disp != nullptr && disp->inv_p >= kMaxPendingAreas) {
@@ -2275,15 +2232,29 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       continue;
     }
     if (table != nullptr && table->refused(d.slot)) {
-      // Refused as partly covered, and nothing has changed over it since: LVGL draws what shows
-      // of it, without the check being run again (it is released by a change there).
+      // Refused as partly covered, and nothing has changed over it since: LVGL draws it,
+      // without the check being run again (it is released by a change there).
       d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
-      impl_->repaint_own(*table, d.slot);
+      impl_->invalidate_own(d.image);
       if (tally != nullptr) {
         ++tally->invalidated;
         ++tally->blocked[static_cast<std::size_t>(PresentBlock::Covered)];
       }
       continue;
+    }
+    if (table != nullptr && impl_->overlay_was_open) {
+      lv_area_t a;
+      lv_obj_get_coords(d.image, &a);
+      if (reaches_into(impl_->w.scrim, a)) {
+        // The overlay touches it: frozen on this frame, drawn once by LVGL so the panel shows
+        // exactly what its descriptor holds (the player may have pushed a frame either side of
+        // it), then nothing until the overlay closes or something changes over it (D-082).
+        d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
+        impl_->invalidate_own(d.image);
+        table->freeze(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+        if (tally != nullptr) ++tally->frozen;
+        continue;
+      }
     }
     PresentBlock why = PresentBlock::Ok;
     if (table != nullptr) {
@@ -2305,17 +2276,15 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
         continue;
       }
       if (why == PresentBlock::Covered && !moved) {
-        const Impl::Covered got = impl_->admit_covered(*table, d, presenter);
+        // Something other than the overlay is drawn over it: LVGL draws it with each frame,
+        // checked again only once something changes there (PresentTable::refuse()).
+        lv_area_t a;
+        lv_obj_get_coords(d.image, &a);
+        table->refuse(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+        impl_->invalidate_own(d.image);
         if (tally != nullptr) {
-          if (got == Impl::Covered::Parked) ++tally->parked;
-          if (got == Impl::Covered::Admitted) {
-            ++tally->presented;
-            ++tally->admitted;
-          }
-          if (got == Impl::Covered::Refused) {
-            ++tally->invalidated;
-            ++tally->blocked[static_cast<std::size_t>(PresentBlock::Covered)];
-          }
+          ++tally->invalidated;
+          ++tally->blocked[static_cast<std::size_t>(PresentBlock::Covered)];
         }
         continue;
       }

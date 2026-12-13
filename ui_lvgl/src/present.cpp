@@ -1,7 +1,5 @@
 #include "hearthmap/ui/present.h"
 
-#include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 
@@ -75,14 +73,9 @@ struct CoverWalk {
   lv_area_t area;
   bool after = false;
   bool covered = false;
-  /// With `found`: every object drawn after the tile that reaches into the area is listed (up
-  /// to `cap`) and the walk goes on; a transformed one, or more than `cap`, sets `refused`.
-  lv_obj_t** found = nullptr;
-  std::size_t cap = 0, n_found = 0;
-  bool refused = false;
 
   void visit(lv_obj_t* o, bool check_self) {
-    if ((covered && found == nullptr) || refused || lv_obj_is_hidden(o)) return;
+    if (covered || lv_obj_is_hidden(o)) return;
     if (o == tile) {
       after = true;
       return;  // its own children are refused separately (HasChildren)
@@ -90,7 +83,6 @@ struct CoverWalk {
     // A transformed object's untransformed area says nothing about where it draws: refuse.
     if (after && transformed_style(o)) {
       covered = true;
-      refused = true;
       return;
     }
     if (after && check_self && !draws_nothing(o)) {
@@ -103,16 +95,11 @@ struct CoverWalk {
       a.y2 += ext;
       if (overlaps(a, area)) {
         covered = true;
-        if (found == nullptr) return;
-        if (n_found == cap) {
-          refused = true;
-          return;
-        }
-        found[n_found++] = o;
+        return;
       }
     }
     const uint32_t n = lv_obj_get_child_count(o);
-    for (uint32_t i = 0; i < n && (!covered || found != nullptr) && !refused; ++i) {
+    for (uint32_t i = 0; i < n && !covered; ++i) {
       visit(lv_obj_get_child(o, static_cast<int32_t>(i)), true);
     }
   }
@@ -207,175 +194,16 @@ PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc) {
   return PresentBlock::Ok;
 }
 
-namespace {
-
-// Whether `a` is drawn after `b` (an object draws, then its children in order). False when
-// either is an ancestor of the other, or they are on different trees.
-bool drawn_after(const lv_obj_t* a, const lv_obj_t* b) {
-  // The child of the common ancestor on each one's branch.
-  for (const lv_obj_t* pa = a; pa != nullptr; pa = lv_obj_get_parent(pa)) {
-    for (const lv_obj_t* pb = b; pb != nullptr; pb = lv_obj_get_parent(pb)) {
-      const lv_obj_t* parent = lv_obj_get_parent(pa);
-      if (pa == pb) return false;  // one is the other's ancestor (or itself)
-      if (parent == nullptr || parent != lv_obj_get_parent(pb)) continue;
-      return lv_obj_get_index(pa) > lv_obj_get_index(pb);
-    }
-  }
-  return false;
-}
-
-}  // namespace
-
-namespace {
-
-// `r` less `b`: up to four rectangles.
-std::size_t subtract_area(const lv_area_t& r, const lv_area_t& b, lv_area_t* out) {
-  if (!overlaps(r, b)) {
-    out[0] = r;
-    return 1;
-  }
-  const lv_area_t i{std::max(r.x1, b.x1), std::max(r.y1, b.y1), std::min(r.x2, b.x2),
-                    std::min(r.y2, b.y2)};
-  std::size_t n = 0;
-  if (r.y1 < i.y1) out[n++] = lv_area_t{r.x1, r.y1, r.x2, i.y1 - 1};
-  if (i.y2 < r.y2) out[n++] = lv_area_t{r.x1, i.y2 + 1, r.x2, r.y2};
-  if (r.x1 < i.x1) out[n++] = lv_area_t{r.x1, i.y1, i.x1 - 1, i.y2};
-  if (i.x2 < r.x2) out[n++] = lv_area_t{i.x2 + 1, i.y1, r.x2, i.y2};
-  return n;
-}
-
-}  // namespace
-
-bool visible_rects(lv_obj_t* image, VisibleRects* out) {
-  if (image == nullptr || out == nullptr) return false;
-  *out = VisibleRects{};
-  lv_obj_t* screen = lv_obj_get_screen(image);
-  lv_display_t* disp = lv_obj_get_display(image);
-  if (screen == nullptr || disp == nullptr) return false;
-  lv_obj_update_layout(image);
-  lv_area_t area;
-  lv_obj_get_coords(image, &area);
-  constexpr std::size_t kCap = 8;
-  lv_obj_t* found[kCap];
-  CoverWalk all{image, area};
-  all.found = found;
-  all.cap = kCap;
-  walk_over(all, screen, disp);
-  if (all.refused) return false;
-  // What is left of the image once every opaque part of what lies over it is taken away. An
-  // object's opaque part is its area, or for a rounded one the two bands its corners leave (the
-  // corners themselves blend with what is under them); each is taken only if LVGL's own test
-  // says it covers there and it is drawn after the image.
-  constexpr std::size_t kMaxRects = 16;
-  lv_area_t rects[kMaxRects], next[kMaxRects], piece[4];
-  std::size_t n = 1;
-  rects[0] = area;
-  for (std::size_t f = 0; f < all.n_found; ++f) {
-    lv_area_t c;
-    lv_obj_get_coords(found[f], &c);
-    const std::int32_t half = std::min(lv_area_get_width(&c), lv_area_get_height(&c)) / 2;
-    const std::int32_t r = std::min(lv_obj_get_style_radius(found[f], LV_PART_MAIN), half);
-    lv_area_t cores[2];
-    std::size_t ncores = 0;
-    if (r <= 0) {
-      cores[ncores++] = c;
-    } else {
-      cores[ncores++] = lv_area_t{c.x1, c.y1 + r, c.x2, c.y2 - r};
-      cores[ncores++] = lv_area_t{c.x1 + r, c.y1, c.x2 - r, c.y2};
-    }
-    for (std::size_t k = 0; k < ncores; ++k) {
-      const lv_area_t hid{std::max(area.x1, cores[k].x1), std::max(area.y1, cores[k].y1),
-                          std::min(area.x2, cores[k].x2), std::min(area.y2, cores[k].y2)};
-      if (hid.x1 > hid.x2 || hid.y1 > hid.y2) continue;
-      const lv_obj_t* top = lv_refr_get_top_obj(&hid, screen);
-      if (top == nullptr || !drawn_after(top, image)) continue;
-      std::size_t m = 0;
-      for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t parts = subtract_area(rects[i], hid, piece);
-        if (m + parts > kMaxRects) return false;
-        for (std::size_t q = 0; q < parts; ++q) next[m++] = piece[q];
-      }
-      std::copy(next, next + m, rects);
-      n = m;
-    }
-  }
-  // Each rectangle left either shows the image alone (pushed) or has something drawn over it
-  // that is not opaque there (a rounded corner, a label's text, an object's extra draw margin):
-  // LVGL must draw that part. A rectangle is split along each such object's drawn area (its
-  // area grown by its extra draw size), so only what it can reach is LVGL's.
-  lv_area_t push[kMaxRects], rep[kMaxRects];
-  std::size_t npush = 0, nrep = 0;
-  for (std::size_t i = 0; i < n; ++i) {
-    lv_obj_t* over[kCap];
-    CoverWalk w{image, rects[i]};
-    w.found = over;
-    w.cap = kCap;
-    walk_over(w, screen, disp);
-    if (w.refused) return false;
-    lv_area_t pend[kMaxRects];
-    std::size_t np = 1;
-    pend[0] = rects[i];
-    for (std::size_t f = 0; f < w.n_found; ++f) {
-      lv_area_t g;
-      lv_obj_get_coords(over[f], &g);
-      const std::int32_t ext = lv_obj_get_ext_draw_size(over[f]);
-      g.x1 -= ext;
-      g.y1 -= ext;
-      g.x2 += ext;
-      g.y2 += ext;
-      std::size_t m = 0;
-      for (std::size_t q = 0; q < np; ++q) {
-        if (!overlaps(pend[q], g)) {
-          next[m++] = pend[q];
-          continue;
-        }
-        if (nrep == kMaxRects) return false;
-        rep[nrep++] = lv_area_t{std::max(pend[q].x1, g.x1), std::max(pend[q].y1, g.y1),
-                                std::min(pend[q].x2, g.x2), std::min(pend[q].y2, g.y2)};
-        const std::size_t parts = subtract_area(pend[q], g, piece);
-        if (m + parts > kMaxRects) return false;
-        for (std::size_t k = 0; k < parts; ++k) next[m++] = piece[k];
-      }
-      std::copy(next, next + m, pend);
-      np = m;
-    }
-    for (std::size_t q = 0; q < np; ++q) {
-      if (npush == kMaxRects) return false;
-      push[npush++] = pend[q];
-    }
-  }
-  // Neighbours that share a whole edge become one rectangle.
-  auto merge = [](lv_area_t* r, std::size_t& count) {
-    for (bool again = true; again;) {
-      again = false;
-      for (std::size_t a = 0; a < count && !again; ++a) {
-        for (std::size_t b = a + 1; b < count && !again; ++b) {
-          lv_area_t& x = r[a];
-          const lv_area_t& y = r[b];
-          const bool stack = x.x1 == y.x1 && x.x2 == y.x2 && (x.y2 + 1 == y.y1 || y.y2 + 1 == x.y1);
-          const bool side = x.y1 == y.y1 && x.y2 == y.y2 && (x.x2 + 1 == y.x1 || y.x2 + 1 == x.x1);
-          if (!stack && !side) continue;
-          x = lv_area_t{std::min(x.x1, y.x1), std::min(x.y1, y.y1), std::max(x.x2, y.x2),
-                        std::max(x.y2, y.y2)};
-          r[b] = r[--count];
-          again = true;
-        }
-      }
-    }
-  };
-  merge(push, npush);
-  merge(rep, nrep);
-  if (npush > VisibleRects::kMax || nrep > VisibleRects::kMax) return false;
-  std::copy(push, push + npush, out->push);
-  std::copy(rep, rep + nrep, out->repaint);
-  out->npush = npush;
-  out->nrepaint = nrep;
-  return true;
-}
-
-bool covered_whole(lv_obj_t* image) {
-  VisibleRects v;
-  return visible_rects(image, &v) && v.npush == 0 && v.nrepaint == 0;
+bool reaches_into(lv_obj_t* root, const lv_area_t& area) {
+  if (root == nullptr) return false;
+  lv_obj_update_layout(root);
+  // The cover walk with every object counting as drawn after the tile: the root and everything
+  // under it that is shown and draws (a plain container counts by its children only), at its
+  // area grown by its extra draw size, or anything transformed.
+  CoverWalk walk{nullptr, area};
+  walk.after = true;
+  walk.visit(root, true);
+  return walk.covered;
 }
 
 TileShown show_tile_frame(lv_obj_t* image, lv_image_dsc_t& dsc, const std::uint16_t* frame,

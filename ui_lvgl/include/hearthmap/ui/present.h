@@ -9,7 +9,6 @@
 // use NoPresenter: always the fallback, so nothing changes but speed.
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 
 #include "hearthmap/ui/blitter.h"
@@ -43,25 +42,12 @@ enum class PresentBlock : std::uint8_t {
 /// outlines drawn after children) are not checked; the UI's tile parents draw none.
 PresentBlock present_check(lv_obj_t* image, const lv_image_dsc_t& dsc);
 
-/// What of an image shows once the opaque parts of the objects drawn after it are taken away
-/// (each by LVGL's own test, lv_refr_get_top_obj(): inside the object, not hidden, not layered
-/// or translucent, its LV_EVENT_COVER_CHECK says it covers, and drawn after the image; a rounded
-/// object's corners are not opaque). `push`: rectangles where nothing is drawn over the image,
-/// which can be pushed as they are. `repaint`: rectangles where something not opaque is drawn over
-/// it, which LVGL must draw. Display px.
-struct VisibleRects {
-  static constexpr std::size_t kMax = 8;
-  lv_area_t push[kMax]{};
-  std::size_t npush = 0;
-  lv_area_t repaint[kMax]{};
-  std::size_t nrepaint = 0;
-};
-/// For an image present_check() found Covered. False when the answer would need more than
-/// kMax rectangles of either kind, more than eight objects reach into the image, or one is
-/// transformed: then the image must be drawn by LVGL whole. Both lists empty: wholly hidden.
-bool visible_rects(lv_obj_t* image, VisibleRects* out);
-/// Nothing of `image` shows (visible_rects() leaves nothing): its frames need not be drawn.
-bool covered_whole(lv_obj_t* image);
+/// Whether `root`'s tree draws anywhere in `area` (display px), by present_check()'s own test:
+/// `root` or any shown object under it reaches into the area, at its area grown by its extra
+/// draw size, or is transformed; a plain container that draws nothing of its own counts by its
+/// children only. False when `root` is hidden. For the Screen's overlay: a pulse
+/// piece it reaches is frozen while it is open (D-082, "Covered pieces"). Updates the layout.
+bool reaches_into(lv_obj_t* root, const lv_area_t& area);
 
 enum class TileShown : std::uint8_t { Presented, Invalidated };
 

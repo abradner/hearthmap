@@ -437,86 +437,70 @@ TEST_CASE("worker: the player on a second thread never pushes a freed or half-wr
   CHECK(presenter.bad.load() == 0);
 }
 
-TEST_CASE(
-    "a parked piece is never pushed and any revocation there unparks it; a crop is watched whole") {
+TEST_CASE("a frozen piece is never pushed; any revocation over it, or thaw_frozen(), thaws it") {
   NoBusLock lock;
   PresentTable table(lock);
   REQUIRE(table.reserve(4, 4));
   RecordingPresenter presenter;
   FramePlayer player(table, presenter);
   Frames a(8, 8, 48, 100);
-  table.park(0, 0, 0, 8, 8);
-  CHECK(table.parked(0));
+  table.publish(0, piece(0, 0, 8, 8, a, 48, 33));
+  table.freeze(0, 0, 0, 8, 8);  // admitted, then frozen: revoked first
+  CHECK(table.frozen(0));
   CHECK_FALSE(table.published(0));
   player.tick(0);
-  CHECK(presenter.singles == 0);             // the player never sees a parked piece
-  table.revoke_area(100, 100, 120, 120, 0);  // elsewhere: still parked
-  CHECK(table.parked(0));
-  table.revoke_area(7, 7, 20, 20, 0);  // one pixel of it
-  CHECK_FALSE(table.parked(0));
-  table.park(0, 0, 0, 8, 8);
+  CHECK(presenter.singles == 0);  // the player never sees a frozen piece
+  PlanRect where;
+  REQUIRE(table.watched(0, &where));
+  CHECK(where.w == 8);
+  table.revoke_area(100, 100, 120, 120, 0);  // elsewhere: still frozen
+  CHECK(table.frozen(0));
+  table.revoke_rendered(0, 0, 7, 7);  // a render over it (its own repaint): still frozen
+  CHECK(table.frozen(0));
+  table.revoke_area(7, 7, 20, 20, 0);  // a change over one pixel of it
+  CHECK_FALSE(table.frozen(0));
+  CHECK_FALSE(table.watched(0, &where));  // nothing now: neither admitted, frozen nor refused
+  table.freeze(0, 0, 0, 8, 8);
   table.revoke(0);
-  CHECK_FALSE(table.parked(0));
-  table.park(0, 0, 0, 8, 8);
+  CHECK_FALSE(table.frozen(0));
+  table.freeze(0, 0, 0, 8, 8);
   table.revoke_all();
-  CHECK_FALSE(table.parked(0));
-  table.park(0, 0, 0, 8, 8);
+  CHECK_FALSE(table.frozen(0));
+  table.freeze(0, 0, 0, 8, 8);
   table.publish(0, piece(0, 0, 8, 8, a, 48, 33));
-  CHECK_FALSE(table.parked(0));
+  CHECK_FALSE(table.frozen(0));
   CHECK(table.published(0));
-  // A piece cropped to x 0..5 of an image 0..7: an invalidation over x 6..7 (what hid the rest)
-  // revokes it, though it does not meet the crop.
-  AnimPiece crop = piece(0, 0, 6, 8, a, 48, 33);
-  table.publish(1, crop, 16, 0, 8, 8);
-  table.revoke_area(22, 0, 23, 7, 0);
-  CHECK_FALSE(table.published(1));
+  // thaw_frozen() (the overlay closed) thaws frozen pieces only: admitted and refused stay.
+  table.freeze(1, 16, 0, 8, 8);
+  table.refuse(2, 32, 0, 8, 8);
+  table.thaw_frozen();
+  CHECK_FALSE(table.frozen(1));
+  CHECK(table.published(0));
+  CHECK(table.refused(2));
 }
 
-TEST_CASE("a piece in parts is pushed through each part; renders and changes revoke it apart") {
+TEST_CASE(
+    "a refused piece is not pushed; renders leave it refused and a change over it releases it") {
   NoBusLock lock;
   PresentTable table(lock);
   REQUIRE(table.reserve(4, 4));
   RecordingPresenter presenter;
   FramePlayer player(table, presenter);
   Frames a(16, 16, 48, 100);
-  // The image is 16 x 16 at (0, 0); what shows is its left 6 columns and its bottom 4 rows.
-  AnimPiece whole = piece(0, 0, 16, 16, a, 48, 33);
-  AnimPiece left = whole, bottom = whole;
-  left.w = 6;
-  left.h = 12;
-  bottom.y = 12;
-  bottom.h = 4;
-  bottom.px += 12 * 16;
-  const AnimPiece parts[] = {left, bottom};
-  const PlanRect sliver{6, 11, 2, 1};  // under a rounded corner: LVGL's to draw
-  table.publish_parts(0, parts, 2, 0, 0, 16, 16, &sliver, 1);
-  CHECK(table.extra_count(0) == 1);
-  std::size_t n = 0;
-  const PlanRect* rep = table.repaint(0, &n);
-  REQUIRE(n == 1);
-  CHECK(rep[0].x == 6);
-  player.tick(0);
-  REQUIRE(presenter.singles == 2);  // both parts, the same frame
-  CHECK(presenter.first_px == std::vector<std::uint16_t>{100, 100});
-  CHECK(player.stats().frames == 1);
-  // A render over the hidden middle (where nothing is pushed) leaves it admitted...
-  table.revoke_rendered(8, 2, 14, 10);
-  CHECK(table.published(0));
-  // ...a render over a pushed part revokes it (a push could land under it, D-082)...
-  table.revoke_rendered(1, 1, 2, 2);
-  CHECK_FALSE(table.published(0));
-  // ...and so does a change anywhere over the image, even where nothing is pushed.
-  table.publish_parts(0, parts, 2, 0, 0, 16, 16, &sliver, 1);
-  table.revoke_area(10, 2, 12, 4, 0);
-  CHECK_FALSE(table.published(0));
-  CHECK(table.repaint(0, &n) != nullptr);
-  CHECK(n == 0);  // nothing left to repaint once revoked
-  // Refused: not pushed, its repaint kept until a change over it.
-  table.refuse(1, 32, 0, 16, 16, &sliver, 1);
+  table.publish(1, piece(32, 0, 16, 16, a, 48, 33));
+  table.refuse(1, 32, 0, 16, 16);
   CHECK(table.refused(1));
   CHECK_FALSE(table.published(1));
+  player.tick(0);
+  CHECK(presenter.singles == 0);
   table.revoke_rendered(32, 0, 47, 15);  // its own repaint being drawn: still refused
   CHECK(table.refused(1));
   table.revoke_area(40, 4, 41, 5, 0);  // a change over it: checked again
   CHECK_FALSE(table.refused(1));
+  // A render revokes an admitted piece it meets (a push could land under it, D-082).
+  table.publish(1, piece(32, 0, 16, 16, a, 48, 33));
+  table.revoke_rendered(100, 100, 120, 120);
+  CHECK(table.published(1));
+  table.revoke_rendered(47, 15, 60, 60);
+  CHECK_FALSE(table.published(1));
 }
