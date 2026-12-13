@@ -9,6 +9,7 @@ option(HEARTHMAP_UI_BUILTIN_FONTS "Compile builtin_fonts() (LVGL's Montserrat)" 
 
 set(HEARTHMAP_UI_SOURCES
   src/blitter.cpp
+  src/detail_layout.cpp
   src/present.cpp
   src/frame_player.cpp
   src/format.cpp

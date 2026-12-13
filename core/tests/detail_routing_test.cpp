@@ -182,7 +182,8 @@ TEST_CASE("route_touch: open as a takeover is modal; only its close control answ
 
 // --- what a person taps through, routed and applied ------------------------------------------
 
-TEST_CASE("sidebar: another pin switches in place, the same pin closes, a room or empty map closes") {
+TEST_CASE(
+    "sidebar: another pin switches in place, the same pin closes, a room or empty map closes") {
   const Config c = routing_config();
   const DetailPlacement p = DetailPlacement::Sidebar;
   UiState s = initial_ui_state(c);
@@ -224,9 +225,9 @@ TEST_CASE("takeover: nothing but its close control leaves it") {
   const DetailPlacement p = DetailPlacement::Takeover;
   UiState s = touch(c, p, initial_ui_state(c), Touch::map(at(c, 0)));
   REQUIRE(s.selected_pin == "a");
-  for (const Touch& t : {Touch::map(at(c, 2)), Touch::map(at(c, 0)), Touch::map({150, 700}),
-                         Touch::layer_tab(Layer::Soil), Touch::hud_row("c"),
-                         Touch::detail_body()}) {
+  for (const Touch& t :
+       {Touch::map(at(c, 2)), Touch::map(at(c, 0)), Touch::map({150, 700}),
+        Touch::layer_tab(Layer::Soil), Touch::hud_row("c"), Touch::detail_body()}) {
     s = touch(c, p, s, t);
     CHECK(s.selected_pin == "a");
     CHECK(s.active_layer == Layer::Temperature);

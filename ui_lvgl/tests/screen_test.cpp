@@ -320,7 +320,15 @@ TEST_CASE("tabs: one pill per enabled layer, the active one filled") {
   (void)before;
 }
 
-TEST_CASE("the plant overlay shows thirst, happy range, the three stats and seen time") {
+namespace {
+lv_area_t coords_of(lv_obj_t* o) {
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  return a;
+}
+}  // namespace
+
+TEST_CASE("the plant detail shows thirst, happy range, the three stats and seen time") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);
   OverlayView ov;
@@ -332,12 +340,22 @@ TEST_CASE("the plant overlay shows thirst, happy range, the three stats and seen
   vm.overlay = ov;
   rig.show(vm, 1000);
   const auto& w = rig.w();
-  CHECK_FALSE(hidden(w.scrim));
+  // The fixture's map area ends at 904: the detail is the sidebar, in the HUD's place.
+  CHECK(w.scrim == nullptr);
+  CHECK_FALSE(hidden(w.detail));
+  CHECK(hidden(w.hud_card[0]));
   CHECK(text(w.overlay_title) == "Fern");
-  CHECK(text(w.overlay_subtitle) == "West   seen 5 min ago");
+  CHECK(text(w.overlay_subtitle) == "West");
+  CHECK(text(w.overlay_seen) == "seen 5 min ago");
   CHECK_FALSE(hidden(w.overlay_thirst));
   CHECK(text(w.overlay_verdict) == "4%  water now");
   CHECK(text_rgb(w.overlay_verdict) == theme::kDanger);
+  // The label and the verdict share the sidebar's 312 px without touching: beside a long
+  // verdict the label shortens to "Moisture" (D-083).
+  lv_obj_t* thirst_label = lv_obj_get_child(w.overlay_thirst, 0);
+  lv_obj_update_layout(w.overlay_thirst);
+  CHECK(text(thirst_label) == "Moisture");
+  CHECK(coords_of(thirst_label).x2 + 8 < coords_of(w.overlay_verdict).x1);
   CHECK(text(w.overlay_happy) == "happy 40 to 90%");
   CHECK(text(w.overlay_stat_label[0]) == "Soil temp");
   CHECK(text(w.overlay_stat_value[0]) == "none");
@@ -347,15 +365,16 @@ TEST_CASE("the plant overlay shows thirst, happy range, the three stats and seen
   CHECK(text(w.overlay_stat_label[3]).empty());
   CHECK(text(w.overlay_history_title) == "Soil moisture, 7 days");
 
-  // Time passes: only the subtitle changes.
+  // Time passes: only the seen time changes.
   const std::size_t before = rig.screen->writes();
   rig.show(vm, 1000 + 600);
-  CHECK(text(w.overlay_subtitle) == "West   seen 15 min ago");
-  CHECK(rig.screen->writes() == before + 1);  // the subtitle and nothing else
+  CHECK(text(w.overlay_seen) == "seen 15 min ago");
+  CHECK(rig.screen->writes() == before + 1);  // the seen time and nothing else
 
   vm.overlay.reset();
   rig.show(vm);
-  CHECK(hidden(w.scrim));
+  CHECK(hidden(w.detail));
+  CHECK_FALSE(hidden(w.hud_card[0]));  // the thirsty list is back
 }
 
 TEST_CASE("re-stamped readings show no seen time; source timestamps keep it") {
@@ -372,14 +391,15 @@ TEST_CASE("re-stamped readings show no seen time; source timestamps keep it") {
   restamped.restamped = true;
   rig.screen->update(vm, rig.header, 1000, restamped);
   CHECK(text(rig.w().overlay_subtitle) == "West");
+  CHECK(text(rig.w().overlay_seen).empty());
   // Disconnected: nothing is re-stamped, so the age is the honest "last confirmed".
   SourceStatus offline;
   offline.offline = true;
   rig.screen->update(vm, rig.header, 1000 + 300, offline);
-  CHECK(text(rig.w().overlay_subtitle) == "West   seen 5 min ago");
+  CHECK(text(rig.w().overlay_seen) == "seen 5 min ago");
   // Positive control: the host's default status shows the seen time too.
   rig.show(vm, 1000 + 600);
-  CHECK(text(rig.w().overlay_subtitle) == "West   seen 10 min ago");
+  CHECK(text(rig.w().overlay_seen) == "seen 10 min ago");
 }
 
 TEST_CASE("offline replaces the house summary in the warn colour and clears on reconnect") {
@@ -450,7 +470,7 @@ TEST_CASE("a heat image behind the active layer is veiled, then revealed in band
   CHECK(px_at(700) == bg);
 }
 
-TEST_CASE("a non-plant overlay has no thirst row and lists its rows as stats") {
+TEST_CASE("a non-plant detail has no thirst row and lists its rows as stats") {
   Rig rig;
   ViewModel vm = test::temperature_vm(rig.config);
   OverlayView ov;
@@ -461,7 +481,8 @@ TEST_CASE("a non-plant overlay has no thirst row and lists its rows as stats") {
   rig.show(vm, 1000);
   const auto& w = rig.w();
   CHECK(hidden(w.overlay_thirst));
-  CHECK(text(w.overlay_subtitle) == "West   seen 1 min ago");
+  CHECK(text(w.overlay_subtitle) == "West");
+  CHECK(text(w.overlay_seen) == "seen 1 min ago");
   CHECK(text(w.overlay_stat_label[0]) == "Temperature");
   CHECK(text(w.overlay_stat_value[0]) == "21.5\xC2\xB0");
   CHECK(text(w.overlay_stat_label[1]) == "Humidity");
@@ -473,7 +494,7 @@ TEST_CASE("a non-plant overlay has no thirst row and lists its rows as stats") {
   ov.rows[0] = test::row(test::stale(Role::Temperature), "", std::nullopt);
   vm.overlay = ov;
   rig.show(vm, 1000);
-  CHECK(text(w.overlay_subtitle) == "West   never seen");
+  CHECK(text(w.overlay_seen) == "never seen");
 }
 
 TEST_CASE("update diffs: an identical view model writes nothing, a change writes only itself") {
@@ -537,21 +558,31 @@ TEST_CASE("taps become core events through LVGL's input pipeline") {
     rig.display.tap(400, 30);
     CHECK(rig.sink.events.empty());
   }
-  SUBCASE("with the overlay open: scrim closes, the card swallows, the map is unreachable") {
+  SUBCASE("with the sidebar open: the map and tabs still answer, the panel swallows, back closes") {
+    // D-083: the sidebar is not modal. What each touch becomes is core's route_touch(); here the
+    // widgets must report the right touch for it.
     OverlayView ov;
     ov.pin_index = 1;
     vm.overlay = ov;
     rig.show(vm);
     rig.display.render();
     CHECK_FALSE(hidden_or_ancestor(w.overlay_card));
-    rig.display.tap(640, 400);  // on the card
+    lv_area_t card;
+    lv_obj_get_coords(w.overlay_card, &card);
+    rig.display.tap(card.x1 + 150, card.y1 + 400);  // on the panel's body
     CHECK(rig.sink.events.empty());
-    rig.display.tap(100, 700);  // on the scrim, over the map
+    rig.display.tap(256, 256);  // a pin on the map: TapMap, which switches or closes in core
     REQUIRE(rig.sink.events.size() == 1);
-    CHECK(rig.sink.events[0].type == UiEvent::Type::CloseDetail);
-    rig.display.tap(1100, 300);  // on the scrim, over the HUD
+    CHECK(rig.sink.events[0].type == UiEvent::Type::TapMap);
+    lv_area_t a;
+    lv_obj_get_coords(w.tabs[1], &a);
+    rig.display.tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);  // a tab: still SelectLayer
     REQUIRE(rig.sink.events.size() == 2);
-    CHECK(rig.sink.events[1].type == UiEvent::Type::CloseDetail);
+    CHECK(rig.sink.events[1].type == UiEvent::Type::SelectLayer);
+    lv_obj_get_coords(w.detail_close, &a);
+    rig.display.tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);  // the back pill
+    REQUIRE(rig.sink.events.size() == 3);
+    CHECK(rig.sink.events[2].type == UiEvent::Type::CloseDetail);
   }
 }
 
@@ -3196,6 +3227,8 @@ TEST_CASE("pulse invalidations stay under LVGL's area limit when tiles show thro
 namespace {
 
 constexpr std::uint16_t kPrimary565 = 0xE77E;  // theme::kTextPrimary (0xE6EDF3) in RGB565
+// The fixture's map area ends at 904: the detail is the sidebar, whose plot is 312 columns.
+constexpr std::size_t kSidebarColumns = 312;
 
 HistoryView graph(Role role, int value, int lo, int hi) {
   HistoryView h;
@@ -3203,7 +3236,7 @@ HistoryView graph(Role role, int value, int lo, int hi) {
   h.role = role;
   h.available = true;
   h.samples = 300;
-  h.columns.assign(Screen::sparkline_columns(), static_cast<std::int16_t>(value));
+  h.columns.assign(kSidebarColumns, static_cast<std::int16_t>(value));
   for (std::size_t i = 0; i < 40; ++i) h.columns[i] = kSparkGap;
   h.scale_min = static_cast<std::int16_t>(lo);
   h.scale_max = static_cast<std::int16_t>(hi);
@@ -3212,10 +3245,10 @@ HistoryView graph(Role role, int value, int lo, int hi) {
   h.low_column = 100;
   h.high_column = 200;
   h.latest = static_cast<std::int16_t>(value);
-  h.latest_column = static_cast<std::int16_t>(Screen::sparkline_columns() - 2);
+  h.latest_column = static_cast<std::int16_t>(kSidebarColumns - 2);
   h.day_ticks = 7;
   for (std::size_t k = 0; k < 7; ++k) {
-    h.day_tick_columns[k] = static_cast<std::int16_t>(30 + 80 * k);
+    h.day_tick_columns[k] = static_cast<std::int16_t>(20 + 44 * k);
     h.day_tick_weekdays[k] = static_cast<std::uint8_t>(k);  // Monday ..
   }
   return h;
@@ -3280,7 +3313,7 @@ TEST_CASE("fewer than two samples: the overlay says No history yet, and draws no
   CHECK(hidden(w.overlay_history2_title));
 }
 
-TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque, aligned") {
+TEST_CASE("a plant's graph is the sidebar's main thing: 328 x 232, opaque, aligned") {
   const std::size_t bulk_before = bulk_stats().in_use;
   Rig rig;
   rig.show(plant_overlay_vm(rig.config, true));
@@ -3290,40 +3323,40 @@ TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque,
   CHECK(hidden(w.overlay_history_none));
   const lv_area_t a = coords(w.overlay_sparkline);
   const lv_area_t card = coords(w.overlay_card);
-  CHECK(lv_area_get_height(&a) >= 180);
-  // Nearly the card's width: 34 px from its right edge, the scale labels in a gutter on the left.
-  CHECK(lv_area_get_width(&a) >= 536);
-  CHECK(card.x2 - a.x2 == 34);
+  // The mock-up's numbers (issue 49): the card less 8 px each side, 312 plot columns, and as
+  // tall as the 720 px card leaves under a plant's rows.
+  CHECK(lv_area_get_width(&a) == 328);
+  CHECK(lv_area_get_height(&a) == 232);
+  CHECK(a.x1 == card.x1 + 8);
+  CHECK(rig.screen->history_columns() == 312U);
   CHECK(a.x1 % theme::kTileAlign == 0);
-  // The scale: its top and bottom values at the plot's left, inside the card.
+  CHECK(a.y1 % theme::kTileAlign == 0);
+  CHECK((a.y2 <= card.y2 - 12));
+  // The scale: its top and bottom values inside the plot, over its left edge.
   CHECK(text(w.overlay_history_scale_hi) == "90%");
   CHECK(text(w.overlay_history_scale_lo) == "30%");
   const lv_area_t hi = coords(w.overlay_history_scale_hi);
   const lv_area_t lo = coords(w.overlay_history_scale_lo);
-  CHECK(hi.x2 < a.x1);
-  CHECK(lo.x2 < a.x1);
-  CHECK(hi.x1 > card.x1 + 16);
+  CHECK(hi.x1 >= a.x1);
+  CHECK(lo.x1 >= a.x1);
   CHECK(std::abs(hi.y1 - a.y1) <= 4);
   CHECK(std::abs(lo.y2 - a.y2) <= 4);
-  CHECK(a.y1 % theme::kTileAlign == 0);
-  CHECK(lv_area_get_height(&a) % theme::kTileAlign == 0);
-  CHECK((a.y2 <= card.y2 - 24));
-  // Inside it, nothing underneath is drawn.
-  lv_area_t inside{a.x1 + 8, a.y1 + 8, a.x1 + 15, a.y1 + 15};
+  // Inside it, away from the scale values, nothing underneath is drawn.
+  lv_area_t inside{a.x1 + 120, a.y1 + 40, a.x1 + 127, a.y1 + 47};
   CHECK(lv_refr_get_top_obj(&inside, rig.display.screen()) == w.overlay_sparkline);
-  CHECK(bulk_stats().in_use >= bulk_before + 536U * 180U * 2U);
-  // The text around it: title, low and high, the time axis.
+  CHECK(bulk_stats().in_use >= bulk_before + 328U * 232U * 2U);
+  // The text around it: title, then low and high on their own line, the time axis.
   CHECK(text(w.overlay_history_title) == "Soil moisture, 7 days");
-  CHECK(text(w.overlay_history_range) == "low 40%  high 70%");
+  CHECK(text(w.overlay_history_range) == "low 40%   high 70%");
+  CHECK(coords(w.overlay_history_range).y1 > coords(w.overlay_history_title).y2);
+  CHECK(coords(w.overlay_history_range).y2 < a.y1);
   CHECK(text(w.overlay_history_start) == "-7d");
   CHECK(text(w.overlay_history_now) == "now 50%");
   std::size_t letters = 0;
   for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
-  CHECK(letters >= 5);                            // the ticks clear of "-7d" and "now 50%"
+  CHECK(letters >= 3);  // the ticks clear of "-7d" and "now 50%" (312 px: three of seven here)
   CHECK(text(w.overlay_history_days[1]) == "T");  // Tuesday's tick
-  // The axis sits under the graph, the range on the title's line.
   CHECK(coords(w.overlay_history_start).y1 > a.y2);
-  CHECK(coords(w.overlay_history_range).y2 < a.y1);
   // The newest value is on the glass, at the right edge.
   rig.display.render();
   const int row = (4000 * (lv_area_get_height(&a) - 1) + 3000) / 6000 + 1;  // 50 of 30..90 %
@@ -3334,20 +3367,33 @@ TEST_CASE("a plant's graph is the overlay's main thing: tall, symmetric, opaque,
   CHECK(hidden(w.overlay_sparkline2));
 }
 
-TEST_CASE("the overlay's text is one size step smaller, to give the graph the room") {
+TEST_CASE("the detail's text: title 30, a 20 px floor, readings one to a row") {
   Rig rig;
   rig.show(plant_overlay_vm(rig.config, true));
+  lv_obj_update_layout(rig.display.screen());
   const auto& w = rig.w();
   const Fonts f = builtin_fonts();
   CHECK(lv_obj_get_style_text_font(w.overlay_title, LV_PART_MAIN) == f.px30);
   CHECK(lv_obj_get_style_text_font(w.overlay_subtitle, LV_PART_MAIN) == f.px20);
+  CHECK(lv_obj_get_style_text_font(w.overlay_seen, LV_PART_MAIN) == f.px20);
   CHECK(lv_obj_get_style_text_font(w.overlay_verdict, LV_PART_MAIN) == f.px24);
-  CHECK(lv_obj_get_style_text_font(w.overlay_stat_value[0], LV_PART_MAIN) == f.px26);
+  // A short verdict leaves room for the whole label.
+  CHECK(text(lv_obj_get_child(w.overlay_thirst, 0)) == "Soil moisture");
+  CHECK(coords(lv_obj_get_child(w.overlay_thirst, 0)).x2 + 8 < coords(w.overlay_verdict).x1);
+  CHECK(lv_obj_get_style_text_font(w.overlay_stat_value[0], LV_PART_MAIN) == f.px22);
+  CHECK(lv_obj_get_style_text_font(w.overlay_history_range, LV_PART_MAIN) == f.px20);
+  // One reading a row (three side by side do not fit 312 px): label left, value right.
+  const lv_area_t l0 = coords(w.overlay_stat_label[0]);
+  const lv_area_t l1 = coords(w.overlay_stat_label[1]);
+  const lv_area_t v0 = coords(w.overlay_stat_value[0]);
+  CHECK(l1.y1 > l0.y2);
+  CHECK(l0.x1 == l1.x1);
+  CHECK(v0.x2 == coords(w.overlay_thirst).x2);
 }
 
 TEST_CASE("a climate pin shows its layer's quantity large and the other below, smaller") {
   Rig rig;
-  rig.show(climate_overlay_vm(rig.config, 3));
+  rig.show(climate_overlay_vm(rig.config, 2));
   lv_obj_update_layout(rig.display.screen());
   const auto& w = rig.w();
   CHECK_FALSE(hidden(w.overlay_sparkline));
@@ -3355,30 +3401,33 @@ TEST_CASE("a climate pin shows its layer's quantity large and the other below, s
   const lv_area_t a = coords(w.overlay_sparkline);
   const lv_area_t b = coords(w.overlay_sparkline2);
   const lv_area_t card = coords(w.overlay_card);
-  CHECK(lv_area_get_height(&a) >= 180);  // up to three stats: one row, room for a full graph
-  CHECK(lv_area_get_height(&b) < lv_area_get_height(&a));
-  CHECK(lv_area_get_height(&b) % theme::kTileAlign == 0);
+  // The mock-up's numbers: 192 and 128 under a climate pin's two readings.
+  CHECK(lv_area_get_height(&a) == 192);
+  CHECK(lv_area_get_height(&b) == 128);
+  CHECK(lv_area_get_width(&b) == 328);
   CHECK(b.y1 % theme::kTileAlign == 0);
   CHECK(b.x1 == a.x1);
   CHECK(b.y1 > coords(w.overlay_history_start).y2);
-  CHECK((b.y2 <= card.y2 - 16));
+  CHECK((b.y2 <= card.y2 - 12));
   CHECK(text(w.overlay_history_title) == "Temperature, 7 days");
-  CHECK(text(w.overlay_history_range) == "low 11.5\xC2\xB0  high 41.5\xC2\xB0");
+  CHECK(text(w.overlay_history_range) == "low 11.5\xC2\xB0   high 41.5\xC2\xB0");
   CHECK(text(w.overlay_history_now) == "now 21.5\xC2\xB0");
   CHECK(text(w.overlay_history2_title) == "Humidity");
-  CHECK(text(w.overlay_history2_range) == "low 40%  high 70%  now 50%");
+  CHECK(text(w.overlay_history2_range) == "low 40%   high 70%");  // no room for "now" here
   CHECK(text(w.overlay_history_scale_hi) == "25.0\xC2\xB0");
   CHECK(text(w.overlay_history_scale_lo) == "18.0\xC2\xB0");
-  CHECK(text(w.overlay_history2_scale_hi) == "70%");
-  CHECK(text(w.overlay_history2_scale_lo) == "30%");
-  CHECK(coords(w.overlay_history2_scale_lo).y1 > coords(w.overlay_history2_scale_hi).y2);
-  // Six stats take two rows: the main graph gives way, still taller than the second.
+  // The second graph has no scale values in the sidebar: its range line says low and high.
+  CHECK(hidden(w.overlay_history2_scale_hi));
+  CHECK(hidden(w.overlay_history2_scale_lo));
+  // More readings take more rows: the main graph gives way, still taller than the second.
   rig.show(climate_overlay_vm(rig.config, 6));
   lv_obj_update_layout(rig.display.screen());
   const lv_area_t a2 = coords(w.overlay_sparkline);
+  const lv_area_t b2 = coords(w.overlay_sparkline2);
   CHECK(lv_area_get_height(&a2) < lv_area_get_height(&a));
-  CHECK(lv_area_get_height(&a2) > lv_area_get_height(&b));
+  CHECK(lv_area_get_height(&a2) > lv_area_get_height(&b2));
   CHECK(a2.y1 % theme::kTileAlign == 0);
+  CHECK((b2.y2 <= card.y2 - 12));
   // A pin with temperature only: one graph, no second title.
   ViewModel one = climate_overlay_vm(rig.config, 3);
   one.overlay_history[1] = HistoryView{};
@@ -3435,9 +3484,8 @@ TEST_CASE("a graph the memory port refuses says so instead of claiming no histor
   struct Refusing final : BulkMemory {
     bool refuse = false;
     void* allocate(std::size_t bytes, std::size_t align) override {
-      return refuse && bytes >= Screen::sparkline_columns() * 2U
-                 ? nullptr
-                 : system_bulk_memory().allocate(bytes, align);
+      return refuse && bytes >= kSidebarColumns * 2U ? nullptr
+                                                     : system_bulk_memory().allocate(bytes, align);
     }
     void deallocate(void* p, std::size_t bytes) override {
       system_bulk_memory().deallocate(p, bytes);
@@ -3464,13 +3512,13 @@ TEST_CASE("weekday letters sit in the middle of the day they name") {
   lv_obj_update_layout(rig.display.screen());
   const auto& w = rig.w();
   const lv_area_t a = coords(w.overlay_sparkline);
-  // Ticks every 80 columns from 30: Tuesday runs from column 110 to 190.
+  // Ticks every 44 columns from 20: Tuesday runs from column 64 to 108.
   lv_obj_t* tue = w.overlay_history_days[1];
   REQUIRE_FALSE(hidden(tue));
   const lv_area_t l = coords(tue);
   const int centre = (l.x1 + l.x2 + 1) / 2 - (a.x1 + 8);
-  CHECK(centre >= 148);
-  CHECK(centre <= 152);
+  CHECK(centre >= 84);
+  CHECK(centre <= 88);
 }
 
 TEST_CASE("a graph with history, then a pin without: no text of the first is left showing") {
@@ -3479,7 +3527,7 @@ TEST_CASE("a graph with history, then a pin without: no text of the first is lef
   Rig rig;
   rig.show(plant_overlay_vm(rig.config, true));
   const auto& w = rig.w();
-  REQUIRE(text(w.overlay_history_range) == "low 40%  high 70%");
+  REQUIRE(text(w.overlay_history_range) == "low 40%   high 70%");
   std::size_t letters = 0;
   for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
   REQUIRE(letters > 0);
@@ -3497,7 +3545,7 @@ TEST_CASE("a graph with history, then a pin without: no text of the first is lef
   for (lv_obj_t* d : w.overlay_history_days) CHECK(hidden(d));
   // And back: the plant's graph and its labels return in full.
   rig.show(plant_overlay_vm(rig.config, true));
-  CHECK(text(w.overlay_history_range) == "low 40%  high 70%");
+  CHECK(text(w.overlay_history_range) == "low 40%   high 70%");
   letters = 0;
   for (lv_obj_t* d : w.overlay_history_days) letters += hidden(d) ? 0U : 1U;
   CHECK(letters > 0);

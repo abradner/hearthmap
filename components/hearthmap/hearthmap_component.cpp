@@ -521,9 +521,10 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
   // R8: confirmed while the HA connection that subscribed to states is up; aging otherwise.
   hearthmap_device::restamp(this->readings_, connected, now);
   hm::HistorySource history;
-  if (this->history_storage_ != nullptr) {
+  if (this->history_storage_ != nullptr && this->screen_ != nullptr) {
     history.history = &this->history_;
-    history.columns = hm::ui::Screen::sparkline_columns();
+    // The graphs' columns in this config's detail placement (D-083).
+    history.columns = this->screen_->history_columns();
     // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
     history.utc_offset_seconds = ESPTime::timezone_offset();
   }

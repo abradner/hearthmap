@@ -2124,3 +2124,32 @@ heat image of another width is another bake, D-055); `auto` judged on height too
 layout fits any landscape canvas wide enough). **Would change if:** the panel gains a portrait
 layout with a HUD row below the map (then `auto` needs a second rule), or the owner wants the
 detail and the thirsty list side by side.
+**The panel (issue 49, step 2).** One content builder in the Screen, laid out by
+`layout_detail()` (`ui_lvgl/include/hearthmap/ui/detail_layout.h`, pure numbers: placement,
+canvas size and the pin's shape in, boxes out), so every size can be tested without LVGL.
+**Proposal, no convention existed:** a layout of a panel is a pure function returning boxes,
+applied to widgets built once; the widgets never compute a position. The sidebar is the mock-up's
+(a 344 x 720 card at 928, 72 on the 1280 x 800 panel): back pill with the HUD's count, a 96 px
+disc, readings one to a row (three side by side do not fit 312 px), the main graph 328 px wide
+(312 columns) and as tall as the rows leave (a plant's 232 px; a climate pin's 192 and 128), its
+scale values inside the plot, none on the second graph. While it is open the thirsty list is
+hidden; it is rewritten when the panel closes. **Departures from the mock-up, each for a stated
+reason:** the card is square with its stroke as four fills (D-056's cost, not its rounded 12 px
+corner); "Soil moisture" shortens to "Moisture" when the verdict beside it is long ("40%  water
+soon" and the label do not both fit 312 px at the approved sizes); a range sharing its title's
+line shortens to "19.6° to 22.8°" when both would not fit ("Temperature" with "low 19.6°   high
+22.8°" in 312 px). **Icons:** "‹" and "×" are drawn lines (a draw callback), not glyphs: the
+panel's fonts are made by ESPHome from the glyphs a build names and the host's are Montserrat, so
+a glyph would show on one and not the other; drawn, both draw the same pixels, which the goldens
+compare. **Photos:** the 96 px disc is an area-averaged copy of the 128 px photo the build
+already generates, cut round once per photo (the panel cannot scale RGB565, D-039), so the
+codegen's photo sizes are unchanged. **Graph columns:** `Screen::history_columns()` (an instance
+method now: it depends on the placement) is the plot's width capped at a week's 336 buckets; a
+wider plot (the takeover's) spreads the 336 columns and joins them straight (`graph_column_x()`),
+where asking core for 728 columns would repeat buckets into stairs. **Measured on the host**
+(`host/tests/present_table_test.cpp` "sidebar: open beside pulsing rings...", `plant_rows()`,
+soil, sprites at /1, 18 rings in 90 pieces): steady with the sidebar open, 0 refreshes, 0 px
+invalidated, 0 checks, 0 admissions, 0 restarts, 0 frozen, pushes at the rate due (1,733 and
+1,642 a second for 1,636 frames due); opening it from a HUD row 1 refresh of 248 kpx, switching
+pins 1 refresh of 103 kpx, a reading for the selected plant 1 refresh of 6.7 kpx, closing 1 of
+260 kpx, none of it on the map, no check or admission in any of them. Not measured on the panel.

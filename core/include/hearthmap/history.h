@@ -194,7 +194,7 @@ std::size_t seed_history(const Config& config, std::size_t pin_index, Role role,
                          Timestamp start, std::uint32_t span_seconds, double raw, History& history);
 
 /// What build_view_model() needs to fill ViewModel::overlay_history: the series, how many
-/// columns the UI's graphs have (ui_lvgl's Screen::sparkline_columns()), and the offset of local
+/// columns the UI's graphs have (ui_lvgl's Screen::history_columns()), and the offset of local
 /// time from UTC, for the day ticks. No series or 0 columns: the overlay has no history.
 struct HistorySource {
   const History* history = nullptr;

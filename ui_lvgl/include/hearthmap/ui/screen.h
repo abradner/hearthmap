@@ -147,12 +147,23 @@ struct ScreenWidgets {
   std::vector<lv_obj_t*> hud_room;
   std::vector<lv_obj_t*> hud_percent;
   lv_obj_t* hud_more = nullptr;
-  /// The overlay: hidden when no pin is open. Card-sized and drawing nothing itself; its click
-  /// area reaches past every screen edge, so it takes every tap outside the card (D-052).
+  /// The selected pin's detail panel (D-083; "overlay" in the names below is its old name), in
+  /// the placement the config resolves to (detail_placement()): hidden while nothing is
+  /// selected. `detail` is what is shown and hidden: the card itself (the sidebar), or, for a
+  /// takeover config until the takeover fills the canvas, the scrim around a floating card.
+  lv_obj_t* detail = nullptr;
+  /// The floating card's scrim (takeover configs only, for now): card-sized and drawing nothing
+  /// itself; its click area reaches past every screen edge, so it takes every tap outside the
+  /// card (D-052). nullptr in the sidebar.
   lv_obj_t* scrim = nullptr;
-  lv_obj_t* overlay_card = nullptr;
+  lv_obj_t* overlay_card = nullptr;  ///< the panel's opaque card
+  /// The sidebar's back pill ("‹  Thirsty plants" and the count): sends Touch::detail_close().
+  lv_obj_t* detail_close = nullptr;
+  lv_obj_t* detail_count = nullptr;  ///< the back pill's count; empty when nothing is thirsty
   lv_obj_t* overlay_title = nullptr;
+  /// The room; in a takeover form the room and the seen time ("Kitchen   seen 5 min ago").
   lv_obj_t* overlay_subtitle = nullptr;
+  lv_obj_t* overlay_seen = nullptr;    ///< the sidebar's seen time, a line of its own
   lv_obj_t* overlay_thirst = nullptr;  ///< Thirst row container (plant and soil pins only).
   lv_obj_t* overlay_verdict = nullptr;
   lv_obj_t* overlay_happy = nullptr;
@@ -198,9 +209,10 @@ class Screen {
   /// Show `vm`. Only widgets whose shown state differs from the previous call are touched.
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now,
               const SourceStatus& status);
-  /// The graphs' plot width in pixels: pass it as HistorySource::columns, so core reduces each
-  /// series to one value per pixel column (D-081).
-  static std::size_t sparkline_columns();
+  /// The columns to ask core for, HistorySource::columns: the graphs' plot width in pixels in
+  /// this config's detail placement (312 in the sidebar), at most a week's 336 buckets, which a
+  /// wider plot spreads without stairs (D-081, D-083).
+  std::size_t history_columns() const;
 
   /// update() with the host's SourceStatus (all false).
   void update(const ViewModel& vm, const HeaderText& header, Timestamp now) {

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "hearthmap/geometry.h"
+#include "hearthmap/ui/detail_layout.h"
 #include "hearthmap/ui/format.h"
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
@@ -55,33 +56,29 @@ constexpr int kHudBottomMargin = 12;
 constexpr int kBadgeH = 25;
 constexpr int kHudDiscRadius = 26;
 constexpr int kHudTitleHeight = 40;
-constexpr int kOverlayW = 660;
-constexpr int kOverlayH = 600;
-constexpr int kOverlayPad = 32;
+// The detail panel (D-083): positions come from layout_detail() (detail_layout.h).
+/// The photo every detail disc is cut from: the largest disc (the wide takeover's 128 px), which
+/// the build generates (the codegen's PHOTO_SIZES); a smaller disc is a scaled copy made once
+/// per photo, since the panel cannot scale an RGB565 image (D-039).
 constexpr int kOverlayDiscRadius = 64;
-constexpr int kOverlayInnerW = kOverlayW - 2 * kOverlayPad;
-// Round 2 (D-081): the header starts 24 px down and the rows are tighter, so the history graph
-// gets the room. Card-relative rows: thirst row (pot pins), then stats, then the graphs.
-constexpr int kOverlayTop = 24;
-constexpr int kThirstY = kOverlayTop + 2 * kOverlayDiscRadius + 12;  // 164
-constexpr int kThirstH = 80;
-constexpr int kStatRowH = 58;
-constexpr int kStatsPotY = kThirstY + kThirstH + 10;  // 254
-constexpr int kStatsPlainY = kThirstY;                // 164
-constexpr int kGraphTitleH = 28;    // title line (20 px text) and the gap under it
-constexpr int kGraphAxisH = 30;     // the time axis' labels under the main graph, and a gap
-constexpr int kGraph2TitleY = 486;  // the second graph's title line, card-relative
-constexpr int kOverlayBottomPad = 24;
-constexpr int kHintGap = 10;  // card bottom to the "tap outside" hint
-constexpr int kBarH = 18;
-constexpr int kStatColumns = 3;
 constexpr std::size_t kMaxStats = 6;
+// Until the takeover is laid out over the whole canvas, a takeover config shows the panel in a
+// card of this size at the canvas' centre, inside a scrim (the old floating card, D-052).
+constexpr int kFloatW = 660;
+constexpr int kFloatH = 600;
+constexpr int kHintGap = 10;  // card bottom to the "tap outside" hint
 
-// `v` rounded up to a multiple of theme::kTileAlign (negative values too).
-std::int32_t align_up(std::int32_t v) {
-  const std::int32_t a = theme::kTileAlign;
-  const std::int32_t m = ((v % a) + a) % a;
-  return m == 0 ? v : v + a - m;
+// The detail's layout for `shape` on this config's canvas (D-083). A takeover config, for now,
+// lays the panel out in the floating card's size at the canvas' centre, on the 8 px grid.
+DetailLayout layout_for(const Config& c, const DetailShape& shape) {
+  if (detail_placement(c) == DetailPlacement::Sidebar) {
+    return layout_detail(DetailPlacement::Sidebar, c.canvas.width, c.canvas.height, shape);
+  }
+  DetailLayout l = layout_detail(DetailPlacement::Takeover, kFloatW, kFloatH, shape);
+  const int a = theme::kTileAlign;
+  l.card.x = (c.canvas.width - kFloatW) / 2 / a * a;
+  l.card.y = (c.canvas.height - kFloatH) / 2 / a * a;
+  return l;
 }
 
 lv_color_t hex(std::uint32_t c) {
@@ -184,6 +181,30 @@ void badge_draw_cb(lv_event_t* e) {
   lv_draw_triangle(layer, &d);
 }
 
+// The detail's two icons, drawn rather than taken from a font: the panel's fonts are made by
+// ESPHome from the glyphs a build asks for and the host's are LVGL's Montserrat, so a "‹" or "×"
+// glyph would exist on one and not the other. Drawn, both draw the same lines (D-083).
+// The back chevron: an open "<" in the object's area, its stroke kTextPrimary.
+void chevron_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = lv_event_get_current_target_obj(e);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  lv_draw_line_dsc_t d;
+  lv_draw_line_dsc_init(&d);
+  d.color = lv_color_hex(theme::kTextPrimary);
+  d.opa = LV_OPA_COVER;
+  d.width = 3;
+  d.round_start = 1;
+  d.round_end = 1;
+  const std::int32_t mid = (a.y1 + a.y2) / 2;
+  const std::int32_t half = (a.y2 - a.y1) / 2;
+  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y1 + 2};
+  d.p2 = lv_point_precise_t{a.x1 + 2, mid};
+  lv_draw_line(lv_event_get_layer(e), &d);
+  d.p1 = lv_point_precise_t{a.x1 + 2 + half, a.y2 - 2};
+  lv_draw_line(lv_event_get_layer(e), &d);
+}
+
 // ---- what each widget shows, for diffing ----------------------------------------------------
 
 struct PinLook {
@@ -231,7 +252,9 @@ struct OverlayLook {
   bool open = false;
   std::size_t pin = 0;
   std::string title;
-  std::string subtitle;
+  std::string room;
+  std::string seen;         ///< empty: no seen time (re-stamped readings, D-046)
+  std::size_t thirsty = 0;  ///< the back pill's count (the HUD's, D-083)
   bool pot = false;
   bool stale = false;
   int ring_permille = -1;
@@ -242,15 +265,15 @@ struct OverlayLook {
   int happy_hi = -1;
   std::vector<StatLook> stats;
   bool operator==(const OverlayLook& o) const {
-    return open == o.open && pin == o.pin && title == o.title && subtitle == o.subtitle &&
-           pot == o.pot && stale == o.stale && ring_permille == o.ring_permille &&
-           status_colour == o.status_colour && verdict == o.verdict &&
-           bar_permille == o.bar_permille && happy_lo == o.happy_lo && happy_hi == o.happy_hi &&
-           stats == o.stats;
+    return open == o.open && pin == o.pin && title == o.title && room == o.room && seen == o.seen &&
+           thirsty == o.thirsty && pot == o.pot && stale == o.stale &&
+           ring_permille == o.ring_permille && status_colour == o.status_colour &&
+           verdict == o.verdict && bar_permille == o.bar_permille && happy_lo == o.happy_lo &&
+           happy_hi == o.happy_hi && stats == o.stats;
   }
 };
 
-// A plant disc with its moisture ring: used on the map, in HUD cards and in the overlay.
+// A plant disc with its moisture ring: used on the map, in HUD cards and in the detail.
 struct Disc {
   lv_obj_t* holder = nullptr;  // 2r x 2r
   lv_obj_t* face = nullptr;    // the clipped circle
@@ -300,8 +323,16 @@ struct Screen::Impl {
   LeafImage pin_leaf_stale{30, theme::kLeafStale};
   LeafImage hud_leaf{36, theme::kLeaf};
   LeafImage hud_leaf_stale{36, theme::kLeafStale};
-  LeafImage overlay_leaf{88, theme::kLeaf};
-  LeafImage overlay_leaf_stale{88, theme::kLeafStale};
+  // The detail (D-083): where it goes, fixed by the config, and its layout for the pin shown.
+  DetailPlacement placement = detail_placement(config);
+  /// A takeover config, until the takeover is laid out over the whole canvas: the panel in a
+  /// floating card inside a scrim (the old overlay, D-052).
+  bool floating = placement == DetailPlacement::Takeover;
+  DetailLayout layout = layout_for(config, DetailShape{true, 3, false});
+  std::optional<DetailShape> placed_shape;
+  // The placeholder leaf at the detail disc's size: the 128 px disc's 88 px leaf, scaled.
+  LeafImage overlay_leaf{layout.disc.w * 88 / 128, theme::kLeaf};
+  LeafImage overlay_leaf_stale{layout.disc.w * 88 / 128, theme::kLeafStale};
 
   std::vector<std::vector<lv_point_precise_t>> room_points;
   BulkPtr<detail::PulseLayer> pulses;  // bulk storage, like everything sized by pixels (D-064)
@@ -316,8 +347,8 @@ struct Screen::Impl {
   /// from it. show_due_frames() admits nothing once the map is elsewhere (the parent moved).
   lv_point_t map_at_build{};
   bool own_invalidation = false;  ///< inside invalidate_own(): it revokes and thaws nothing
-  /// The overlay was open at the last show_due_frames(): its opening and closing are seen there.
-  bool overlay_was_open = false;
+  /// The detail was shown at the last show_due_frames(): its opening and closing are seen there.
+  bool detail_was_open = false;
 
   /// Has LVGL draw a piece's own image, without that invalidation revoking or thawing anything:
   /// it lies inside that piece, which no other piece shares, and a frozen or refused piece must
@@ -329,16 +360,16 @@ struct Screen::Impl {
     own_invalidation = false;
   }
 
-  /// The overlay's opening and closing, seen by show_due_frames() (D-082, "Covered pieces").
-  /// Opening: every piece it touches is revoked, admitted or refused, so its next frame freezes
-  /// it (its own invalidation revokes only what meets the scrim's box; its hint pill's draw
-  /// margin may reach past that). Closing: every frozen piece thaws (the same margin may lie
-  /// past the closing invalidation), so its next frame is checked and admitted at the frame
-  /// the clock says.
-  void follow_overlay(PresentTable& table) {
-    const bool open = w.scrim != nullptr && !lv_obj_is_hidden(w.scrim);
-    if (open == overlay_was_open) return;
-    overlay_was_open = open;
+  /// The detail's opening and closing, seen by show_due_frames() (D-082, "Covered pieces"; the
+  /// freeze rule, kept as the safety net for anything of the detail's that reaches a pulse
+  /// piece). Opening: every piece its tree touches is revoked, admitted or refused, so its next
+  /// frame freezes it (its own invalidation revokes only what meets its box; a draw margin may
+  /// reach past that). Closing: every frozen piece thaws, so its next frame is checked and
+  /// admitted at the frame the clock says. A sidebar lies beside the map and touches no piece.
+  void follow_detail(PresentTable& table) {
+    const bool open = w.detail != nullptr && !lv_obj_is_hidden(w.detail);
+    if (open == detail_was_open) return;
+    detail_was_open = open;
     if (!open) {
       table.thaw_frozen();
       return;
@@ -346,7 +377,7 @@ struct Screen::Impl {
     for (std::size_t s = 0; s < table.slots(); ++s) {
       PlanRect r;
       if (!table.watched(s, &r) || table.frozen(s)) continue;
-      if (reaches_into(w.scrim, lv_area_t{r.x, r.y, r.x + r.w - 1, r.y + r.h - 1})) {
+      if (reaches_into(w.detail, lv_area_t{r.x, r.y, r.x + r.w - 1, r.y + r.h - 1})) {
         table.revoke(s);
       }
     }
@@ -399,6 +430,7 @@ struct Screen::Impl {
     const char* none_text = nullptr;
     std::optional<std::string> title_text;
     std::optional<std::string> range_text;
+    bool range_own_line = false;  ///< the range has a line of its own (else: right on the title's)
     std::optional<bool> visible;  ///< title shown at all
   };
   Graph graph_a;
@@ -411,8 +443,15 @@ struct Screen::Impl {
   std::array<std::uint8_t, kHistoryMaxDayTicks> day_wd{};
   std::optional<bool> axis_shown;
   std::optional<std::tuple<bool, int, bool>> graph_layout;  ///< (pot, stat rows, second shown)
-  int card_y = 0;  ///< the card's top in canvas coordinates
+  /// The card's top-left in canvas coordinates (the graphs' 8 px grid is the canvas').
+  int card_y = 0;
   int card_x = 0;
+  lv_obj_t* detail_label = nullptr;  ///< the back pill's "Thirsty plants"
+  lv_obj_t* thirst_track = nullptr;
+  lv_obj_t* thirst_label = nullptr;  ///< "Soil moisture", or "Moisture" beside a long verdict
+  int graph_w = 0;        ///< both graph images' width (the layout's, the same in every shape)
+  int graph_columns = 0;  ///< the columns asked of core (HistorySource::columns)
+  lv_obj_t* detail_divider = nullptr;
   lv_obj_t* tabs_box = nullptr;
   lv_obj_t* hud_title = nullptr;
 
@@ -458,6 +497,13 @@ struct Screen::Impl {
     if (deps.sink != nullptr) deps.sink->on_ui_event(e);
   }
 
+  /// What a touch becomes is core's decision (route_touch(), D-013 as amended by D-083): the
+  /// widgets only say what was touched, and whether the detail is open is what was last shown.
+  void touched(const Touch& t) const {
+    const bool open = overlay_look.has_value() && overlay_look->open;
+    if (const std::optional<UiEvent> e = route_touch(placement, open, t)) send(*e);
+  }
+
   static Impl* self(lv_event_t* e) { return static_cast<Impl*>(lv_event_get_user_data(e)); }
 
   static void on_map_click(lv_event_t* e) {
@@ -470,8 +516,7 @@ struct Screen::Impl {
     lv_obj_get_coords(self(e)->w.root, &root);
     p.x -= root.x1;
     p.y -= root.y1;
-    self(e)->send(
-        UiEvent::tap_map(CanvasPoint{static_cast<double>(p.x), static_cast<double>(p.y)}));
+    self(e)->touched(Touch::map(CanvasPoint{static_cast<double>(p.x), static_cast<double>(p.y)}));
   }
 
   // A press on a pin is acknowledged at once by a ring around it (D-056), drawn in the next
@@ -506,7 +551,7 @@ struct Screen::Impl {
     auto* obj = lv_event_get_current_target_obj(e);
     const auto layer =
         static_cast<Layer>(reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(obj)));
-    self(e)->send(UiEvent::select_layer(layer));
+    self(e)->touched(Touch::layer_tab(layer));
   }
 
   static void on_hud_click(lv_event_t* e) {
@@ -514,11 +559,15 @@ struct Screen::Impl {
     auto* obj = lv_event_get_current_target_obj(e);
     const auto i = reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(obj));
     if (i < s->hud_pin_ids.size() && !s->hud_pin_ids[i].empty()) {
-      s->send(UiEvent::tap_hud_item(s->hud_pin_ids[i]));
+      s->touched(Touch::hud_row(s->hud_pin_ids[i]));
     }
   }
 
-  static void on_scrim_click(lv_event_t* e) { self(e)->send(UiEvent::close_detail()); }
+  // The floating card's scrim: a tap anywhere outside the card closes it (D-052; until the
+  // takeover fills the canvas, D-083).
+  static void on_scrim_click(lv_event_t* e) { self(e)->touched(Touch::detail_close()); }
+  static void on_detail_close_click(lv_event_t* e) { self(e)->touched(Touch::detail_close()); }
+  static void on_detail_body_click(lv_event_t* e) { self(e)->touched(Touch::detail_body()); }
 
   // ---- construction ---------------------------------------------------------------------------
 
@@ -857,12 +906,13 @@ struct Screen::Impl {
     if (bake) bake->hide_too(press_marker);
   }
 
-  /// The overlay disc's photo cut round over the card colour, once per photo (D-056), so the
-  /// disc needs no clipping mask; nullptr when the photo is not a 128 px RGB565 image.
-  const lv_image_dsc_t* rounded_overlay_photo(const Pin& pin, const lv_image_dsc_t* photo) {
-    const int d = 2 * kOverlayDiscRadius;
+  /// The detail disc's photo at `d` px, cut round over the card colour, once per photo (D-056),
+  /// so the disc needs no clipping mask; nullptr when the photo is not a square RGB565 image of
+  /// at least `d` px. A smaller disc than the photo (the sidebar's 96 px from the 128 px photo)
+  /// is an area-averaged copy, since the panel cannot scale an RGB565 image (D-039, D-083).
+  const lv_image_dsc_t* rounded_overlay_photo(const Pin& pin, const lv_image_dsc_t* photo, int d) {
     if (photo == nullptr || !pin.photo.has_value() || photo->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        static_cast<int>(photo->header.w) != d || static_cast<int>(photo->header.h) != d ||
+        photo->header.w != photo->header.h || static_cast<int>(photo->header.w) < d || d <= 0 ||
         photo->data == nullptr)
       return nullptr;
     auto it = round_photos.find(*pin.photo);
@@ -873,16 +923,37 @@ struct Screen::Impl {
     if (!round || !round->px.resize(static_cast<std::size_t>(d) * static_cast<std::size_t>(d)))
       return nullptr;
     const auto* src = reinterpret_cast<const std::uint16_t*>(photo->data);
+    const int sw = static_cast<int>(photo->header.w);
+    const std::size_t stride =
+        photo->header.stride != 0 ? photo->header.stride / 2U : static_cast<std::size_t>(sw);
     const std::uint16_t card = rgb565(theme::kCard);
-    const float rr = static_cast<float>(kOverlayDiscRadius);
+    const float rr = static_cast<float>(d) / 2.0f;
     for (int y = 0; y < d; ++y) {
+      const int sy0 = y * sw / d;
+      const int sy1 = std::max(sy0 + 1, (y + 1) * sw / d);
       for (int x = 0; x < d; ++x) {
+        const int sx0 = x * sw / d;
+        const int sx1 = std::max(sx0 + 1, (x + 1) * sw / d);
+        // The mean of the source pixels under this one, per channel (exact at 1:1).
+        std::uint32_t r = 0, g = 0, b = 0, n = 0;
+        for (int sy = sy0; sy < sy1; ++sy) {
+          for (int sx = sx0; sx < sx1; ++sx) {
+            const std::uint16_t p =
+                src[static_cast<std::size_t>(sy) * stride + static_cast<std::size_t>(sx)];
+            r += (p >> 11U) & 0x1FU;
+            g += (p >> 5U) & 0x3FU;
+            b += p & 0x1FU;
+            ++n;
+          }
+        }
+        const auto mean = static_cast<std::uint16_t>((((r + n / 2) / n) << 11U) |
+                                                     (((g + n / 2) / n) << 5U) | ((b + n / 2) / n));
         const float dx = static_cast<float>(x) + 0.5f - rr;
         const float dy = static_cast<float>(y) + 0.5f - rr;
         const float cov = std::min(1.0f, std::max(0.0f, rr - std::sqrt(dx * dx + dy * dy) + 0.5f));
         const std::size_t i =
             static_cast<std::size_t>(y) * static_cast<std::size_t>(d) + static_cast<std::size_t>(x);
-        round->px[i] = blend565(card, src[i], static_cast<std::uint32_t>(cov * 255.0f + 0.5f));
+        round->px[i] = blend565(card, mean, static_cast<std::uint32_t>(cov * 255.0f + 0.5f));
       }
     }
     detail::fill_image_dsc(round->dsc, LV_COLOR_FORMAT_RGB565, static_cast<std::uint32_t>(d),
@@ -1168,128 +1239,200 @@ struct Screen::Impl {
     lv_obj_set_pos(w.hud_more, theme::kHudX + 4, start + n * (theme::kHudCardHeight + gap) + 2);
   }
 
+  // ---- the detail panel (D-083) ----------------------------------------------------------------
+
+  /// One content builder for both placements: the card and everything in it, built once; its
+  /// rows are placed by place_detail() from layout_detail() for the pin shown.
   void build_overlay() {
     const Fonts& f = deps.fonts;
-    // The scrim draws nothing and is only as big as the card and its hint, so opening and
-    // closing the overlay repaint that area, not the whole screen (D-052). Its click area is
-    // extended past every screen edge, so a tap anywhere outside the card still lands on it.
-    const std::int32_t hint_h = static_cast<std::int32_t>(lv_font_get_line_height(f.px20)) + 4;
-    w.scrim = make_box(w.root);
-    lv_obj_set_pos(w.scrim, (config.canvas.width - kOverlayW) / 2,
-                   (config.canvas.height - kOverlayH) / 2);
-    lv_obj_set_size(w.scrim, kOverlayW, kOverlayH + kHintGap + hint_h);
-    lv_obj_set_clickable(w.scrim, true);
-    lv_obj_set_ext_click_area(w.scrim, std::max(config.canvas.width, config.canvas.height));
-    lv_obj_add_event_cb(w.scrim, on_scrim_click, LV_EVENT_CLICKED, this);
-    lv_obj_set_hidden(w.scrim, true);
-
-    lv_obj_t* card = make_box(w.scrim);
+    lv_obj_t* parent = w.root;
+    if (floating) {
+      // The old floating card, until the takeover is laid out over the whole canvas: the scrim
+      // draws nothing and is only as big as the card and its hint, so opening and closing
+      // repaint that area (D-052). Its click area is extended past every screen edge, so a tap
+      // anywhere outside the card still lands on it.
+      const std::int32_t hint_h = static_cast<std::int32_t>(lv_font_get_line_height(f.px20)) + 4;
+      w.scrim = make_box(w.root);
+      lv_obj_set_pos(w.scrim, layout.card.x, layout.card.y);
+      lv_obj_set_size(w.scrim, layout.card.w, layout.card.h + kHintGap + hint_h);
+      lv_obj_set_clickable(w.scrim, true);
+      lv_obj_set_ext_click_area(w.scrim, std::max(config.canvas.width, config.canvas.height));
+      lv_obj_add_event_cb(w.scrim, on_scrim_click, LV_EVENT_CLICKED, this);
+      lv_obj_set_hidden(w.scrim, true);
+      parent = w.scrim;
+    }
+    card_x = layout.card.x;
+    card_y = layout.card.y;
+    lv_obj_t* card = make_box(parent);
     w.overlay_card = card;
-    lv_obj_set_size(card, kOverlayW, kOverlayH);
-    lv_obj_set_pos(card, 0, 0);
+    w.detail = floating ? w.scrim : card;
+    lv_obj_set_size(card, layout.card.w, layout.card.h);
+    if (floating) {
+      lv_obj_set_pos(card, 0, 0);
+    } else {
+      lv_obj_set_pos(card, layout.card.x, layout.card.y);
+      lv_obj_set_hidden(card, true);
+    }
     // Square, opaque, its 2 px stroke as four thin fills (D-056): a rounded corner and a border
     // are masked shapes LVGL draws at about 1 us per pixel of the card's area on the panel.
     lv_obj_set_style_bg_color(card, hex(theme::kCard), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    for (const lv_area_t& edge : {lv_area_t{0, 0, kOverlayW - 1, 1},
-                                  lv_area_t{0, kOverlayH - 2, kOverlayW - 1, kOverlayH - 1},
-                                  lv_area_t{0, 0, 1, kOverlayH - 1},
-                                  lv_area_t{kOverlayW - 2, 0, kOverlayW - 1, kOverlayH - 1}}) {
+    const int cw = layout.card.w;
+    const int ch = layout.card.h;
+    for (const lv_area_t& edge :
+         {lv_area_t{0, 0, cw - 1, 1}, lv_area_t{0, ch - 2, cw - 1, ch - 1},
+          lv_area_t{0, 0, 1, ch - 1}, lv_area_t{cw - 2, 0, cw - 1, ch - 1}}) {
       lv_obj_t* line = make_box(card);
       lv_obj_set_pos(line, edge.x1, edge.y1);
       lv_obj_set_size(line, lv_area_get_width(&edge), lv_area_get_height(&edge));
       lv_obj_set_style_bg_color(line, hex(theme::kCardStroke), 0);
       lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
     }
-    // Clickable with no handler: a tap on the card is absorbed (sends nothing).
+    // A tap on the card that is not its close control sends nothing (route_touch()).
     lv_obj_set_clickable(card, true);
+    lv_obj_add_event_cb(card, on_detail_body_click, LV_EVENT_CLICKED, this);
 
-    // With no dimmed backdrop the hint sits on the map: an opaque pill keeps it readable.
-    lv_obj_t* hint = make_label(w.scrim, f.px20, theme::kTextSecondary);
-    lv_label_set_text(hint, "Tap outside to close");
-    lv_obj_set_style_bg_color(hint, hex(theme::kBackground), 0);
-    lv_obj_set_style_bg_opa(hint, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(hint, 6, 0);
-    lv_obj_set_style_pad_hor(hint, 10, 0);
-    lv_obj_set_style_pad_ver(hint, 2, 0);
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, kOverlayH + kHintGap);
+    if (floating) {
+      // With no dimmed backdrop the hint sits on the map: an opaque pill keeps it readable.
+      lv_obj_t* hint = make_label(w.scrim, f.px20, theme::kTextSecondary);
+      lv_label_set_text(hint, "Tap outside to close");
+      lv_obj_set_style_bg_color(hint, hex(theme::kBackground), 0);
+      lv_obj_set_style_bg_opa(hint, LV_OPA_COVER, 0);
+      lv_obj_set_style_radius(hint, 6, 0);
+      lv_obj_set_style_pad_hor(hint, 10, 0);
+      lv_obj_set_style_pad_ver(hint, 2, 0);
+      lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, layout.card.h + kHintGap);
+    } else if (layout.form == DetailForm::Sidebar) {
+      // The back pill: "‹  Thirsty plants" and the count, a drawn chevron (no font has one on
+      // both the host and the panel).
+      lv_obj_t* pill = make_box(card);
+      w.detail_close = pill;
+      lv_obj_set_pos(pill, layout.close.x, layout.close.y);
+      lv_obj_set_size(pill, layout.close.w, layout.close.h);
+      lv_obj_set_style_radius(pill, layout.close.h / 2, 0);
+      lv_obj_set_style_bg_color(pill, hex(theme::kTabInactive), 0);
+      lv_obj_set_style_bg_color(pill, hex(theme::kCardStroke), LV_STATE_PRESSED);
+      lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+      lv_obj_set_clickable(pill, true);
+      lv_obj_add_event_cb(pill, on_detail_close_click, LV_EVENT_CLICKED, this);
+      lv_obj_t* chevron = make_box(pill);
+      lv_obj_set_pos(chevron, 18, (layout.close.h - 18) / 2);
+      lv_obj_set_size(chevron, 13, 18);
+      lv_obj_add_event_cb(chevron, chevron_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+      detail_label = make_label(pill, f.px22, theme::kTextPrimary);
+      lv_label_set_text(detail_label, "Thirsty plants");
+      lv_obj_set_pos(detail_label, 42, (layout.close.h - lv_font_get_line_height(f.px22)) / 2);
+      w.detail_count = make_label(pill, f.px22, theme::kDanger);
+      lv_obj_set_width(w.detail_count, 60);
+      lv_obj_set_style_text_align(w.detail_count, LV_TEXT_ALIGN_RIGHT, 0);
+      lv_obj_set_pos(w.detail_count, layout.close.w - 20 - 60,
+                     (layout.close.h - lv_font_get_line_height(f.px22)) / 2);
+    }
 
-    // Header
-    // Text one size step below round 1 (D-081): title 30 (was 34), subtitle 20 (22), verdict 24
-    // (26), stat values 26 (30); 20 px stays the floor (fonts.h).
-    overlay_disc = make_disc(card, kOverlayDiscRadius, 8);
-    lv_obj_set_pos(overlay_disc.holder, kOverlayPad, kOverlayTop);
-    overlay_dot_face = make_circle(card, kOverlayDiscRadius, theme::kTabInactive);
-    lv_obj_set_pos(overlay_dot_face, kOverlayPad, kOverlayTop);
-    overlay_dot = make_circle(overlay_dot_face, 16, theme::kTextPrimary);
+    // Header: the disc (or a plain sensor's dot face), the title, the room and the seen time.
+    const int r = layout.disc.w / 2;
+    overlay_disc = make_disc(card, r, r >= 48 ? 7 : 6);
+    lv_obj_set_pos(overlay_disc.holder, layout.disc.x, layout.disc.y);
+    overlay_dot_face = make_circle(card, r, theme::kTabInactive);
+    lv_obj_set_pos(overlay_dot_face, layout.disc.x, layout.disc.y);
+    overlay_dot = make_circle(overlay_dot_face, r / 4, theme::kTextPrimary);
     lv_obj_center(overlay_dot);
-    const int text_x = kOverlayPad + 2 * kOverlayDiscRadius + 28;
-    w.overlay_title = make_label(card, f.px30, theme::kTextPrimary);
-    lv_obj_set_pos(w.overlay_title, text_x, kOverlayTop + 26);
-    single_line(w.overlay_title, kOverlayW - text_x - kOverlayPad, f.px30);
+    const lv_font_t* title_font = layout.title_px >= 34 ? f.px34 : f.px30;
+    w.overlay_title = make_label(card, title_font, theme::kTextPrimary);
+    lv_obj_set_pos(w.overlay_title, layout.title.x, layout.title.y);
+    single_line(w.overlay_title, layout.title.w, title_font);
     w.overlay_subtitle = make_label(card, f.px20, theme::kTextSecondary);
-    lv_obj_set_pos(w.overlay_subtitle, text_x, kOverlayTop + 68);
+    lv_obj_set_pos(w.overlay_subtitle, layout.room.x, layout.room.y);
+    single_line(w.overlay_subtitle, layout.room.w, f.px20);
+    w.overlay_seen = make_label(card, f.px20, theme::kTextMuted);
+    if (layout.seen.shown()) {
+      lv_obj_set_pos(w.overlay_seen, layout.seen.x, layout.seen.y);
+      single_line(w.overlay_seen, layout.seen.w, f.px20);
+    } else {
+      lv_obj_set_hidden(w.overlay_seen, true);
+    }
 
-    // Thirst row: label, verdict, bar, scale labels.
+    // The moisture block: label, verdict, bar, then dry / happy N to M% / wet.
     w.overlay_thirst = make_box(card);
     allow_overflow(w.overlay_thirst, 40);
-    lv_obj_set_pos(w.overlay_thirst, kOverlayPad, kThirstY);
-    lv_obj_set_size(w.overlay_thirst, kOverlayInnerW, kThirstH);
-    lv_obj_t* tlabel = make_label(w.overlay_thirst, f.px20, theme::kTextPrimary);
-    lv_label_set_text(tlabel, "Soil moisture");
-    lv_obj_set_pos(tlabel, 0, 2);
+    thirst_label = make_label(w.overlay_thirst, f.px20, theme::kTextPrimary);
+    lv_label_set_text_static(thirst_label, "Soil moisture");
+    lv_obj_set_pos(thirst_label, 0, 4);
     w.overlay_verdict = make_label(w.overlay_thirst, f.px24, theme::kTextPrimary);
     lv_obj_align(w.overlay_verdict, LV_ALIGN_TOP_RIGHT, 0, 0);
-    lv_obj_t* track = make_box(w.overlay_thirst);
-    lv_obj_set_pos(track, 0, 32);
-    lv_obj_set_size(track, kOverlayInnerW, kBarH);
-    lv_obj_set_style_radius(track, kBarH / 2, 0);
-    lv_obj_set_style_bg_color(track, hex(theme::kTrack), 0);
-    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_set_style_clip_corner(track, true, 0);
-    overlay_bar_happy = make_box(track);
+    thirst_track = make_box(w.overlay_thirst);
+    lv_obj_set_pos(thirst_track, 0, kDetailThirstBarY);
+    lv_obj_set_style_radius(thirst_track, kDetailThirstBarH / 2, 0);
+    lv_obj_set_style_bg_color(thirst_track, hex(theme::kTrack), 0);
+    lv_obj_set_style_bg_opa(thirst_track, LV_OPA_COVER, 0);
+    lv_obj_set_style_clip_corner(thirst_track, true, 0);
+    overlay_bar_happy = make_box(thirst_track);
     lv_obj_set_style_bg_color(overlay_bar_happy, hex(theme::kOk), 0);
     lv_obj_set_style_bg_opa(overlay_bar_happy, theme::kHappyRangeOpa, 0);
-    lv_obj_set_height(overlay_bar_happy, kBarH);
-    overlay_bar_fill = make_box(track);
-    lv_obj_set_style_radius(overlay_bar_fill, kBarH / 2, 0);
+    lv_obj_set_height(overlay_bar_happy, kDetailThirstBarH);
+    overlay_bar_fill = make_box(thirst_track);
+    lv_obj_set_style_radius(overlay_bar_fill, kDetailThirstBarH / 2, 0);
     lv_obj_set_style_bg_opa(overlay_bar_fill, LV_OPA_COVER, 0);
-    lv_obj_set_height(overlay_bar_fill, kBarH);
+    lv_obj_set_height(overlay_bar_fill, kDetailThirstBarH);
     lv_obj_t* dry = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
     lv_label_set_text(dry, "dry");
-    lv_obj_set_pos(dry, 0, 54);
+    lv_obj_set_pos(dry, 0, kDetailThirstLegendY);
     w.overlay_happy = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
-    lv_obj_align(w.overlay_happy, LV_ALIGN_TOP_MID, 0, 54);
+    lv_obj_align(w.overlay_happy, LV_ALIGN_TOP_MID, 0, kDetailThirstLegendY);
     lv_obj_t* wet = make_label(w.overlay_thirst, f.px20, theme::kTextSecondary);
     lv_label_set_text(wet, "wet");
-    lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, 54);
+    lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, kDetailThirstLegendY);
 
-    // Stats grid: up to two rows of three.
+    // The readings: up to six, placed by place_detail().
     overlay_stats = make_box(card);
-    lv_obj_set_size(overlay_stats, kOverlayInnerW, 2 * kStatRowH);
     for (std::size_t i = 0; i < kMaxStats; ++i) {
-      const int col = static_cast<int>(i) % kStatColumns;
-      const int row = static_cast<int>(i) / kStatColumns;
-      const int x = col * (kOverlayInnerW / kStatColumns);
-      const int y = row * kStatRowH;
       lv_obj_t* l = make_label(overlay_stats, f.px20, theme::kTextSecondary);
-      lv_obj_set_pos(l, x, y);
-      lv_obj_t* v = make_label(overlay_stats, f.px26, theme::kTextPrimary);
-      lv_obj_set_pos(v, x, y + 24);
+      lv_obj_t* v = make_label(overlay_stats, f.px22, theme::kTextPrimary);
       w.overlay_stat_label.push_back(l);
       w.overlay_stat_value.push_back(v);
     }
+    detail_divider = make_box(card);
+    lv_obj_set_style_bg_color(detail_divider, hex(theme::kTrack), 0);
+    lv_obj_set_style_bg_opa(detail_divider, LV_OPA_COVER, 0);
 
-    // History graphs (D-081), placed by place_graphs() once the pin's kind and stat rows are
-    // known. All are children of the card.
-    card_x = (config.canvas.width - kOverlayW) / 2;
-    card_y = (config.canvas.height - kOverlayH) / 2;
-    build_graph(graph_a, card, detail::kGraphMaxHeight);
+    // History graphs (D-081). Every image is the layout's width in every shape; its buffer is as
+    // tall as the tallest shape needs, taken once.
+    graph_w = layout.a_image.w;
+    graph_columns = layout.columns;
+    int max_a = 0;
+    int max_b = 0;
+    // Every shape a pin can have (overlay_of()): a pot shows three readings and one graph; any
+    // other pin up to kMaxStats readings and one graph or two.
+    std::vector<DetailShape> shapes{DetailShape{true, 3, false}};
+    // (validate() makes every pin bind its primary role: at least one reading.)
+    for (int stats = 1; stats <= static_cast<int>(kMaxStats); ++stats) {
+      for (const bool second : {false, true}) shapes.push_back(DetailShape{false, stats, second});
+    }
+    for (const DetailShape& shape : shapes) {
+      const DetailLayout l = layout_for(config, shape);
+      max_a = std::max(max_a, l.a_image.h);
+      max_b = std::max(max_b, l.b_image.h);
+    }
+    build_graph(graph_a, card, max_a);
     graph_a.style = detail::GraphStyle{};
-    build_graph(graph_b, card, detail::kGraphSmallHeight);
+    build_graph(graph_b, card, max_b);
     graph_b.style.line_px = 2;
     graph_b.style.markers = false;
     graph_b.style.latest_radius = 3;
+    for (Graph* g : {&graph_a, &graph_b}) {
+      const bool inside = layout.scale_inside && g == &graph_a;
+      for (lv_obj_t* l : {g->scale_hi, g->scale_lo}) {
+        if (!inside) continue;
+        // Over the plot's left edge: a translucent card-coloured backing keeps it readable.
+        lv_obj_set_style_text_color(l, hex(theme::kTextSecondary), 0);
+        lv_obj_set_style_bg_color(l, hex(theme::kCard), 0);
+        lv_obj_set_style_bg_opa(l, 210, 0);
+        lv_obj_set_style_pad_hor(l, 4, 0);
+        lv_obj_set_style_radius(l, 4, 0);
+      }
+    }
+    lv_obj_set_style_text_color(graph_a.range, hex(theme::kTextMuted), 0);
+    lv_obj_set_style_text_color(graph_b.range, hex(theme::kTextMuted), 0);
     w.overlay_history_title = graph_a.title;
     w.overlay_history_range = graph_a.range;
     w.overlay_history_scale_hi = graph_a.scale_hi;
@@ -1312,13 +1455,13 @@ struct Screen::Impl {
       day_x[k] = kDayUnknown;
     }
     set_graph_text(graph_a, "No history yet");
-    place_graphs(true, 1, false);
+    place_detail(DetailShape{true, 3, false});
   }
 
   void build_graph(Graph& g, lv_obj_t* card, int max_h) {
     const Fonts& f = deps.fonts;
-    g.max_h = max_h;
-    g.h = max_h;
+    g.max_h = std::max(max_h, kDetailMinGraphH);
+    g.h = g.max_h;
     g.title = make_label(card, f.px20, theme::kTextSecondary);
     g.range = make_label(card, f.px20, theme::kTextSecondary);
     g.scale_hi = make_label(card, f.px20, theme::kTextMuted);
@@ -1327,62 +1470,96 @@ struct Screen::Impl {
     g.image = lv_image_create(card);
     lv_obj_remove_style_all(g.image);
     lv_obj_set_clickable(g.image, false);
-    lv_obj_set_size(g.image, detail::kGraphWidth, max_h);
+    lv_obj_set_size(g.image, graph_w, g.max_h);
     lv_obj_add_event_cb(g.image, detail::opaque_image_cover_cb, LV_EVENT_COVER_CHECK, nullptr);
     lv_obj_set_hidden(g.image, true);
+    // Scale labels and "No history yet" sit over or beside the image: after it in draw order.
+    lv_obj_move_foreground(g.scale_hi);
+    lv_obj_move_foreground(g.scale_lo);
   }
 
-  // The graphs' places for a pin: under the stats, the main graph as tall as the card allows
-  // (at most detail::kGraphMaxHeight), its time axis under it, then the second graph near the
-  // bottom. Each image sits on LVGL's 8 px grid in canvas coordinates (the panel's display
-  // coordinates: the root is at the screen's origin there), so a rounded repaint never pokes past
-  // it and LVGL draws nothing under it (D-053); horizontally it is centred on the card (at the
-  // panel's 1280 px, 34 px from each edge).
-  void place_graphs(bool pot, int stat_rows, bool second) {
-    const auto key = std::make_tuple(pot, stat_rows, second);
-    if (graph_layout == key) return;
-    graph_layout = key;
-    // 34 px from the card's right edge; the left of the card holds the scale labels.
-    const int image_x =
-        align_up(card_x + kOverlayW - detail::kGraphRightGap - detail::kGraphWidth) - card_x;
-    const int stats_end = (pot ? kStatsPotY : kStatsPlainY) + stat_rows * kStatRowH;
-    const int title_y = stats_end + 8;
-    const int a_y = align_up(card_y + title_y + kGraphTitleH) - card_y;
-    const int a_limit = (second ? kGraph2TitleY : kOverlayH - kOverlayBottomPad) - kGraphAxisH;
-    const int a_h =
-        std::min(detail::kGraphMaxHeight, (a_limit - a_y) / theme::kTileAlign * theme::kTileAlign);
-    place_graph(graph_a, image_x, title_y, a_y, a_h);
-    const int axis_y = a_y + a_h + 4;
-    lv_obj_set_pos(w.overlay_history_start, image_x + detail::kGraphMargin, axis_y);
-    lv_obj_set_pos(w.overlay_history_now, 0, axis_y);  // x follows its text (set_now_text)
-    for (lv_obj_t* d : w.overlay_history_days) lv_obj_set_y(d, axis_y);
-    const int b_y = align_up(card_y + kGraph2TitleY + kGraphTitleH) - card_y;
-    place_graph(graph_b, image_x, kGraph2TitleY, b_y, detail::kGraphSmallHeight);
-    // Letters follow the image's x; a re-placement makes them all be rewritten.
+  /// Places the panel's rows for `shape` (layout_detail()), once per shape: opening another kind
+  /// of pin, or a climate pin gaining or losing its second graph, moves them; nothing else does.
+  void place_detail(const DetailShape& shape) {
+    if (placed_shape == shape) return;
+    placed_shape = shape;
+    layout = layout_for(config, shape);
+    const Fonts& f = deps.fonts;
+    if (layout.thirst.shown()) {
+      lv_obj_set_pos(w.overlay_thirst, layout.thirst.x, layout.thirst.y);
+      lv_obj_set_size(w.overlay_thirst, layout.thirst.w, layout.thirst.h);
+      lv_obj_set_size(thirst_track, layout.thirst.w, kDetailThirstBarH);
+    }
+    lv_obj_set_pos(overlay_stats, layout.stats.x, layout.stats.y);
+    lv_obj_set_size(overlay_stats, layout.stats.w,
+                    std::max(layout.stats.h, layout.stat_row_h * static_cast<int>(kMaxStats)));
+    const int line22 = static_cast<int>(lv_font_get_line_height(f.px22));
+    for (std::size_t i = 0; i < kMaxStats; ++i) {
+      lv_obj_t* l = w.overlay_stat_label[i];
+      lv_obj_t* v = w.overlay_stat_value[i];
+      if (layout.stat_columns == 1) {
+        // Label left, value right, one reading a row.
+        const int y = static_cast<int>(i) * layout.stat_row_h;
+        lv_obj_set_pos(l, 0, y + 2);
+        single_line(l, layout.stats.w * 2 / 3, f.px20);
+        lv_obj_set_pos(v, 0, y);
+        lv_obj_set_size(v, layout.stats.w, line22);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+      } else {
+        // Label over value, layout.stat_columns to a row.
+        const int col = static_cast<int>(i) % layout.stat_columns;
+        const int row = static_cast<int>(i) / layout.stat_columns;
+        const int cw = layout.stats.w / layout.stat_columns;
+        lv_obj_set_pos(l, col * cw, row * layout.stat_row_h);
+        single_line(l, cw - 8, f.px20);
+        lv_obj_set_pos(v, col * cw, row * layout.stat_row_h + 24);
+        lv_obj_set_size(v, cw - 8, line22);
+        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_LEFT, 0);
+      }
+    }
+    lv_obj_set_hidden(detail_divider, !layout.divider.shown());
+    if (layout.divider.shown()) {
+      lv_obj_set_pos(detail_divider, layout.divider.x, layout.divider.y);
+      lv_obj_set_size(detail_divider, layout.divider.w, layout.divider.h);
+    }
+    place_graph(graph_a, layout.a_title, layout.a_range, layout.a_image, true);
+    lv_obj_set_pos(w.overlay_history_start, layout.a_image.x + detail::kGraphMargin,
+                   layout.a_axis_y);
+    lv_obj_set_pos(w.overlay_history_now, 0, layout.a_axis_y);  // x follows its text
+    for (lv_obj_t* d : w.overlay_history_days) lv_obj_set_y(d, layout.a_axis_y);
+    if (layout.b_image.shown()) {
+      place_graph(graph_b, layout.b_title, layout.b_range, layout.b_image, false);
+    }
+    // Letters and the newest value follow the image's x; a re-placement rewrites them all.
     for (auto& x : day_x) x = kDayUnknown;
     now_text.reset();
   }
 
-  void place_graph(Graph& g, int image_x, int title_y, int image_y, int h) {
-    lv_obj_set_pos(g.title, kOverlayPad, title_y);
-    // The scale labels' rows: top at the plot's top, bottom ending at its bottom (their x
+  void place_graph(Graph& g, const DetailBox& title, const DetailBox& range, const DetailBox& image,
+                   bool main) {
+    lv_obj_set_pos(g.title, title.x, title.y);
+    // Scale labels: inside the plot's left edge, or right-aligned in the gutter (their x then
     // follows their text: set_scale_labels).
-    lv_obj_set_y(g.scale_hi, image_y - 2);
-    lv_obj_set_y(
-        g.scale_lo,
-        image_y + h + 2 - static_cast<std::int32_t>(lv_font_get_line_height(deps.fonts.px20)));
+    const int lh = static_cast<int>(lv_font_get_line_height(deps.fonts.px20));
+    if (layout.scale_inside && main) {
+      lv_obj_set_pos(g.scale_hi, image.x + detail::kGraphMargin, image.y + 2);
+      lv_obj_set_pos(g.scale_lo, image.x + detail::kGraphMargin, image.bottom() - lh - 2);
+    } else {
+      lv_obj_set_y(g.scale_hi, image.y - 2);
+      lv_obj_set_y(g.scale_lo, image.bottom() + 2 - lh);
+    }
     g.scale_hi_text.reset();
     g.scale_lo_text.reset();
-    lv_obj_set_pos(g.image, image_x, image_y);
-    if (h != g.h) {
-      g.h = h;
+    lv_obj_set_pos(g.image, image.x, image.y);
+    if (image.h != g.h) {
+      g.h = std::min(image.h, g.max_h);
       g.drawn = false;  // redrawn at the new height
-      lv_obj_set_height(g.image, h);
+      lv_obj_set_height(g.image, g.h);
     }
-    lv_obj_set_pos(g.none, image_x + detail::kGraphWidth / 2 - 60, image_y + h / 2 - 12);
     lv_obj_align_to(g.none, g.image, LV_ALIGN_CENTER, 0, 0);
-    // The range is right-aligned on the title's line (set_range_text moves it by its width).
-    lv_obj_set_y(g.range, title_y);
+    // The range: its own line (left), or right-aligned on the title's (set_range_text moves it).
+    lv_obj_set_pos(g.range, range.x, range.y);
+    g.range_own_line = range.y != title.y;
     g.range_text.reset();
   }
 
@@ -1404,7 +1581,7 @@ struct Screen::Impl {
   // Right-aligned to the plot's right edge, on `y`'s line.
   void right_align(lv_obj_t* label, const Graph& g) {
     lv_obj_update_layout(label);
-    const std::int32_t right = lv_obj_get_x(g.image) + detail::kGraphWidth - detail::kGraphMargin;
+    const std::int32_t right = lv_obj_get_x(g.image) + graph_w - detail::kGraphMargin;
     lv_obj_set_x(label, right - lv_obj_get_width(label));
   }
 
@@ -1445,7 +1622,7 @@ struct Screen::Impl {
   // opens, and again only when the graph changes (a bucket completes, a seed lands, a day
   // passes). Never animated (D-081). Returns whether the image is shown.
   bool draw_graph(Graph& g, const HistoryView& h) {
-    const auto n = static_cast<std::size_t>(detail::kGraphColumns);
+    const auto n = static_cast<std::size_t>(graph_columns);
     if (!h.available || h.columns.size() != n) {
       show_obj(g.image, false);
       show_obj(g.none, true);
@@ -1456,7 +1633,7 @@ struct Screen::Impl {
                       std::equal(h.columns.begin(), h.columns.end(), g.cols.data());
     if (!same) {
       const std::size_t pixels =
-          static_cast<std::size_t>(detail::kGraphWidth) * static_cast<std::size_t>(g.max_h);
+          static_cast<std::size_t>(graph_w) * static_cast<std::size_t>(g.max_h);
       if (!g.px.resize(pixels) || !g.cols.resize(n)) {
         // Never "No history yet" here: there is a history, it cannot be drawn.
         g.px.release();
@@ -1467,12 +1644,11 @@ struct Screen::Impl {
         set_graph_text(g, "History not shown: out of memory");
         return false;
       }
-      detail::render_graph(h, g.px.data(), detail::kGraphWidth, g.h, g.style);
+      detail::render_graph(h, g.px.data(), graph_w, g.h, g.style);
       std::copy(h.columns.begin(), h.columns.end(), g.cols.data());
       copy_scalars(h, g.shown);
       g.drawn = true;
-      detail::fill_image_dsc(g.dsc, LV_COLOR_FORMAT_RGB565,
-                             static_cast<std::uint32_t>(detail::kGraphWidth),
+      detail::fill_image_dsc(g.dsc, LV_COLOR_FORMAT_RGB565, static_cast<std::uint32_t>(graph_w),
                              static_cast<std::uint32_t>(g.h), 2U, g.px.data());
       lv_image_set_src(g.image, &g.dsc);
       lv_obj_invalidate(g.image);
@@ -1483,29 +1659,50 @@ struct Screen::Impl {
     return true;
   }
 
+  /// A graph's low and high: "low 42%   high 58%", or, where that and the title would not both
+  /// fit on the title's line, the shorter "42% to 58%" (D-083: the sidebar's 312 px).
+  std::string range_text(const Graph& g, const HistoryView& h, const std::string& title,
+                         const std::string& extra) const {
+    std::string full =
+        "low " + history_value(h.role, h.low) + "   high " + history_value(h.role, h.high) + extra;
+    if (g.range_own_line) return full;
+    const std::int32_t room = graph_w - 2 * detail::kGraphMargin;
+    const lv_font_t* f = deps.fonts.px20;
+    if (text_width(title, f) + 16 + text_width(full, f) <= room) return full;
+    return history_value(h.role, h.low) + " to " + history_value(h.role, h.high) + extra;
+  }
+
   // A graph value (hundredths of the display unit) as the overlay prints it.
   static std::string history_value(Role role, int hundredths) {
     if (role == Role::Moisture) return std::to_string((hundredths + 50) / 100) + "%";
     return format_value(role, hundredths / 100.0);
   }
 
-  // The scale's top and bottom values, right-aligned just left of the plot.
-  void set_scale_labels(Graph& g, const HistoryView* h) {
-    show_obj(g.scale_hi, h != nullptr);
-    show_obj(g.scale_lo, h != nullptr);
-    if (h == nullptr) return;
-    const std::int32_t right = lv_obj_get_x(g.image) - 6;
+  // The scale's top and bottom values: over the plot's left edge (placed by place_graph()), or
+  // right-aligned in the gutter left of the image. The sidebar and the compact takeover show
+  // them on the main graph only (D-083).
+  void set_scale_labels(Graph& g, const HistoryView* h, bool shown_here) {
+    const bool show = h != nullptr && shown_here;
+    show_obj(g.scale_hi, show);
+    show_obj(g.scale_lo, show);
+    if (!show) return;
+    const bool inside = layout.scale_inside && &g == &graph_a;
+    const std::int32_t right = layout.scale_right;
     const std::string hi = history_value(h->role, h->scale_max);
     const std::string lo = history_value(h->role, h->scale_min);
     if (hi != g.scale_hi_text) {
       set_label(g.scale_hi, g.scale_hi_text, hi);
-      lv_obj_update_layout(g.scale_hi);
-      lv_obj_set_x(g.scale_hi, right - lv_obj_get_width(g.scale_hi));
+      if (!inside) {
+        lv_obj_update_layout(g.scale_hi);
+        lv_obj_set_x(g.scale_hi, right - lv_obj_get_width(g.scale_hi));
+      }
     }
     if (lo != g.scale_lo_text) {
       set_label(g.scale_lo, g.scale_lo_text, lo);
-      lv_obj_update_layout(g.scale_lo);
-      lv_obj_set_x(g.scale_lo, right - lv_obj_get_width(g.scale_lo));
+      if (!inside) {
+        lv_obj_update_layout(g.scale_lo);
+        lv_obj_set_x(g.scale_lo, right - lv_obj_get_width(g.scale_lo));
+      }
     }
   }
 
@@ -1517,10 +1714,6 @@ struct Screen::Impl {
     const Pin& pin = config.pins[vm.overlay->pin_index];
     const HistoryView& a = vm.overlay_history[0];
     const HistoryView& b = vm.overlay_history[1];
-    const bool pot = in_pot(pin.kind);
-    const std::size_t stats = overlay_look ? overlay_look->stats.size() : 0;
-    const int rows = stats > static_cast<std::size_t>(kStatColumns) ? 2 : 1;
-    place_graphs(pot, rows, b.kept);
 
     // The main graph: a kept series by its role; otherwise the pin's primary role, "No history".
     const Role role_a = a.kept ? a.role : primary_role(pin.kind);
@@ -1530,11 +1723,10 @@ struct Screen::Impl {
             ", 7 days");
     const bool shown_a = draw_graph(graph_a, a);
     std::string range;
-    if (shown_a)
-      range = "low " + history_value(a.role, a.low) + "  high " + history_value(a.role, a.high);
+    if (shown_a) range = range_text(graph_a, a, graph_a.title_text.value_or(""), "");
     set_label(graph_a.range, graph_a.range_text, range);
-    right_align(graph_a.range, graph_a);
-    set_scale_labels(graph_a, shown_a ? &a : nullptr);
+    if (!graph_a.range_own_line) right_align(graph_a.range, graph_a);
+    set_scale_labels(graph_a, shown_a ? &a : nullptr, true);
     show_obj(w.overlay_history_start, shown_a);
     show_obj(w.overlay_history_now, shown_a);
     if (shown_a) {
@@ -1550,7 +1742,7 @@ struct Screen::Impl {
     show_obj(graph_b.title, b.kept);
     show_obj(graph_b.range, b.kept);
     if (!b.kept) {
-      set_scale_labels(graph_b, nullptr);
+      set_scale_labels(graph_b, nullptr, false);
       show_obj(graph_b.image, false);
       show_obj(graph_b.none, false);
       return;
@@ -1559,12 +1751,14 @@ struct Screen::Impl {
     const bool shown_b = draw_graph(graph_b, b);
     std::string range_b;
     if (shown_b) {
-      range_b = "low " + history_value(b.role, b.low) + "  high " + history_value(b.role, b.high) +
-                "  now " + history_value(b.role, b.latest);
+      // Only the wide takeover has room for the newest value too (the second graph has no axis).
+      const std::string now_b =
+          layout.form == DetailForm::Wide ? "   now " + history_value(b.role, b.latest) : "";
+      range_b = range_text(graph_b, b, graph_b.title_text.value_or(""), now_b);
     }
     set_label(graph_b.range, graph_b.range_text, range_b);
     right_align(graph_b.range, graph_b);
-    set_scale_labels(graph_b, shown_b ? &b : nullptr);
+    set_scale_labels(graph_b, shown_b ? &b : nullptr, layout.b_scale);
   }
 
   // A weekday letter under each day, centred between its midnight and the next (the tick
@@ -1587,7 +1781,10 @@ struct Screen::Impl {
           const std::size_t j = k + 1 < h->day_ticks ? k : k - 1;
           day = h->day_tick_columns[j + 1] - h->day_tick_columns[j];
         }
-        const std::int32_t cx = image_x + detail::kGraphMargin + h->day_tick_columns[k] + day / 2;
+        const int n = static_cast<int>(h->columns.size());
+        const int at = detail::graph_column_x(h->day_tick_columns[k], n, graph_w);
+        const int next = detail::graph_column_x(h->day_tick_columns[k] + day, n, graph_w);
+        const std::int32_t cx = image_x + at + (next - at) / 2;
         if (cx - 8 >= left_end && cx + 8 <= right_start) {
           x = static_cast<std::int16_t>(cx);
           wd = h->day_tick_weekdays[k] % 7;
@@ -1830,6 +2027,7 @@ struct Screen::Impl {
   }
 
   void update_hud(const ViewModel& vm) {
+    if (sidebar_open()) return;
     HudLook look;
     for (const HudItem& item : vm.hud.items) {
       HudLook::Item li;
@@ -1913,14 +2111,14 @@ struct Screen::Impl {
     const OverlayRow* prow = find_row(ov, primary);
     // Re-stamped times say only "the source is connected" (D-012), never when the sensor last
     // reported, so they get no "seen" text at all (D-046).
-    o.subtitle = room_name(pin.room_id);
+    o.room = room_name(pin.room_id);
     if (!restamped) {
-      std::string seen = "never seen";
+      o.seen = "never seen";
       if (prow != nullptr && prow->last_updated.has_value()) {
-        seen = format_seen(now - *prow->last_updated);
+        o.seen = format_seen(now - *prow->last_updated);
       }
-      o.subtitle += "   " + seen;
     }
+    o.thirsty = vm.hud.items.size() + vm.hud.overflow;
     const bool fresh = prow != nullptr && prow->assessment.freshness == Freshness::Fresh &&
                        prow->assessment.value.has_value();
     o.stale = !fresh;
@@ -2022,23 +2220,57 @@ struct Screen::Impl {
     reveal_timer = nullptr;
   }
 
+  /// The sidebar takes the HUD column: the thirsty list is hidden while it is open, and shown
+  /// again (rewritten by the next update_hud()) when it closes (D-083).
+  bool sidebar_open() const {
+    return layout.form == DetailForm::Sidebar && overlay_look.has_value() && overlay_look->open;
+  }
+
+  void set_hud_shown(bool shown) {
+    set_hidden(hud_title, !shown);
+    if (shown) {
+      hud_look.reset();  // update_hud() rewrites every card, the count and "+N more"
+      return;
+    }
+    set_hidden(w.hud_count, true);
+    set_hidden(w.hud_empty, true);
+    for (lv_obj_t* c : w.hud_card) set_hidden(c, true);
+    set_hidden(w.hud_more, true);
+  }
+
   void update_overlay(const ViewModel& vm, Timestamp now, bool restamped) {
     OverlayLook o = overlay_of(vm, now, restamped);
+    // The rows' places follow the pin's shape, which the second graph is part of: placed before
+    // anything is written, and whether or not anything else changed.
+    if (o.open) {
+      place_detail(
+          DetailShape{o.pot, static_cast<int>(o.stats.size()), vm.overlay_history[1].kept});
+    }
     if (overlay_look.has_value() && *overlay_look == o) return;
     const OverlayLook* prev = overlay_look.has_value() ? &*overlay_look : nullptr;
-    if (prev == nullptr || prev->open != o.open) set_hidden(w.scrim, !o.open);
+    if (prev == nullptr || prev->open != o.open) {
+      set_hidden(w.detail, !o.open);
+      if (layout.form == DetailForm::Sidebar && (prev != nullptr || o.open)) set_hud_shown(!o.open);
+    }
     if (o.open) {
       // Opening, or switching to another pin, rewrites every group; otherwise only the groups
-      // whose shown state changed (a minute passing touches the subtitle and nothing else).
+      // whose shown state changed (a minute passing touches the seen time and nothing else).
       const bool all = prev == nullptr || !prev->open || prev->pin != o.pin || prev->pot != o.pot;
       const Pin& pin = config.pins[o.pin];
       if (all || prev->title != o.title) set_text(w.overlay_title, o.title);
-      if (all || prev->subtitle != o.subtitle) set_text(w.overlay_subtitle, o.subtitle);
+      if (layout.seen.shown()) {
+        if (all || prev->room != o.room) set_text(w.overlay_subtitle, o.room);
+        if (all || prev->seen != o.seen) set_text(w.overlay_seen, o.seen);
+      } else if (all || prev->room != o.room || prev->seen != o.seen) {
+        set_text(w.overlay_subtitle, o.seen.empty() ? o.room : o.room + "   " + o.seen);
+      }
+      if (w.detail_count != nullptr && (all || prev->thirsty != o.thirsty)) {
+        set_text(w.detail_count, o.thirsty > 0 ? std::to_string(o.thirsty) : std::string());
+      }
       if (all) {
         set_hidden(overlay_disc.holder, !o.pot);
         set_hidden(overlay_dot_face, o.pot);
         set_hidden(w.overlay_thirst, !o.pot);
-        lv_obj_set_pos(overlay_stats, kOverlayPad, o.pot ? kStatsPotY : kStatsPlainY);
       }
       if (o.pot) {
         if (all || prev->ring_permille != o.ring_permille ||
@@ -2048,7 +2280,7 @@ struct Screen::Impl {
         if (all || prev->stale != o.stale) {
           if (pin.kind == PinKind::Plant) {
             const lv_image_dsc_t* photo = photo_for(pin, 2 * kOverlayDiscRadius);
-            const lv_image_dsc_t* round = rounded_overlay_photo(pin, photo);
+            const lv_image_dsc_t* round = rounded_overlay_photo(pin, photo, layout.disc.w);
             set_disc_image(overlay_disc, round != nullptr ? round : photo,
                            o.stale ? &overlay_leaf_stale : &overlay_leaf);
             // A photo already cut round over the card needs no clipping mask (D-056).
@@ -2063,19 +2295,30 @@ struct Screen::Impl {
         if (all || prev->verdict != o.verdict || prev->status_colour != o.status_colour) {
           set_text(w.overlay_verdict, o.verdict);
           lv_obj_set_style_text_color(w.overlay_verdict, hex(o.status_colour), 0);
+          // The label and the verdict share one line: in the sidebar's 312 px the long verdicts
+          // ("40%  water soon") leave room for "Moisture" only.
+          const char* label = "Soil moisture";
+          if (text_width(label, deps.fonts.px20) + 16 + text_width(o.verdict, deps.fonts.px24) >
+              layout.thirst.w) {
+            label = "Moisture";
+          }
+          if (std::string(lv_label_get_text(thirst_label)) != label) {
+            lv_label_set_text_static(thirst_label, label);
+            count();
+          }
         }
         if (all || prev->bar_permille != o.bar_permille || prev->status_colour != o.status_colour) {
           if (o.bar_permille >= 0) {
             lv_obj_set_width(overlay_bar_fill,
-                             std::max(kBarH, kOverlayInnerW * o.bar_permille / 1000));
+                             std::max(kDetailThirstBarH, layout.thirst.w * o.bar_permille / 1000));
             lv_obj_set_style_bg_color(overlay_bar_fill, hex(o.status_colour), 0);
           }
           set_hidden(overlay_bar_fill, o.bar_permille < 0);
         }
         if (all || prev->happy_lo != o.happy_lo || prev->happy_hi != o.happy_hi) {
           if (o.happy_lo >= 0) {
-            lv_obj_set_x(overlay_bar_happy, kOverlayInnerW * o.happy_lo / 100);
-            lv_obj_set_width(overlay_bar_happy, kOverlayInnerW * (o.happy_hi - o.happy_lo) / 100);
+            lv_obj_set_x(overlay_bar_happy, layout.thirst.w * o.happy_lo / 100);
+            lv_obj_set_width(overlay_bar_happy, layout.thirst.w * (o.happy_hi - o.happy_lo) / 100);
             set_text(w.overlay_happy, "happy " + std::to_string(o.happy_lo) + " to " +
                                           std::to_string(o.happy_hi) + "%");
           } else {
@@ -2123,8 +2366,9 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_tabs(vm);
   impl_->update_rooms(vm);
   impl_->update_pins(vm);
-  impl_->update_hud(vm);
+  // The detail first: an open sidebar takes the HUD's column (update_hud() then does nothing).
   impl_->update_overlay(vm, now, status.restamped);
+  impl_->update_hud(vm);
   impl_->update_graphs(vm);
 }
 
@@ -2211,7 +2455,7 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     lv_obj_get_coords(impl_->w.map, &now);
     moved = now.x1 != impl_->map_at_build.x || now.y1 != impl_->map_at_build.y;
     if (moved) table->revoke_all();
-    impl_->follow_overlay(*table);
+    impl_->follow_detail(*table);
   }
   const BulkVector<detail::PulseLayer::Due>& due = impl_->pulses->take_due();
   for (const detail::PulseLayer::Due& d : due) {
@@ -2242,11 +2486,11 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
       }
       continue;
     }
-    if (table != nullptr && impl_->overlay_was_open) {
+    if (table != nullptr && impl_->detail_was_open) {
       lv_area_t a;
       lv_obj_get_coords(d.image, &a);
-      if (reaches_into(impl_->w.scrim, a)) {
-        // The overlay touches it: frozen on this frame, drawn once by LVGL so the panel shows
+      if (reaches_into(impl_->w.detail, a)) {
+        // The detail touches it: frozen on this frame, drawn once by LVGL so the panel shows
         // exactly what its descriptor holds (the player may have pushed a frame either side of
         // it), then nothing until the overlay closes or something changes over it (D-082).
         d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
@@ -2349,8 +2593,8 @@ std::size_t Screen::writes() const {
   return impl_->writes;
 }
 
-std::size_t Screen::sparkline_columns() {
-  return static_cast<std::size_t>(detail::kGraphColumns);
+std::size_t Screen::history_columns() const {
+  return static_cast<std::size_t>(impl_->graph_columns);
 }
 
 const ScreenWidgets& Screen::widgets() const {

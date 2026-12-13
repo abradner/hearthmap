@@ -74,12 +74,19 @@ detail::GraphStyle plain(int line = 2) {
 
 }  // namespace
 
-TEST_CASE("the graphs' sizes keep them on LVGL's 8 px grid; the plot is the core's columns") {
-  CHECK(detail::kGraphWidth % theme::kTileAlign == 0);
-  CHECK(detail::kGraphMaxHeight % theme::kTileAlign == 0);
-  CHECK(detail::kGraphSmallHeight % theme::kTileAlign == 0);
-  CHECK(detail::kGraphMaxHeight >= 180);
-  CHECK(detail::kGraphColumns == detail::kGraphWidth - 2 * kGraphMargin);
+TEST_CASE("graph columns: one pixel each when they fill the plot, spread evenly when fewer") {
+  // As many columns as the plot has pixels: column c at kGraphMargin + c.
+  CHECK(detail::graph_column_x(0, 312, 328) == kGraphMargin);
+  CHECK(detail::graph_column_x(311, 312, 328) == kGraphMargin + 311);
+  // A week's 336 buckets over the wide takeover's 728 px plot: first to first, last to last,
+  // evenly between.
+  CHECK(detail::graph_column_x(0, 336, 744) == kGraphMargin);
+  CHECK(detail::graph_column_x(335, 336, 744) == kGraphMargin + 727);
+  for (int c = 1; c < 336; ++c) {
+    const int step = detail::graph_column_x(c, 336, 744) - detail::graph_column_x(c - 1, 336, 744);
+    CHECK(step >= 2);
+    CHECK(step <= 3);
+  }
 }
 
 TEST_CASE("graph rows: the top is scale_max, the bottom scale_min, rounded and clamped") {
@@ -189,10 +196,29 @@ TEST_CASE("markers: the low and the high get dots, the newest a ringed dot") {
   CHECK(p.at(kGraphMargin + 5 - 2, ylow) != rgb(theme::kTextSecondary));
 }
 
-TEST_CASE("columns beyond the series draw no line") {
-  Plot p(2 * kGraphMargin + 4, 72);
-  detail::render_graph(view_of({500, 500}, 400, 600), p.px.data(), p.w, p.h, plain());
-  CHECK(p.count(1, rgb(theme::kTextPrimary)) == 2);
-  CHECK(p.count(2, rgb(theme::kTextPrimary)) == 0);
-  CHECK(p.count(3, rgb(theme::kTextPrimary)) == 0);
+TEST_CASE("a series with fewer columns than the plot is spread across it, with no stairs") {
+  // Three values rising across a plot 25 px wide: spread at pixel columns 8, 20, 32 (from the
+  // margin), and joined straight. With stairs (each value repeated over its share of the plot,
+  // what asking core for more columns than buckets gives) the line's top row would stay flat
+  // for several pixel columns at a time; spread and joined, it climbs at every pixel column.
+  Plot p(2 * kGraphMargin + 25, 72);
+  detail::render_graph(view_of({400, 500, 600}, 400, 600), p.px.data(), p.w, p.h, plain());
+  int prev_top = 1000;
+  for (int c = 0; c < 25; ++c) {
+    int top = -1;
+    for (int y = 0; y < p.h && top < 0; ++y) {
+      if (p.at(kGraphMargin + c, y) == rgb(theme::kTextPrimary)) top = y;
+    }
+    CAPTURE(c);
+    REQUIRE(top >= 0);      // every pixel column of the plot carries the line
+    CHECK(top < prev_top);  // and it rises at every one of them
+    prev_top = top;
+  }
+  CHECK(p.count(0, rgb(theme::kTextPrimary)) == 1);  // the bottom row; the 2nd is clipped
+  // A gap still breaks the line: nothing drawn between the columns either side of it.
+  Plot g(2 * kGraphMargin + 25, 72);
+  detail::render_graph(view_of({500, kSparkGap, 500}, 400, 600), g.px.data(), g.w, g.h, plain());
+  for (int c = 1; c < 24; ++c) CHECK(g.count(c, rgb(theme::kTextPrimary)) == 0);
+  CHECK(g.count(0, rgb(theme::kTextPrimary)) == 2);
+  CHECK(g.count(24, rgb(theme::kTextPrimary)) == 2);
 }
