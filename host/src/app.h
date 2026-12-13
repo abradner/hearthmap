@@ -87,6 +87,8 @@ class App final : public ui::EventSink {
   const ui::Screen& screen() const { return *screen_; }
   ui::Screen& screen() { return *screen_; }
   std::size_t heat_image_bytes() const { return heat_pixels_.size() * sizeof(Rgb565); }
+  /// The heat image as last rendered (row-major, the canvas's size).
+  const ui::BulkVector<Rgb565>& heat_pixels() const { return heat_pixels_; }
   std::size_t rasterizer_bytes() const { return raster_.working_bytes(); }
 
  private:

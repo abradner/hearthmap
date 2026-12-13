@@ -171,6 +171,7 @@ void App::seed_history(const FixtureHistory& history) {
       }
     }
   }
+  heat_layer_.reset();  // the soil rule reads history, so the image may change: rebuild it
   refresh();
 }
 
