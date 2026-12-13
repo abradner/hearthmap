@@ -27,6 +27,8 @@ YAML:
       #           presenter_task (true)
       # the pulse sprites' share of spare PSRAM, percent 50..90 (D-082):
       #           sprite_memory_share (75)
+      # the UI's colours, chosen at build time (dark | light; default dark; light is a trial):
+      #           theme (dark)
 
 Build-time work lives in hearthmap_codegen.py (pure Python, unit-tested); this file is only the
 ESPHome surface. See README.md for how core and ui_lvgl reach the build.
@@ -85,6 +87,7 @@ CONF_HISTORY_SEED = "history_seed"
 CONF_WORKER = "worker"
 CONF_PRESENTER_TASK = "presenter_task"
 CONF_SPRITE_MEMORY_SHARE = "sprite_memory_share"
+CONF_THEME = "theme"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -224,6 +227,8 @@ CONFIG_SCHEMA = cv.All(
             # The pulse sprites' share of the PSRAM left past the 6 MiB reserve and the map bake,
             # percent (D-082): more frames per cycle for less headroom.
             cv.Optional(CONF_SPRITE_MEMORY_SHARE, default=gen.SPRITE_MEMORY_SHARE_DEFAULT): _sprite_share,
+            # The UI's colour set, compiled in (ui_lvgl's theme.h): dark, or the trial light set.
+            cv.Optional(CONF_THEME, default=gen.THEME_DEFAULT): cv.one_of(*gen.THEMES, lower=True),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
@@ -371,6 +376,8 @@ async def to_code(config: dict) -> None:
     if not presenter_task:
         cg.add(var.set_presenter_task_enabled(False))
     cg.add(var.set_sprite_memory_share(config[CONF_SPRITE_MEMORY_SHARE]))
+    for flag in gen.theme_build_flags(config[CONF_THEME]):
+        cg.add_build_flag(flag)
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")
         if CORE.using_toolchain_esp_idf:

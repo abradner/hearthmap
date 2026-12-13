@@ -38,6 +38,24 @@ add_executable(hearthmap-imgdiff src/imgdiff_main.cpp)
 target_link_libraries(hearthmap-imgdiff PRIVATE hearthmap_png_io)
 hearthmap_strict_warnings(hearthmap-imgdiff)
 
+# The same renderer on the light theme (ui_lvgl/CMakeLists.txt), for host.theme_light_differs.
+if(TARGET hearthmap_ui_lvgl_light)
+  add_library(hearthmap_host_light STATIC
+    src/app.cpp
+    src/json_config.cpp
+    src/photos.cpp
+    src/clock_text.cpp
+  )
+  target_include_directories(hearthmap_host_light PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(hearthmap_host_light
+    PUBLIC hearthmap::core hearthmap_ui_lvgl_light hearthmap_lvgl_headless
+    PRIVATE hearthmap_json hearthmap_png_io)
+  hearthmap_strict_warnings(hearthmap_host_light)
+  add_executable(hearthmap-render-light src/render_main.cpp)
+  target_link_libraries(hearthmap-render-light PRIVATE hearthmap_host_light hearthmap_png_io)
+  hearthmap_strict_warnings(hearthmap-render-light)
+endif()
+
 if(HEARTHMAP_BUILD_TESTS)
   add_subdirectory(tests)
 endif()

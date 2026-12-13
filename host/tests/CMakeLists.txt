@@ -151,6 +151,18 @@ add_test(NAME golden.comparison_can_fail
     "-DGOLDEN=${_golden_dir}/all-ok.png" "-DOUTDIR=${_out_dir}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/comparison_can_fail.cmake")
 
+# The trial light theme (theme.h, HEARTHMAP_THEME_LIGHT) compiles, and changes the picture: its
+# render of the thirsty-many golden differs from the dark one over most of the canvas, so the
+# background and the heat palette both moved (not just a widget or two).
+if(TARGET hearthmap-render-light)
+  add_test(NAME host.theme_light_differs
+    COMMAND "${CMAKE_COMMAND}" "-DRENDER=$<TARGET_FILE:hearthmap-render-light>"
+      "-DDIFF=$<TARGET_FILE:hearthmap-imgdiff>" "-DGOLDEN=${_golden_dir}/thirsty-many.png"
+      "-DOUTDIR=${_out_dir}" "-DCONFIG=${_flat}/config.json"
+      "-DREADINGS=${_flat}/readings/thirsty-many.json"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/theme_light_differs.cmake")
+endif()
+
 # `hearthmap-render --check`, the pre-flash check (components/hearthmap/README.md): the example
 # passes, and a config the schema accepts but validate() refuses fails with the issue's path.
 add_test(NAME host.check_accepts_example

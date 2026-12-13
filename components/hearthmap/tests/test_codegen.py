@@ -528,3 +528,15 @@ def test_sprite_memory_share_bounds(gen):
         gen.sprite_memory_share(80.5)  # whole percent only
     with pytest.raises(ValueError):
         gen.sprite_memory_share(True)
+
+
+def test_theme_light_emits_the_define_and_dark_emits_nothing(gen):
+    assert gen.THEME_DEFAULT == "dark"
+    assert gen.theme_build_flags("dark") == []
+    assert gen.theme_build_flags("light") == ["-DHEARTHMAP_THEME_LIGHT"]
+    with pytest.raises(ValueError):
+        gen.theme_build_flags("sepia")
+    # The flag names the macro theme.h actually switches on.
+    theme_h = Path(__file__).resolve().parents[3] / "ui_lvgl/include/hearthmap/ui/theme.h"
+    assert "#if defined(HEARTHMAP_THEME_LIGHT)" in theme_h.read_text()
+

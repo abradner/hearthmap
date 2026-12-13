@@ -971,3 +971,20 @@ def sprite_memory_share(value: Any) -> int:
             f"(percent of the PSRAM left past the reserve and the map bake)"
         )
     return value
+
+
+# `theme`: the UI's colour set, chosen at build time (ui_lvgl/include/hearthmap/ui/theme.h). dark
+# is the approved one and compiles exactly as before; light is a trial. A build flag rather than a
+# define in ESPHome's defines.h, because ui_lvgl's sources never include an ESPHome header, and
+# every translation unit must see the same theme.
+THEMES = ("dark", "light")
+THEME_DEFAULT = "dark"
+
+
+def theme_build_flags(theme: str) -> list[str]:
+    """Compiler flags for `theme`: none for dark, -DHEARTHMAP_THEME_LIGHT for light."""
+    if theme == "dark":
+        return []
+    if theme == "light":
+        return ["-DHEARTHMAP_THEME_LIGHT"]
+    raise ValueError(f"theme must be one of {', '.join(THEMES)}")

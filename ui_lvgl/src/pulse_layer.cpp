@@ -1359,7 +1359,7 @@ PulseLayer::Cell* PulseLayer::cell_of(const Tile* t) {
 void PulseLayer::compose_frame(const ComposeIn& in, std::uint32_t k, std::uint32_t frame_ms,
                                std::uint16_t* out) const {
   const std::uint32_t t_ms = (k * frame_ms + kCycleMs - in.phase_ms % kCycleMs) % kCycleMs;
-  const std::uint16_t dark = rgb565(theme::kBackground);
+  const std::uint16_t dark = rgb565(theme::kKeyline);
   Overlay overlays[32];
   RingLayer layers[32];
   std::size_t no = 0, nr = 0;

@@ -156,7 +156,7 @@ void badge_draw_cb(lv_event_t* e) {
   d.p[1].y = a.y2;
   d.p[2].x = a.x1;
   d.p[2].y = a.y2;
-  d.color = lv_color_hex(theme::kBackground);
+  d.color = lv_color_hex(theme::kKeyline);
   d.opa = LV_OPA_COVER;
   lv_draw_triangle(layer, &d);
   d.p[0].y = a.y1 + 4;
@@ -1102,7 +1102,7 @@ struct Screen::Impl {
     lv_obj_t* b = make_box(parent);
     lv_obj_set_size(b, kBadgeW, kBadgeH);
     lv_obj_add_event_cb(b, badge_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
-    lv_obj_t* mark = make_label(b, deps.fonts.px20, theme::kBackground);
+    lv_obj_t* mark = make_label(b, deps.fonts.px20, theme::kBadgeMark);
     lv_label_set_text(mark, "!");
     lv_obj_align(mark, LV_ALIGN_CENTER, 0, 3);
     lv_obj_set_hidden(b, true);
@@ -1135,12 +1135,12 @@ struct Screen::Impl {
       lv_obj_set_pos(box, c.x - r, c.y - r);
       lv_obj_t* dot = make_circle(box, r, theme::kTextPrimary);
       lv_obj_set_style_border_width(dot, kPlainDotBorder, 0);
-      lv_obj_set_style_border_color(dot, hex(theme::kBackground), 0);
+      lv_obj_set_style_border_color(dot, hex(theme::kKeyline), 0);
       lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
       lv_obj_t* value = make_label(box, deps.fonts.px22, theme::kTextPrimary);
       // A dark backing so the value reads on any heat colour, including its own status colour.
-      lv_obj_set_style_bg_color(value, hex(theme::kBackground), 0);
-      lv_obj_set_style_bg_opa(value, LV_OPA_60, 0);
+      lv_obj_set_style_bg_color(value, hex(theme::kPillBacking), 0);
+      lv_obj_set_style_bg_opa(value, theme::kPillBackingOpa, 0);
       lv_obj_set_style_radius(value, 6, 0);
       lv_obj_set_style_pad_hor(value, 6, 0);
       lv_obj_set_style_pad_ver(value, 1, 0);
@@ -1916,7 +1916,7 @@ struct Screen::Impl {
         lv_obj_set_style_bg_color(w.tabs[i],
                                   hex(active ? theme::kTextPrimary : theme::kTabInactive), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(w.tabs[i], 0),
-                                    hex(active ? theme::kBackground : theme::kTextSecondary), 0);
+                                    hex(active ? theme::kOnAccent : theme::kTextSecondary), 0);
         count();
       }
       tab_active = vm.active_layer;
