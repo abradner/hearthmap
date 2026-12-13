@@ -46,25 +46,40 @@ bool rebuild_in_theme(::hearthmap::ui::theme::ThemeId want, ::hearthmap::ui::Pre
   return selected;
 }
 
+/// Before any Screen exists (while booting): select the theme and set the pipeline's palette, so
+/// the first Screen is built in it (set_palette() during boot rebuilds only the colour tables
+/// already built). Nothing to tear down. True when `want` was selected.
+template <class Pipeline, class Select>
+bool select_before_screen(::hearthmap::ui::theme::ThemeId want, Pipeline& pipeline,
+                          Select&& select) {
+  const bool selected = select(want);
+  if (selected) pipeline.set_palette(::hearthmap::ui::theme::current().heat_palette);
+  return selected;
+}
+
 /// When loop() runs a switch. Pure; the caller passes the wanted and current themes each pass.
 class ThemeSwitchPolicy {
  public:
   using ThemeId = ::hearthmap::ui::theme::ThemeId;
   enum class Action : std::uint8_t {
     None,     ///< nothing to do this pass
+    Select,   ///< no Screen yet: select_before_screen(wanted), then attempted()
     Rebuild,  ///< rebuild_in_theme(wanted), then attempted()
   };
 
-  /// Called once per pass.
-  Action decide(ThemeId wanted, ThemeId current) {
+  /// Called once per pass, booting or not. `screen_alive`: the component has a Screen.
+  Action decide(ThemeId wanted, ThemeId current, bool screen_alive) {
     // A refusal is retried only once the wanted theme has changed since (a refused select() would
     // otherwise rebuild the Screen, about half a second each, on every pass for ever).
     if (refused_ && wanted != refused_for_) refused_ = false;
     if (wanted == current) return Action::None;
     if (refused_) return Action::None;
+    // While booting nothing is built in theme colours but the pipeline's colour tables: the
+    // first Screen is then built in the wanted theme, never built dark and rebuilt light.
+    if (!screen_alive) return Action::Select;
     return Action::Rebuild;
   }
-  /// What the rebuild for `wanted` did: `selected` is rebuild_in_theme()'s result. True when it
+  /// What the Select or Rebuild for `wanted` did: `selected` is what it returned. True when it
   /// was refused, which happens once per wanted theme (the caller logs it then).
   bool attempted(ThemeId wanted, bool selected) {
     if (selected) return false;

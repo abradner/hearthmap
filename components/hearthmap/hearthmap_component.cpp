@@ -276,6 +276,7 @@ void HearthmapComponent::loop() {
   this->log_perf_();
   switch (this->phase_) {
     case Phase::Booting: {
+      this->follow_theme_();  // no Screen yet: a select only, so the first is built in it
       const uint32_t t0 = micros();
       this->boot_slice_();
       this->perf_.own_work(0, micros() - t0);  // boot work is counted with the heat work
@@ -285,13 +286,7 @@ void HearthmapComponent::loop() {
     case Phase::WaitingForTime:
     case Phase::Running: break;
   }
-  {
-    const hm::ui::theme::ThemeId wanted = this->theme_follow_.wanted();
-    if (this->theme_policy_.decide(wanted, hm::ui::theme::current().id) ==
-        ThemeSwitchPolicy::Action::Rebuild) {
-      this->apply_theme_(wanted);
-    }
-  }
+  this->follow_theme_();
   if (!this->clock_->now().is_valid()) {
     if (this->phase_ != Phase::WaitingForTime) {
       this->phase_ = Phase::WaitingForTime;
@@ -486,9 +481,32 @@ std::unique_ptr<hm::ui::Screen> HearthmapComponent::make_screen_(std::size_t pul
   return screen;
 }
 
-// The theme follows the sun (D-084): a full rebuild, never a palette swap, since everything baked
-// (the map bake, heat images, sprite frames, graphs, round photos, widget styles) is in the old
-// colours. On the main loop, outside any LVGL callback. The steps and their order are
+// The theme follows theme_follow_ (D-084), as ThemeSwitchPolicy decides each pass: before the
+// Screen exists (booting) a select and the pipeline's palette only, after it a rebuild.
+void HearthmapComponent::follow_theme_() {
+  const hm::ui::theme::ThemeId wanted = this->theme_follow_.wanted();
+  switch (
+      this->theme_policy_.decide(wanted, hm::ui::theme::current().id, this->screen_ != nullptr)) {
+    case ThemeSwitchPolicy::Action::None: return;
+    case ThemeSwitchPolicy::Action::Rebuild: this->apply_theme_(wanted); return;
+    case ThemeSwitchPolicy::Action::Select: break;
+  }
+  const bool selected =
+      select_before_screen(wanted, *this->pipeline_,
+                           [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
+  if (this->theme_policy_.attempted(wanted, selected)) {
+    ESP_LOGE(TAG, "theme: %s refused before the screen was built; staying %s",
+             hm::ui::theme::theme_for(wanted).name, hm::ui::theme::current().name);
+    return;
+  }
+  this->style_status_();
+  ESP_LOGI(TAG, "theme: %s (%s), before the screen is built", hm::ui::theme::current().name,
+           this->theme_entity_);
+}
+
+// A change once the Screen exists (D-084): a full rebuild, never a palette swap, since everything
+// baked (the map bake, heat images, sprite frames, graphs, round photos, widget styles) is in the
+// old colours. On the main loop, outside any LVGL callback. The steps and their order are
 // rebuild_in_theme()'s (theme_switch.h, host-tested): revoke every present-table piece, take the
 // heat rebuild back from the worker, destroy the Screen, select the theme and rebuild the heat
 // colour tables, build a new Screen against the boot's sprite budget. The new Screen shows the

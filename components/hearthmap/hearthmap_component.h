@@ -123,7 +123,10 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   /// A Screen over the heat image and the present table, with `pulse_budget` for its sprites
   /// (the boot's figure, pulse_budget_, every time).
   std::unique_ptr<hm::ui::Screen> make_screen_(std::size_t pulse_budget);
-  /// Tears the Screen down and builds it again in `want` (D-084), when theme_policy_ says so.
+  /// Once a pass, booting or not: switches to the theme theme_follow_ wants, as theme_policy_
+  /// decides (D-084).
+  void follow_theme_();
+  /// Tears the Screen down and builds it again in `want` (D-084).
   void apply_theme_(hm::ui::theme::ThemeId want);
   void style_status_();
   /// The frame player over the Screen's present table, on its task when it can run (D-082).

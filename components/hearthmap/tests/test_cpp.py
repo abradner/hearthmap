@@ -2876,19 +2876,30 @@ struct Panel {
   Policy policy;
   Pipeline pipeline;
   std::unique_ptr<Screen> screen;
-  int built = 0, rebuilds = 0, refusals_logged = 0;
+  int built = 0, rebuilds = 0, selects = 0, refusals_logged = 0;
   ThemeId built_in = ThemeId::Dark;
   bool refuse = false;  ///< the injected select() refuses
-  /// One loop() pass, as HearthmapComponent::loop() runs it.
+  bool select_ok(ThemeId id) { return refuse ? false : theme::select(id); }
+  /// One loop() pass, as HearthmapComponent::follow_theme_() runs it.
   void pass(ThemeId wanted) {
-    if (policy.decide(wanted, theme::current().id) != Action::Rebuild) return;
+    const Action a = policy.decide(wanted, theme::current().id, screen != nullptr);
+    if (a == Action::None) return;
+    if (a == Action::Select) {
+      ++selects;
+      const bool selected = esphome::hearthmap_panel::select_before_screen(
+          wanted, pipeline, [this](ThemeId id) { return select_ok(id); });
+      if (policy.attempted(wanted, selected)) ++refusals_logged;
+      return;
+    }
     ++rebuilds;
     const bool selected = esphome::hearthmap_panel::rebuild_in_theme(
         wanted, nullptr, pipeline, screen, 1024,
         [this](std::size_t) { return std::make_unique<Screen>(*this); },
-        [this](ThemeId id) { return refuse ? false : theme::select(id); });
+        [this](ThemeId id) { return select_ok(id); });
     if (policy.attempted(wanted, selected)) ++refusals_logged;
   }
+  /// The end of boot: the first Screen.
+  void boot_done() { screen = std::make_unique<Screen>(*this); }
 };
 
 int main() {
@@ -2917,6 +2928,41 @@ int main() {
     p.screen.reset();
     CHECK(theme::select(ThemeId::Dark));
   }
+  // M4, the entity's state before the first Screen (booting): selected, the pipeline's palette
+  // set, and the first Screen built light; never a dark one built and torn down.
+  {
+    Panel p;
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);  // booting: no Screen
+    CHECK(p.selects == 1);
+    CHECK(p.rebuilds == 0);
+    CHECK(p.built == 0);
+    CHECK(theme::current().id == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.boot_done();
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.built == 1);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.rebuilds == 0);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
+  // M4, the state after the first Screen: built dark (dark until Home Assistant answers), then
+  // the switch rebuilds it light.
+  {
+    Panel p;
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Dark);  // nothing heard yet: auto is dark
+    CHECK(p.selects == 0);
+    p.boot_done();
+    CHECK(p.built_in == ThemeId::Dark);
+    for (int i = 0; i < 10; ++i) p.pass(ThemeId::Light);
+    CHECK(p.selects == 0);
+    CHECK(p.rebuilds == 1);
+    CHECK(p.built == 2);
+    CHECK(p.built_in == ThemeId::Light);
+    CHECK(p.pipeline.palette == &theme::kLight.heat_palette);
+    p.screen.reset();
+    CHECK(theme::select(ThemeId::Dark));
+  }
   std::printf("theme policy: %d failures\n", failures);
   return failures == 0 ? 0 : 1;
 }
@@ -2925,7 +2971,8 @@ int main() {
 
 def test_theme_switch_policy(tmp_path):
     """D-084: when loop() switches. A refused select() is tried once and logged once, then left
-    until the wanted theme changes."""
+    until the wanted theme changes. While booting (no Screen) the theme is selected without a
+    rebuild, so the first Screen is built in it; once a Screen exists, a change rebuilds."""
     (tmp_path / "policy_test.cpp").write_text(THEME_POLICY_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "policy_test.cpp"), str(REPO / "ui_lvgl/src/theme.cpp"),
                                     str(REPO / "ui_lvgl/src/frame_player.cpp"),

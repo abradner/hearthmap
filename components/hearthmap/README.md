@@ -114,7 +114,9 @@ config is proven to be refused, and the example proven to load.
   any other state and shows the light theme while it reads `above_horizon`, the dark one while
   `below_horizon`. Until it first answers (every boot, and while Home Assistant has not connected)
   the panel is dark; `unavailable`, `unknown` and any other state keep the theme it has; a reboot
-  forgets it (kept in RAM, never written to flash). A change rebuilds the screen on the main loop:
+  forgets it (kept in RAM, never written to flash). An answer that comes while the panel is still
+  booting is taken before the screen is built, so the screen is built once, in that theme. A
+  change once the screen is up rebuilds it on the main loop:
   pulse frames stop being pushed, the heat rebuild and the sprite job are taken back from the
   worker, the screen is destroyed and built again in the new colours, then shows what it shows at
   boot (background and widgets at once, the heat image once the shown layer is redrawn, pulses as

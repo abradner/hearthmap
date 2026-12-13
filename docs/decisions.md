@@ -2286,7 +2286,10 @@ and a missed one is a half-themed tile with no test able to name it; the rebuild
 path, which every golden already checks. It happens twice a day, and costs about a boot's
 screen-and-sprites time. **Before Home Assistant answers**, and so at every boot with `auto`, the
 theme is dark; while it is unreachable, or the entity reads `unavailable` or `unknown`, the last
-theme stays. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+theme stays. An answer that arrives while the panel is still booting (no Screen yet) selects the
+theme and sets the pipeline's heat colours there and then (`select_before_screen()`), so the
+first Screen is built in it: a daytime boot no longer builds a dark Screen only to tear it down.
+An answer after the first Screen runs the switch. The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
 the sun from the time and a configured location was not built (one more thing to configure, for
 the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
 construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running
