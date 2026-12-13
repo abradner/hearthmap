@@ -2354,15 +2354,16 @@ get sun read low every afternoon, when the topsoil round them dries, and recover
 no water, so the panel calls them thirsty every sunny afternoon. **The owner's decision
 (2026-12-13): a two-week pilot of one rule, plus one button to record when the panel's
 recommendation for a plant was noticeably wrong; no heat guard, no prediction.** The rule and its
-constants come from an offline study over real history (not in this repo): far fewer afternoon
-false-dry flags, at the cost of noticing a real dry-out up to a day late.
+recommended constants come from an offline study over real history (not in this repo): far
+fewer afternoon false-dry flags, at the cost of noticing a real dry-out up to a day late.
 (1) **Config:** `soil.rule: raw | plateau` (schema `$defs/soil`, `config.h` `SoilConfig`), default
 `raw`, so every existing config is unchanged; `validate()`, the defaults check, the host parser,
 the codegen, the editor (a select, round-tripped) and the example (`raw`, written out) move
 together. (2) **The rule** (`core/include/hearthmap/soil_rule.h`, pure): P is the median of the
-pot's history buckets starting 03:00 to 06:30 local time (at least 3 non-empty, completed
-buckets), valid from 06:30, used up to 30 h after; the newer of the two latest nights, else the
-older one within its 30 h. **E = max(live, P)** whenever a P is usable, and the live reading
+pot's history buckets starting 03:00 to 06:30 local time (at least 4 non-empty, completed
+buckets, 2 h; the study's statement said 3, which at 30-minute buckets is only 1.5 h), valid
+from 06:30, used up to 30 h after; the newer of the two latest nights, else the older one within
+its 30 h. **E = max(live, P)** whenever a P is usable, and the live reading
 otherwise: nothing else feeds it. Changed in review round 1 (PR 56): the first version used the
 live reading whenever a watering had been detected after P's window began, and a review probe
 showed how that misfires: a gap in history during the afternoon recovery (a Home Assistant
@@ -2380,6 +2381,10 @@ study's confirm-or-forget step (a watering the next P did not raise by 3 points 
 gone: the review found it almost never applied, and with the flag for display only nothing
 depends on it. A fast recovery with no water can still set the flag; it cannot make the pot read
 dry. The version string stays `plateau-1`: it was never flashed or recorded outside tests.
+**Constants and the study** (corrected in review round 1; the first version said "every constant
+is the study's"): the study measured on hourly means; its recommended panel rule was stated on
+30-minute buckets, and these constants are those recommended values translated to the panel's
+30-minute buckets, not verified at that resolution: that is one of the things the pilot tests.
 Every constant is named, and the version is `kSoilRuleVersion` = `plateau-1`. **Units:** history
 buckets hold the calibrated fraction (1 - thirst, clamped to 0..1, D-081), not raw values; the
 study's points are raw sensor points, the unit `dry` and `wet` are written in, so the rule works

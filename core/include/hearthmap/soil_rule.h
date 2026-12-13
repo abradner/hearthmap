@@ -38,14 +38,18 @@ namespace hearthmap {
 /// press judged. Change it whenever any constant or branch below changes.
 inline constexpr const char* kSoilRuleVersion = "plateau-1";
 
-// The constants are the offline study's recommended values (D-086), except the watering's
-// contiguity and persistence, which are this implementation's (the study read hourly statistics
-// with no gaps to guard against). Not configurable: the pilot compares one rule, and a per-panel
+// The constants are the offline study's recommended values (D-086), translated to 30-minute
+// buckets: the study measured on hourly means, so none is verified at this resolution, which is
+// one of the things the pilot tests. Not the study's: the plateau's minimum of 4 buckets, and the
+// watering's contiguity and persistence (the study's hourly statistics had no gaps to guard
+// against). Not configurable: the pilot compares one rule, and a per-panel
 // knob would make its feedback records incomparable. The plateau window's hours are in
 // mornings.h.
 
-/// P needs at least this many non-empty buckets in its window.
-inline constexpr std::size_t kPlateauMinBuckets = 3;
+/// P needs at least this many non-empty buckets in its window: 2 h of the 3.5 h window. The
+/// study's statement of the rule said 3 (of 30-minute buckets), but it measured on hourly means;
+/// 3 half-hour buckets is only 1.5 h, so the pilot asks for 4 (review round 1).
+inline constexpr std::size_t kPlateauMinBuckets = 4;
 /// P older than this (from its window's end) is not used.
 inline constexpr Seconds kPlateauMaxAge = 30 * 3600;
 /// A watering (shown as "watered today", never an input to E): a bucket at least this many

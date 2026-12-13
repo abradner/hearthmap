@@ -382,7 +382,8 @@ TEST_CASE("E is the higher of the two: a live reading above the plateau is used 
   CHECK_FALSE(r.from_plateau);
 }
 
-TEST_CASE("the plateau needs three buckets; with fewer the night before stands in, up to 30 h") {
+TEST_CASE(
+    "the plateau needs four buckets (2 h); with fewer the night before stands in, up to 30 h") {
   // Day 3's window (03:00-06:30, 7 buckets) keeps only the buckets listed; the rest are gaps.
   auto with_window = [](std::vector<double> kept_hours) {
     return [kept_hours](Timestamp t) -> std::optional<double> {
@@ -395,17 +396,17 @@ TEST_CASE("the plateau needs three buckets; with fewer the night before stands i
       return 0.40 - dip(t, 0.25);  // other nights: 40 %
     };
   };
-  SUBCASE("exactly three: P from today") {
+  SUBCASE("exactly four: P from today") {
     Pot pot;
-    pot.fill(at(0, 0), at(3, 15), with_window({3.0, 4.5, 6.0}));
+    pot.fill(at(0, 0), at(3, 15), with_window({3.0, 4.0, 4.5, 6.0}));
     const SoilRuleResult r = judge(pot, at(3, 15), 0.2);
     REQUIRE(r.plateau);
     CHECK(*r.plateau == doctest::Approx(0.45));
     CHECK(r.plateau_from == at(3, 6.5));
   }
-  SUBCASE("two: yesterday's P, 24.5 h old at 07:00") {
+  SUBCASE("three (1.5 h): yesterday's P, 24.5 h old at 07:00") {
     Pot pot;
-    pot.fill(at(0, 0), at(3, 7), with_window({3.0, 6.0}));
+    pot.fill(at(0, 0), at(3, 7), with_window({3.0, 4.5, 6.0}));
     const SoilRuleResult r = judge(pot, at(3, 7), 0.2);
     REQUIRE(r.plateau);
     CHECK(*r.plateau == doctest::Approx(0.40));
@@ -430,9 +431,9 @@ TEST_CASE("the plateau needs three buckets; with fewer the night before stands i
 
 TEST_CASE("a window ending inside a bucket counts only completed buckets") {
   // At UTC+5:45 the night's window is 21:15 to 00:45 UTC, so its last bucket (00:30 to 01:00) is
-  // still in progress at 00:48. Two completed buckets and that one hold values: no plateau yet.
+  // still in progress at 00:48. Three completed buckets and that one hold values: no plateau yet.
   auto model = [](Timestamp t) -> std::optional<double> {
-    if (t == at(2, 23) || t == at(2, 23.5)) return 0.40;
+    if (t == at(2, 22.5) || t == at(2, 23) || t == at(2, 23.5)) return 0.40;
     if (t >= at(3, 0.5) && t < at(3, 1)) return 0.40;
     return std::nullopt;
   };
