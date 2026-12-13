@@ -659,3 +659,119 @@ TEST_CASE("ring pieces: each layer's tiles are cut only by the pins that can pul
   ok = f.layer->verify_shown(&why);
   CHECK(ok);
 }
+
+namespace {
+/// Refuses every allocation of exactly `bytes` while armed (one piece's frame set).
+struct RefuseSize final : BulkMemory {
+  std::size_t bytes = 0;
+  bool armed = false;
+  std::size_t refused = 0;
+  void* allocate(std::size_t n, std::size_t align) override {
+    if (armed && n == bytes) {
+      ++refused;
+      return nullptr;
+    }
+    return system_bulk_memory().allocate(n, align);
+  }
+  void deallocate(void* p, std::size_t n) override { system_bulk_memory().deallocate(p, n); }
+};
+}  // namespace
+
+TEST_CASE("ring pieces: a refused rebuild of a shared piece hides no ring that was showing") {
+  // Both rings of two_rings() hold the pieces where their tiles overlap. One of those is
+  // rebuilt (the map under it changed) and the port refuses its new frame set: the old set
+  // keeps playing, so both rings stay shown (a refusal used to free the piece and hide every
+  // ring whose tile holds it). The piece waits for the next change under it, then is rebuilt.
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    const Scene s = two_rings();
+    Fixture f(s, kMuch);
+    f.start(s);
+    REQUIRE(f.stats().rings_shown == 2U);
+    std::size_t shared = f.layer->piece_count();
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      if (v.cover.size() == 2U) shared = i;
+    }
+    REQUIRE(shared < f.layer->piece_count());
+    const PulsePieceView v = f.layer->piece_view(shared);
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    mem.bytes = (px * v.count + 32U + w) * 2U;  // its set: frames, guard words, padding row
+    mem.armed = true;
+    const PulseStats before = f.stats();
+    f.recolour();
+    f.layer->mark_dirty(v.area);
+    f.settle();
+    PulseStats st = f.stats();
+    CHECK(mem.refused >= 1U);
+    CHECK(st.alloc_failures > before.alloc_failures);
+    CHECK(st.sets_built == before.sets_built);
+    CHECK(st.rings_shown == 2U);
+    for (std::size_t r : s.rings_on) CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[r]));
+    const PulsePieceView after = f.layer->piece_view(shared);
+    CHECK(after.shown);
+    CHECK(after.frames == v.frames);  // the old set, still playing
+    const char* why = "";
+    bool ok = f.layer->verify_shown(&why);
+    INFO(why);
+    CHECK(ok);
+    // It waits (no retry spinning under pressure) until something changes under it again.
+    CHECK_FALSE(f.layer->pending());
+    mem.armed = false;
+    f.layer->mark_dirty(v.area);
+    f.settle();
+    st = f.stats();
+    CHECK(st.sets_built == before.sets_built + 1U);
+    f.layer->mark_all_dirty(false);  // the rest of the map was recoloured too
+    f.settle();
+    std::size_t bad = 0;
+    CHECK(compare_with_tiles(f, s.rings_on, bad) > 0U);
+    CHECK(bad == 0U);
+    ok = f.layer->verify_shown(&why);
+    CHECK(ok);
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}
+
+TEST_CASE("ring pieces: a refused first build of a piece hides only the rings that need it") {
+  // Ring 2 of three_rings() starts while 0 and 1 show; a piece only ring 2's tile holds is
+  // refused its first set. Ring 2 cannot show (a ring appears whole); 0 and 1 stay shown.
+  RefuseSize mem;
+  REQUIRE(set_bulk_memory(&mem));
+  {
+    const Scene s = three_rings();
+    Scene first = s;
+    first.rings_on = {0, 1};
+    Fixture f(s, kMuch);
+    f.start(first);
+    REQUIRE(f.stats().rings_shown == 2U);
+    std::size_t own = f.layer->piece_count();
+    for (std::size_t i = 0; i < f.layer->piece_count(); ++i) {
+      const PulsePieceView v = f.layer->piece_view(i);
+      if (v.cover.size() == 1U && v.cover[0] == 2U) own = i;
+    }
+    REQUIRE(own < f.layer->piece_count());
+    const PulsePieceView v = f.layer->piece_view(own);
+    const auto w = static_cast<std::size_t>(lv_area_get_width(&v.area));
+    const std::size_t px = static_cast<std::size_t>(lv_area_get_size(&v.area));
+    mem.bytes = (px * 48U + 32U + w) * 2U;
+    mem.armed = true;
+    f.layer->set_ring(2, true);
+    f.settle();
+    CHECK(mem.refused >= 1U);
+    CHECK(lv_obj_is_hidden(f.layer->ring_objects()[2]));
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[0]));
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[1]));
+    const char* why = "";
+    const bool ok = f.layer->verify_shown(&why);
+    INFO(why);
+    CHECK(ok);
+    mem.armed = false;
+    f.layer->mark_dirty(v.area);
+    f.settle();
+    CHECK_FALSE(lv_obj_is_hidden(f.layer->ring_objects()[2]));
+  }
+  REQUIRE(set_bulk_memory(nullptr));
+}

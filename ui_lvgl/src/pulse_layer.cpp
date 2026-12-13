@@ -1804,10 +1804,21 @@ void PulseLayer::finish_job() {
 }
 
 void PulseLayer::starve(Tile& t) {
-  // The port refused a buffer for this unit: it gives back what it holds and stops showing (its
-  // captures may already be newer than its frames), and waits for the next change under it
-  // rather than asking again at once.
+  // The port refused a buffer for this unit. It waits for the next change under it rather than
+  // asking again at once (under steady pressure that would refuse again every step).
   ++stats_.alloc_failures;
+  if (t.shown.complete && t.shown.count > 0 && !t.hidden) {
+    // A complete set plays and may go on playing (the map under it is the same layer's, not
+    // stepped aside for): it keeps playing (D-085). A ring piece is shared by every ring whose
+    // tile holds it, so freeing it would hide them all; kept, a ring it was current for stays
+    // shown with the frames it had, and a ring it is not current for (one that started or
+    // stopped since) waits as it would for any rebuild. Its captures may be newer than the set
+    // now, so they no longer vouch for it (D-071). A set that has stepped aside (another
+    // layer's colours under it) is of no use and goes, as before.
+    t.captures_match = false;
+    t.dirty = false;
+    return;
+  }
   release(t);
   t.dirty = false;
   update_visibility();

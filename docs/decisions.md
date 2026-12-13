@@ -2330,6 +2330,19 @@ changing pixels per piece; 3, phases as a wave; 4, alternating groups); none of 
 - **A ring appears whole**: it shows once every piece of its tile plays a set built or kept while
   it pulsed (`ring_ready()`); a piece shows while a shown ring's tile holds it. Outline cells
   are cut against the shown rings' tiles, which their pieces fill exactly, as before.
+- **A refused buffer keeps the old set playing** (`starve()`): a piece is shared by every ring
+  whose tile holds it, so freeing it on a refusal would hide all of them (per tile, a refusal
+  hid one ring). A piece the port refuses that still plays a complete set it has not stepped
+  aside from keeps it: rings it was current for stay shown, a ring that started since waits as
+  for any rebuild, and the piece waits for the next change under it rather than asking again at
+  once (under steady pressure it would only be refused again). A piece with no such set (never
+  built, or hidden for another layer's colours) is freed as before, which hides only the rings
+  that need it. A refusal does not step the rate down: `need_at()` already fits the budget, so a
+  refusal says the port holds less than the budget promised, which is the embedder's to see
+  (`PulseStats::alloc_failures`, D-064's guard pauses builds). Guard: `pulse_pieces_test.cpp`,
+  a refused rebuild of a shared piece (both rings stay shown on the old set, then rebuilt at the
+  next change; red when `starve()` frees it) and a refused first build (only the starting ring
+  waits).
 - **Memory:** `need_at()` counts every live piece's captures and frames, and the largest pair of
   one piece's replacement set and its tables (a table per pulsing ring whose reach meets it and
   per pulsing room reaching it): the peak of a rebuild, exactly. Jobs, the worker hand-off,
