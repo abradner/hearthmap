@@ -5,6 +5,7 @@ set(HEARTHMAP_CORE_HEADERS
   calibration.h
   colour_scale.h
   config.h
+  feedback.h
   geometry.h
   heat_field.h
   history.h
@@ -20,6 +21,7 @@ set(HEARTHMAP_CORE_SOURCES
   src/calibration.cpp
   src/colour_scale.cpp
   src/config.cpp
+  src/feedback.cpp
   src/geometry.cpp
   src/heat_field.cpp
   src/history.cpp

@@ -277,6 +277,7 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event) 
       if (find_pin(config, event.pin_id)) next.selected_pin = event.pin_id;
       break;
     case UiEvent::Type::CloseDetail: next.selected_pin.reset(); break;
+    case UiEvent::Type::Feedback: break;
   }
   return next;
 }
@@ -299,6 +300,9 @@ std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open,
       if (!detail_open) return std::nullopt;
       return UiEvent::close_detail();
     case Touch::Target::DetailBody: return std::nullopt;
+    case Touch::Target::DetailFeedback:
+      if (!detail_open) return std::nullopt;
+      return UiEvent::feedback();
   }
   return std::nullopt;
 }
@@ -335,8 +339,17 @@ HouseSummary house_summary(const Config& config, const Readings& readings, Times
   return HouseSummary{temp.value(), hum.value(), pm.value()};
 }
 
+void show_feedback(const Config& config, const FeedbackButton& button, std::uint32_t now_ms,
+                   ViewModel& vm) {
+  vm.detail_feedback.reset();
+  if (!vm.overlay || vm.overlay->pin_index >= config.pins.size()) return;
+  if (primary_role(config.pins[vm.overlay->pin_index].kind) != Role::Moisture) return;
+  vm.detail_feedback = button.phase(vm.overlay->pin_index, now_ms);
+}
+
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history) {
+  out.detail_feedback.reset();  // the embedder's, after the build (show_feedback())
   out.summary = house_summary(config, readings, now);
   out.active_layer = shown_layer(config, ui_state.active_layer);
   const bool layer_enabled = config.layer(out.active_layer).enabled;

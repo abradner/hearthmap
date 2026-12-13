@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/feedback.h"
 #include "hearthmap/geometry.h"
 #include "hearthmap/heat_field.h"
 #include "hearthmap/history.h"
@@ -53,6 +54,9 @@ struct UiEvent {
     SelectLayer,  ///< A layer tab was tapped; `layer`.
     TapHudItem,   ///< A HUD row was tapped; `pin_id`.
     CloseDetail,  ///< The detail's own close control (the sidebar's back pill, the takeover's ×).
+    /// The detail's feedback button (D-086), for the selected pin. Not a UiState change: apply()
+    /// leaves the state as it is; the embedder hands it to its FeedbackButton.
+    Feedback,
   };
 
   Type type = Type::CloseDetail;
@@ -66,6 +70,7 @@ struct UiEvent {
     return UiEvent{Type::TapHudItem, {}, {}, std::move(id)};
   }
   static UiEvent close_detail() { return UiEvent{}; }
+  static UiEvent feedback() { return UiEvent{Type::Feedback, {}, {}, {}}; }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -99,6 +104,7 @@ HitResult hit_test(const Config& config, CanvasPoint point,
 ///   selection stays as it is.
 /// - TapHudItem: selected_pin = pin_id when it names a pin in config, else unchanged.
 /// - CloseDetail: selected_pin = nullopt.
+/// - Feedback: unchanged (the embedder's FeedbackButton takes it, D-086).
 UiState apply(const Config& config, const UiState& state, const UiEvent& event);
 
 // ---------------------------------------------------------------------------------------------
@@ -109,11 +115,12 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event);
 /// which event (if any) that touch becomes is route_touch()'s decision, not the widget's.
 struct Touch {
   enum class Target : std::uint8_t {
-    Map,          ///< The map; `point` in canvas pixels.
-    LayerTab,     ///< A layer tab; `layer`.
-    HudRow,       ///< A thirsty-plant row; `pin_id`.
-    DetailClose,  ///< The detail's close control: the sidebar's back pill, the takeover's ×.
-    DetailBody,   ///< Anywhere else on the detail panel.
+    Map,             ///< The map; `point` in canvas pixels.
+    LayerTab,        ///< A layer tab; `layer`.
+    HudRow,          ///< A thirsty-plant row; `pin_id`.
+    DetailClose,     ///< The detail's close control: the sidebar's back pill, the takeover's ×.
+    DetailBody,      ///< Anywhere else on the detail panel.
+    DetailFeedback,  ///< The detail's feedback button (shown only when the embedder offers it).
   };
   Target target = Target::Map;
   CanvasPoint point;
@@ -125,6 +132,7 @@ struct Touch {
   static Touch hud_row(std::string id) { return Touch{Target::HudRow, {}, {}, std::move(id)}; }
   static Touch detail_close() { return Touch{Target::DetailClose, {}, {}, {}}; }
   static Touch detail_body() { return Touch{Target::DetailBody, {}, {}, {}}; }
+  static Touch detail_feedback() { return Touch{Target::DetailFeedback, {}, {}, {}}; }
 };
 
 /// The event a touch sends, or nullopt for none. `detail_open`: the detail of a selected pin is
@@ -137,6 +145,8 @@ struct Touch {
 ///   DetailClose -> CloseDetail; DetailBody -> none.
 /// - Open as a Takeover, which is modal (the map is not visible): DetailClose -> CloseDetail;
 ///   everything else -> none.
+/// - DetailFeedback, in either placement: Feedback while the detail is open, none otherwise (it
+///   is on the detail, so the takeover's modality does not hide it).
 std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open, const Touch& touch);
 
 // ---------------------------------------------------------------------------------------------
@@ -255,6 +265,10 @@ struct ViewModel {
   /// "No history yet". Kept here rather than in OverlayView so the columns' storage outlives
   /// clearing the selection (see the allocation contract below).
   std::array<HistoryView, 2> overlay_history;
+  /// The detail's feedback button (D-086): what it shows, or nullopt for no button. Never filled
+  /// by build_view_model(), which clears it: the embedder offers the button by calling
+  /// show_feedback() after each build, so forgetting to shows no button rather than a stale one.
+  std::optional<FeedbackPhase> detail_feedback;
 };
 
 /// Everything the screen shows for (config, readings, now, ui_state), written into `out`,
@@ -274,6 +288,12 @@ struct ViewModel {
 /// and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
+
+/// Offers the detail's feedback button (D-086): with the detail open on a plant or soil pin,
+/// vm.detail_feedback = button.phase(that pin, now_ms); otherwise nullopt (climate pins have no
+/// button). Call after build_view_model(), only when the embedder can take presses.
+void show_feedback(const Config& config, const FeedbackButton& button, std::uint32_t now_ms,
+                   ViewModel& vm);
 
 /// Returning form of build_view_model(); allocates.
 ViewModel build_view_model(const Config& config, const Readings& readings, Timestamp now,
