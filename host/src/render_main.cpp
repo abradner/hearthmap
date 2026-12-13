@@ -2,8 +2,10 @@
 //
 //   hearthmap-render --config <json> --readings <json> --out frame.png
 //                    [--layer temperature|humidity|soil|air] [--tap x,y ...] [--time-ms N]
-//                    [--photos <dir>] [--utc-offset-min N] [--timing]
+//                    [--photos <dir>] [--utc-offset-min N] [--theme dark|light] [--timing]
 //   hearthmap-render --check --config <json>
+//
+// --theme picks the colour set (dark by default, as the golden images are; D-084).
 //
 // --check loads the config exactly as the panel will judge it (the JSON source, then core's
 // validate()), prints every issue with its JSON-pointer path and exits 1 on any error, 0
@@ -27,6 +29,7 @@
 
 #include "app.h"
 #include "headless.h"
+#include "hearthmap/ui/theme.h"
 #include "json_config.h"
 #include "photos.h"
 #include "png_io.h"
@@ -39,7 +42,8 @@ int usage(const char* msg) {
   std::cerr << "hearthmap-render: " << msg << "\n"
             << "usage: hearthmap-render --config <json> --readings <json> --out <png>\n"
             << "         [--layer temperature|humidity|soil|air] [--tap x,y ...]\n"
-            << "         [--time-ms N] [--photos <dir>] [--utc-offset-min N] [--timing]\n"
+            << "         [--time-ms N] [--photos <dir>] [--utc-offset-min N]\n"
+            << "         [--theme dark|light] [--timing]\n"
             << "       hearthmap-render --check --config <json>\n";
   return 2;
 }
@@ -89,6 +93,7 @@ int main(int argc, char** argv) {
   std::string out_path;
   std::string photos_dir;
   std::optional<Layer> layer;
+  hearthmap::ui::theme::ThemeId theme = hearthmap::ui::theme::ThemeId::Dark;
   std::vector<std::pair<int, int>> taps;
   long time_ms = 0;
   long utc_offset = 0;
@@ -122,6 +127,14 @@ int main(int argc, char** argv) {
     } else if (a == "--layer") {
       layer = parse_layer(*v);
       if (!layer) return usage("--layer must be temperature, humidity, soil or air");
+    } else if (a == "--theme") {
+      if (*v == "dark") {
+        theme = hearthmap::ui::theme::ThemeId::Dark;
+      } else if (*v == "light") {
+        theme = hearthmap::ui::theme::ThemeId::Light;
+      } else {
+        return usage("--theme must be dark or light");
+      }
     } else if (a == "--tap") {
       const auto comma = v->find(',');
       long x = 0;
@@ -176,6 +189,7 @@ int main(int argc, char** argv) {
   }
 
   const Config& config = *loaded.config;
+  if (!hearthmap::ui::theme::select(theme)) return usage("--theme: a Screen already exists");
   host::HeadlessDisplay display(config.canvas.width, config.canvas.height);
   std::unique_ptr<host::DirectoryPhotos> photos;
   if (!photos_dir.empty()) photos = std::make_unique<host::DirectoryPhotos>(photos_dir);
