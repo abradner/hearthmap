@@ -51,6 +51,13 @@ bool has_error_at(const std::vector<ConfigIssue>& issues, const std::string& pat
   return false;
 }
 
+std::string error_at(const std::vector<ConfigIssue>& issues, const std::string& path) {
+  for (const ConfigIssue& i : issues) {
+    if (i.severity == IssueSeverity::Error && i.path == path) return i.message;
+  }
+  return {};
+}
+
 // One touch routed for (placement, open) and, when it sends an event, applied.
 UiState touch(const Config& c, DetailPlacement placement, const UiState& s, const Touch& t) {
   const std::optional<UiEvent> e = route_touch(placement, s.selected_pin.has_value(), t);
@@ -109,6 +116,10 @@ TEST_CASE("placement: a canvas too short for the sidebar is a takeover and refus
   CHECK(detail_placement(c) == DetailPlacement::Takeover);  // auto falls back
   c.detail.presentation = DetailPresentation::Sidebar;
   CHECK(has_error_at(validate(c), "/detail/presentation"));  // explicit sidebar is refused
+  // The message names what failed: the height (the column is wide enough).
+  const std::string why = error_at(validate(c), "/detail/presentation");
+  CHECK(why.find("692 px tall") != std::string::npos);
+  CHECK(why.find("360 px column") == std::string::npos);
   c.detail.presentation = DetailPresentation::Takeover;
   CHECK_FALSE(has_error_at(validate(c), "/detail/presentation"));
 }
@@ -127,6 +138,10 @@ TEST_CASE("validate: a sidebar that does not fit is an error; auto and takeover 
   c.canvas.map_area.width = 821;  // 359 px left
   c.detail.presentation = DetailPresentation::Sidebar;
   CHECK(has_error_at(validate(c), "/detail/presentation"));
+  // Too narrow: the message names the column, and the height rule beside it.
+  const std::string why = error_at(validate(c), "/detail/presentation");
+  CHECK(why.find("360 px column") != std::string::npos);
+  CHECK(why.find("692 px tall") != std::string::npos);
   c.detail.presentation = DetailPresentation::Auto;
   CHECK_FALSE(has_error_at(validate(c), "/detail/presentation"));
   c.detail.presentation = DetailPresentation::Takeover;

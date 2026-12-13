@@ -8,6 +8,8 @@ import {
   DEFAULT_HEAT,
   DEFAULT_HUD_MAX_ITEMS,
   DEFAULT_STALE_AFTER_S,
+  DETAIL_SIDEBAR_MIN_HEIGHT,
+  DETAIL_SIDEBAR_WIDTH,
   LAYER_UNITS,
   PHOTO_SIZE_PX,
   PRIMARY_ROLE,
@@ -730,7 +732,7 @@ export class Sidebar {
           h("option", { value: "", selected: c.detail?.presentation === undefined }, "auto (default)"),
           DETAIL_PRESENTATIONS.map((p) => h("option", { value: p, selected: c.detail?.presentation === p }, p)),
         ),
-        "Where a tapped pin's detail shows: sidebar (in the HUD column, beside the map; needs 360 px right of the map area), takeover (the whole screen), or auto (sidebar when it fits).",
+        `Where a tapped pin's detail shows: sidebar (in the HUD column, beside the map; needs ${DETAIL_SIDEBAR_WIDTH} px right of the map area and a canvas at least ${DETAIL_SIDEBAR_MIN_HEIGHT} px tall), takeover (the whole screen), or auto (sidebar when it fits).`,
       ),
       field(
         "Start-up layer",

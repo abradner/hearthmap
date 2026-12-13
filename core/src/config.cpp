@@ -528,10 +528,20 @@ void check_scalars(const Config& config, Issues& out) {
     case DetailPresentation::Auto:
     case DetailPresentation::Takeover: break;
     case DetailPresentation::Sidebar:
+      // sidebar_fits() holds both conditions; the message names the one that failed (as the
+      // editor's check does).
       if (!sidebar_fits(config.canvas)) {
+        const Canvas& c = config.canvas;
+        const bool wide = static_cast<std::int64_t>(c.width) -
+                              (static_cast<std::int64_t>(c.map_area.x) + c.map_area.width) >=
+                          kDetailSidebarWidth;
+        const std::string tall =
+            "a canvas at least " + std::to_string(kDetailSidebarMinHeight) + " px tall";
         out.error("/detail/presentation",
-                  "sidebar needs a 360 px column of canvas right of map_area; use auto or "
-                  "takeover");
+                  wide ? "sidebar needs " + tall + "; use auto or takeover"
+                       : "sidebar needs a " + std::to_string(kDetailSidebarWidth) +
+                             " px column of canvas right of map_area (and " + tall +
+                             "); use auto or takeover");
       }
       break;
     default: out.error("/detail/presentation", "presentation must be auto, sidebar or takeover");
