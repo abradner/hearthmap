@@ -20,6 +20,7 @@
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
 #include "hearthmap_gen/photos.h"
+#include "present_plan.h"
 #include "psram_memory.h"
 #include "readings_ingest.h"
 #include "sdkconfig.h"
@@ -133,6 +134,9 @@ void HearthmapComponent::setup() {
   // First, before anything of the UI's is allocated: its bulk storage comes from PSRAM through
   // the memory port, never from internal RAM (D-064).
   start_heap_watch();
+  // The theme to boot in (D-084): `theme: light`, or dark (auto starts dark until Home Assistant
+  // says where the sun is). No Screen exists yet, so it cannot be refused.
+  hm::ui::theme::select(this->theme_follow_.wanted());
   if (this->ui_storage_psram_ && !hm::ui::set_bulk_memory(&psram_memory())) {
     ESP_LOGE(TAG, "memory port: UI storage was allocated before setup; it stays where it is");
   }
@@ -217,8 +221,8 @@ void HearthmapComponent::setup() {
   hearthmap_device::PanelPipeline::Builder builder;
   builder.steps = this->source_.build_steps();
   builder.step = [this](hm::Config& c, std::size_t k) { this->source_.build_step(c, k); };
-  this->pipeline_ = std::make_unique<hearthmap_device::PanelPipeline>(std::move(builder),
-                                                                      hm::ui::theme::kHeatPalette);
+  this->pipeline_ = std::make_unique<hearthmap_device::PanelPipeline>(
+      std::move(builder), hm::ui::theme::current().heat_palette);
   this->pipeline_->set_heat_refresh_interval_ms(this->heat_refresh_interval_ms_);
   this->pipeline_->set_worker(this->worker_.get());
   hook_lvgl_log();  // after the lvgl component's setup, whose callback this takes over
@@ -248,6 +252,19 @@ void HearthmapComponent::subscribe_() {
           this->dirty_ = true;
         });
   }
+  if (this->theme_follow_.mode() == ThemeMode::Auto) {
+    // Any entity's state comes through the same subscription as the sensors' (D-084); loop()
+    // switches when the wanted theme changes. Unknown states change nothing (theme_follow.h).
+    const char* entity = this->theme_entity_;
+    api::global_api_server->subscribe_home_assistant_state(
+        entity, nullptr, [this, entity](StringRef state) {
+          const std::string_view s(state.c_str(), state.size());
+          if (!this->theme_follow_.on_state(s)) {
+            ESP_LOGD(TAG, "theme: %s is %.*s; keeping %s", entity, static_cast<int>(s.size()),
+                     s.data(), hm::ui::theme::current().name);
+          }
+        });
+  }
 }
 
 void HearthmapComponent::loop() {
@@ -260,6 +277,7 @@ void HearthmapComponent::loop() {
   this->log_perf_();
   switch (this->phase_) {
     case Phase::Booting: {
+      this->follow_theme_();  // no Screen yet: a select only, so the first is built in it
       const uint32_t t0 = micros();
       this->boot_slice_();
       this->perf_.own_work(0, micros() - t0);  // boot work is counted with the heat work
@@ -269,6 +287,7 @@ void HearthmapComponent::loop() {
     case Phase::WaitingForTime:
     case Phase::Running: break;
   }
+  this->follow_theme_();
   if (!this->clock_->now().is_valid()) {
     if (this->phase_ != Phase::WaitingForTime) {
       this->phase_ = Phase::WaitingForTime;
@@ -411,33 +430,24 @@ bool HearthmapComponent::start_screen_() {
       rgb565_dsc(reinterpret_cast<const uint8_t*>(this->heat_pixels_),
                  static_cast<uint32_t>(raster.width()), static_cast<uint32_t>(raster.height()));
   this->photos_.init();
-  hm::ui::ScreenDeps deps;
-  deps.fonts = hm::ui::builtin_fonts();
-  deps.sink = this;
-  deps.photos = &this->photos_;
-  deps.micros = [] { return static_cast<std::uint32_t>(micros()); };
-  deps.worker = this->worker_.get();
   // Pulse sprites hold every frame of every pulse (D-053): `sprite_memory_share` percent (75 by
   // default, the fixed share before D-082) of the PSRAM left once kPsramReserve and the map bake
   // (3 bytes a map pixel) are set aside, at least 256 KiB. Past it they take fewer frames per
   // cycle, then fewer pulses animate (D-054).
+  // The budget is set once, here: a theme switch (D-084) builds the next Screen against the same
+  // figure, after the old one has given its sprites back.
   const std::size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   const std::size_t bake = raster.pixel_count() * 3U;
-  deps.pulse_memory_bytes =
+  this->pulse_budget_ =
       sprite_budget_bytes(free_psram, kPsramReserve, bake, this->sprite_memory_share_);
   ESP_LOGI(TAG, "boot: %u KiB for pulse sprites (%u%% of %u KiB PSRAM free less reserve and bake)",
-           static_cast<unsigned>(deps.pulse_memory_bytes / 1024U),
+           static_cast<unsigned>(this->pulse_budget_ / 1024U),
            static_cast<unsigned>(this->sprite_memory_share_),
            static_cast<unsigned>(free_psram / 1024U));
-  deps.present_table = this->present_table_.get();
-  this->screen_ = std::make_unique<hm::ui::Screen>(
-      this->lvgl_->get_screen_active(), this->pipeline_->config(), &this->heat_dsc_, deps);
-  this->start_player_();
+  this->screen_ = this->make_screen_(this->pulse_budget_);
   // With a presenter, pulse frames are shown from loop(), straight to the panel where they can be
   // (D-058); otherwise LVGL's timer invalidates them as before.
-  this->screen_->set_frames_deferred(this->presenting_);
-  this->screen_->set_pulse_mode(this->pulse_mode_);
-  this->screen_->set_sprite_builds_paused(this->sprites_paused_);
+  this->attach_present_();
   // Rows of each new heat image get the walls and labels once the bake is ready (D-055).
   // With a worker the hook runs on it: it is used for a rebuild only when the bake was already
   // ready at hand-over, asked here on the main loop, and the bake never changes once ready.
@@ -453,26 +463,156 @@ bool HearthmapComponent::start_screen_() {
   return true;
 }
 
-void HearthmapComponent::start_player_() {
-  if (!this->present_table_) return;
-  if (this->present_table_->slots() == 0) {
-    // The Screen could not set the table up and released it: no player, no task. The main loop
-    // stays the presenter's owner, so frames are checked and presented one by one, as before
-    // D-082 (a task owning the presenter would refuse each of them).
-    ESP_LOGW(TAG, "present: no memory for the present table; frames are checked one by one");
-    this->present_by_ = "main (no present table)";
+std::unique_ptr<hm::ui::Screen> HearthmapComponent::make_screen_(std::size_t pulse_budget) {
+  hm::ui::ScreenDeps deps;
+  deps.fonts = hm::ui::builtin_fonts();
+  deps.sink = this;
+  deps.photos = &this->photos_;
+  deps.micros = [] { return static_cast<std::uint32_t>(micros()); };
+  deps.worker = this->worker_.get();
+  deps.pulse_memory_bytes = pulse_budget;
+  deps.present_table = this->present_table_.get();
+  auto screen = std::make_unique<hm::ui::Screen>(this->lvgl_->get_screen_active(),
+                                                 this->pipeline_->config(), &this->heat_dsc_, deps);
+  screen->set_frames_deferred(this->presenting_);
+  screen->set_pulse_mode(this->pulse_mode_);
+  screen->set_sprite_builds_paused(this->sprites_paused_);
+  return screen;
+}
+
+// The theme follows theme_follow_ (D-084), as ThemeSwitchPolicy decides each pass: before the
+// Screen exists (booting) a select and the pipeline's palette only, after it a rebuild.
+void HearthmapComponent::follow_theme_() {
+  const hm::ui::theme::ThemeId wanted = this->theme_follow_.wanted();
+  switch (this->theme_policy_.decide(wanted, hm::ui::theme::current().id, this->screen_ != nullptr,
+                                     millis())) {
+    case ThemeSwitchPolicy::Action::None: return;
+    case ThemeSwitchPolicy::Action::Rebuild: this->apply_theme_(wanted); return;
+    case ThemeSwitchPolicy::Action::Select: break;
+  }
+  const bool selected =
+      select_before_screen(wanted, *this->pipeline_,
+                           [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
+  if (this->theme_policy_.attempted(ThemeSwitchPolicy::Action::Select, wanted, selected,
+                                    millis())) {
+    ESP_LOGE(TAG, "theme: %s refused before the screen was built; staying %s",
+             hm::ui::theme::theme_for(wanted).name, hm::ui::theme::current().name);
     return;
   }
+  this->style_status_();
+  ESP_LOGI(TAG, "theme: %s (%s), before the screen is built", hm::ui::theme::current().name,
+           this->theme_entity_);
+}
+
+// A change once the Screen exists (D-084): a full rebuild, never a palette swap, since everything
+// baked (the map bake, heat images, sprite frames, graphs, round photos, widget styles) is in the
+// old colours. On the main loop, outside any LVGL callback. The steps and their order are
+// rebuild_in_theme()'s (theme_switch.h, host-tested): revoke every present-table piece, take the
+// heat rebuild back from the worker, destroy the Screen, select the theme and rebuild the heat
+// colour tables, build a new Screen against the boot's sprite budget. The new Screen shows the
+// new background and widgets at once, hides the heat image until the shown layer is drawn again,
+// and prepares its bake and sprites in loop() slices, as at boot.
+// UiState (layer, selected pin), readings and history live here and in the pipeline: kept.
+void HearthmapComponent::apply_theme_(hm::ui::theme::ThemeId want) {
+  const uint32_t t0 = millis();
+  const bool selected = rebuild_in_theme(
+      want, this->present_table_.get(), *this->pipeline_, this->screen_, this->pulse_budget_,
+      [this](std::size_t budget) { return this->make_screen_(budget); },
+      [](hm::ui::theme::ThemeId id) { return hm::ui::theme::select(id); });
+  if (this->theme_policy_.attempted(ThemeSwitchPolicy::Action::Rebuild, want, selected, millis())) {
+    // Only if a Screen were still alive, which the steps rule out. Rebuilt in the old colours,
+    // and not tried again until the wanted theme changes (ThemeSwitchPolicy): logged once.
+    ESP_LOGE(TAG,
+             "theme: %s refused (a Screen is alive); staying %s until the wanted theme changes",
+             hm::ui::theme::theme_for(want).name, hm::ui::theme::current().name);
+  }
+  this->style_status_();
+  this->attach_present_();  // the new Screen set the table up again, or could not
+  // As at boot: the kept images come back with the walls once the new bake is ready, the next
+  // image is revealed by the Screen rather than in bands, and the view is shown this pass.
+  this->rebake_requested_ = false;
+  this->band_row_ = 1 << 30;
+  this->dimmed_ = false;
+  this->heat_active_ = false;
+  this->force_view_ = true;
+  // The new Screen's counters start at zero.
+  this->last_sprite_frames_ = 0;
+  this->last_sprite_dropped_ = 0;
+  this->last_sprite_frame_us_ = 0;
+  this->last_sprite_prepare_us_ = 0;
+  this->last_sprite_not_ready_ = 0;
+  this->last_sets_built_ = 0;
+  this->last_sets_kept_ = 0;
+  this->last_sets_discarded_ = 0;
+  this->logged_rate3_ = 0;
+  this->captures_at_ok_ = 0;
+  ESP_LOGI(TAG, "theme: %s (%s); Screen rebuilt in %u ms, heat image and sprites follow",
+           hm::ui::theme::current().name,
+           this->theme_follow_.mode() == ThemeMode::Auto ? this->theme_entity_ : "fixed",
+           static_cast<unsigned>(millis() - t0));
+}
+
+// After every Screen is made (boot, theme switch): how its pulse frames reach the panel, from
+// whether it could set the present table up (present_plan.h). Each Screen sets the table up
+// afresh, so a switch can gain one the boot's Screen could not have, or lose it.
+void HearthmapComponent::attach_present_() {
+  // Screen::start_table() leaves the table without slots for any of these, and the component
+  // cannot tell which: the memory port refused the table or the planner's buffers, LVGL's heap
+  // refused one of its three display callbacks, or the house has no pulse piece at all.
+  static constexpr const char* kNoTable =
+      "no present table (its memory or LVGL's for its display callbacks refused, or no pulse "
+      "pieces)";
+  const PresentPlan plan =
+      plan_present(this->presenting_, this->present_table_ ? this->present_table_->slots() : 0U,
+                   this->player_ ? this->player_->slots() : 0U, this->presenter_task_ != nullptr);
+  if (plan.start_player) this->start_player_();  // may turn presenting_ off
+  const bool deferred = plan.deferred() && this->presenting_;
+  switch (plan.route) {
+    case PresentRoute::Off: break;
+    case PresentRoute::Table: this->present_by_ = this->player_by_; break;
+    case PresentRoute::OneByOne:
+      // No player owns the presenter: the main loop checks and presents frames one by one, as
+      // before D-082.
+      ESP_LOGW(TAG, "present: %s; frames are checked one by one", kNoTable);
+      this->present_by_ = "main (no present table)";
+      break;
+    case PresentRoute::Lvgl:
+      if (this->present_table_ && this->present_table_->slots() != 0) {
+        // A table larger than the player was made with (present_plan.h): it would never push
+        // the pieces past its own slots, so LVGL draws every frame and nothing is admitted.
+        ESP_LOGW(TAG,
+                 "present: the present table (%u slots) is larger than the frame player's (%u); "
+                 "pulse frames are drawn by LVGL",
+                 static_cast<unsigned>(this->present_table_->slots()),
+                 static_cast<unsigned>(this->player_->slots()));
+        this->present_by_ = "LVGL (present table larger than the player)";
+        break;
+      }
+      // The presenter belongs to the task, which would refuse the main loop's presents: LVGL draws
+      // the frames, and the task ticks an empty table (it pushes nothing) until a Screen sets the
+      // table up again.
+      ESP_LOGW(TAG, "present: %s; pulse frames are drawn by LVGL, the presenter task idles",
+               kNoTable);
+      this->present_by_ = "LVGL (no present table; presenter task idle)";
+      break;
+  }
+  this->screen_->set_frames_deferred(deferred);
+}
+
+// Only with a present table that has slots (attach_present_()): the Screen sized it, and the
+// player copies its size.
+void HearthmapComponent::start_player_() {
   // The Screen sized the table; the player copies it (both from the memory port).
   this->player_ = std::make_unique<hm::ui::FramePlayer>(*this->present_table_, *this->presenter_);
   if (!this->player_->ok()) {
     ESP_LOGW(TAG, "present: no memory for the frame player; frames are invalidated (D-082)");
     this->player_.reset();
-    this->presenting_ = false;  // set_frames_deferred(false) below: nothing stays admitted
+    this->presenting_ = false;  // frames not deferred (attach_present_()): nothing stays admitted
+    this->player_by_ = "off (no memory for the frame player)";
     return;
   }
   if (this->bus_mutex_ == nullptr) {
-    this->present_by_ = "main";
+    this->player_by_ = "main";
     return;
   }
   // The task's stack is internal RAM, taken only if the floor plus its margin stays free (a
@@ -483,7 +623,7 @@ void HearthmapComponent::start_player_() {
   if (this->ram_guard_.affords(internal, PresenterTask::kStackBytes) && task->start(other)) {
     this->display_presenter_->set_owner_task(task->handle());
     this->presenter_task_ = std::move(task);
-    this->present_by_ = other == 0 ? "presenter core 0" : "presenter core 1";
+    this->player_by_ = other == 0 ? "presenter core 0" : "presenter core 1";
     this->presenter_task_->go();
   } else {
     // Inline after all: the player runs from loop(), and LVGL's flushes need no lock.
@@ -491,7 +631,7 @@ void HearthmapComponent::start_player_() {
              "present: presenter task not started (internal RAM or FreeRTOS); frames are "
              "pushed from loop() (D-082)");
     this->bus_mutex_ = nullptr;
-    this->present_by_ = "main (presenter task not started)";
+    this->player_by_ = "main (presenter task not started)";
   }
 }
 
@@ -531,6 +671,7 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
   this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
   this->connected_ = connected;
   this->dirty_ = false;
+  this->force_view_ = false;
   this->last_view_ms_ = start_ms;
   if (!this->viewed_) ESP_LOGI(TAG, "first view model built");
   this->viewed_ = true;
@@ -580,8 +721,8 @@ void HearthmapComponent::frame_slice_() {
   const bool connected = api::global_api_server->is_connected_with_state_subscription();
   diag_note_api(connected);
   const uint32_t since = start - this->last_view_ms_;
-  const bool due = !this->viewed_ || touched || connected != this->connected_ ||
-                   since >= this->refresh_interval_ms_ ||
+  const bool due = !this->viewed_ || this->force_view_ || touched ||
+                   connected != this->connected_ || since >= this->refresh_interval_ms_ ||
                    (this->dirty_ && since >= this->min_redraw_interval_ms_);
   const std::size_t writes_before = this->screen_->writes();
   if (due) {
@@ -1170,15 +1311,21 @@ void HearthmapComponent::show_status_(const char* text) {
     this->status_ = lv_label_create(
         lv_display_get_layer_top(lv_obj_get_display(this->lvgl_->get_screen_active())));
     lv_obj_set_size(this->status_, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(this->status_, lv_color_hex(hm::ui::theme::kBackground), 0);
+    this->style_status_();
     lv_obj_set_style_bg_opa(this->status_, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(this->status_, lv_color_hex(hm::ui::theme::kTextPrimary), 0);
     lv_obj_set_style_text_font(this->status_, &lv_font_montserrat_24, 0);
     lv_obj_set_style_pad_all(this->status_, 48, 0);
     lv_obj_set_clickable(this->status_, true);  // swallow taps while shown
   }
   lv_label_set_text(this->status_, text);
   lv_obj_set_hidden(this->status_, false);
+}
+
+void HearthmapComponent::style_status_() {
+  if (this->status_ == nullptr) return;
+  lv_obj_set_style_bg_color(this->status_, lv_color_hex(hm::ui::theme::current().background), 0);
+  lv_obj_set_style_text_color(this->status_, lv_color_hex(hm::ui::theme::current().text_primary),
+                              0);
 }
 
 void HearthmapComponent::hide_status_() {
@@ -1202,6 +1349,13 @@ void HearthmapComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "  Worker: %s (heat rebuilds and sprite frames, D-069)", this->worker_name_);
   if (this->present_table_) {
     ESP_LOGCONFIG(TAG, "  Present: pushed by %s (frame player, D-082)", this->present_by_);
+  }
+  if (this->theme_follow_.mode() == ThemeMode::Auto) {
+    ESP_LOGCONFIG(TAG, "  Theme: auto, following %s (dark until it is above the horizon, D-084)",
+                  this->theme_entity_);
+  } else {
+    ESP_LOGCONFIG(TAG, "  Theme: %s",
+                  this->theme_follow_.mode() == ThemeMode::Light ? "light" : "dark");
   }
   ESP_LOGCONFIG(TAG, "  Sprite memory share: %u%% of spare PSRAM (D-082)",
                 static_cast<unsigned>(this->sprite_memory_share_));

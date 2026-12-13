@@ -27,6 +27,9 @@ YAML:
       #           presenter_task (true)
       # the pulse sprites' share of spare PSRAM, percent 50..90 (D-082):
       #           sprite_memory_share (75)
+      # the UI's colours (D-084): dark | light | auto; default dark. auto follows a Home Assistant
+      # entity, light while it reads above_horizon and dark below (dark until it first answers):
+      #           theme (dark), theme_entity (sun.sun; auto only)
 
 Build-time work lives in hearthmap_codegen.py (pure Python, unit-tested); this file is only the
 ESPHome surface. See README.md for how core and ui_lvgl reach the build.
@@ -85,6 +88,8 @@ CONF_HISTORY_SEED = "history_seed"
 CONF_WORKER = "worker"
 CONF_PRESENTER_TASK = "presenter_task"
 CONF_SPRITE_MEMORY_SHARE = "sprite_memory_share"
+CONF_THEME = "theme"
+CONF_THEME_ENTITY = "theme_entity"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -108,6 +113,8 @@ HeapProbe = hearthmap_panel_ns.enum("HeapProbe", is_class=True)
 # is there to reproduce that, not for normal use. `off` leaves the internal-RAM floor blind.
 HEAP_PROBES = {"counters": HeapProbe.Counters, "walk": HeapProbe.Walk, "off": HeapProbe.Off}
 UI_STORAGES = ("psram", "system")
+ThemeMode = hearthmap_panel_ns.enum("ThemeMode", is_class=True)
+THEME_MODES = {"dark": ThemeMode.Dark, "light": ThemeMode.Light, "auto": ThemeMode.Auto}
 
 
 def _load_schema() -> dict:
@@ -156,6 +163,14 @@ def _sprite_share(value):
         return gen.sprite_memory_share(value)
     except ValueError as err:
         raise cv.Invalid(str(err)) from err
+
+
+def _validate_theme(config: dict) -> dict:
+    try:
+        gen.theme_settings(config[CONF_THEME], config.get(CONF_THEME_ENTITY))
+    except ValueError as err:
+        raise cv.Invalid(str(err), [CONF_THEME_ENTITY]) from err
+    return config
 
 
 def _validate_present(config: dict) -> dict:
@@ -224,10 +239,15 @@ CONFIG_SCHEMA = cv.All(
             # The pulse sprites' share of the PSRAM left past the 6 MiB reserve and the map bake,
             # percent (D-082): more frames per cycle for less headroom.
             cv.Optional(CONF_SPRITE_MEMORY_SHARE, default=gen.SPRITE_MEMORY_SHARE_DEFAULT): _sprite_share,
+            # The UI's colour set (ui_lvgl's theme.h, D-084): dark, light, or auto, following
+            # theme_entity (sun.sun by default): a full rebuild of the screen at each change.
+            cv.Optional(CONF_THEME, default=gen.THEME_DEFAULT): cv.one_of(*gen.THEMES, lower=True),
+            cv.Optional(CONF_THEME_ENTITY): cv.entity_id,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
     _validate_present,
+    _validate_theme,
 )
 
 
@@ -371,6 +391,11 @@ async def to_code(config: dict) -> None:
     if not presenter_task:
         cg.add(var.set_presenter_task_enabled(False))
     cg.add(var.set_sprite_memory_share(config[CONF_SPRITE_MEMORY_SHARE]))
+    theme, theme_entity = gen.theme_settings(config[CONF_THEME], config.get(CONF_THEME_ENTITY))
+    cg.add(var.set_theme_mode(THEME_MODES[theme]))
+    if theme_entity is not None:
+        # A string literal: the API keeps the pointer it subscribes with.
+        cg.add(var.set_theme_entity(theme_entity))
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")
         if CORE.using_toolchain_esp_idf:

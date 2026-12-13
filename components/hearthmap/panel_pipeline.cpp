@@ -309,6 +309,46 @@ void PanelPipeline::abandon_rebuild() {
   }
 }
 
+void PanelPipeline::quiesce() {
+  if (job_out_) {
+    worker_->cancel(hearthmap::ui::WorkLane::Heat);
+    while (worker_->poll(hearthmap::ui::WorkLane::Heat) == hearthmap::ui::Worker::Poll::Busy) {
+    }
+    job_out_ = false;
+  }
+  job_active_ = false;
+  restart_pending_ = false;
+}
+
+void PanelPipeline::set_palette(const hm::Palette& palette) {
+  quiesce();
+  palette_ = palette;
+  // Tables boot has already built; the Prepare stage builds the rest from palette_.
+  std::size_t built = 0;
+  switch (stage_) {
+    case Stage::Prepare: built = static_cast<std::size_t>(done_); break;
+    case Stage::Mask:
+    case Stage::Raster:
+    case Stage::Ready: built = hm::kLayerCount; break;
+    default: break;
+  }
+  for (std::size_t i = 0; i < built && i < hm::kLayerCount; ++i) {
+    hm::build_colour_lut(config_.layers[i].band, palette_, hm::kDefaultColourLutSize, luts_[i]);
+  }
+  // Every image was drawn in the old colours: none is kept, none is shown (as before the first).
+  for (Slot& slot : slots_) {
+    slot.valid = false;
+    slot.baked = false;
+    slot.samples.clear();
+  }
+  heat_valid_ = false;
+  held_ = false;
+  force_ = false;
+  bake_pending_ = false;
+  published_ = false;
+  published_switch_ = false;
+}
+
 bool PanelPipeline::HeatJob::step() {
   PanelPipeline& q = *p;
   if (q.field_ok_ && q.field_row_ < q.mask_.rows) {

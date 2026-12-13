@@ -23,12 +23,12 @@ long round_half_away(double v) {
 
 std::uint32_t severity_colour(Severity severity) {
   switch (severity) {
-    case Severity::Ok: return theme::kOk;
-    case Severity::Warn: return theme::kWarn;
-    case Severity::Danger: return theme::kDanger;
-    case Severity::Stale: return theme::kStale;
+    case Severity::Ok: return theme::current().ok;
+    case Severity::Warn: return theme::current().warn;
+    case Severity::Danger: return theme::current().danger;
+    case Severity::Stale: return theme::current().stale;
   }
-  return theme::kStale;
+  return theme::current().stale;
 }
 
 int moisture_percent(double thirst) {

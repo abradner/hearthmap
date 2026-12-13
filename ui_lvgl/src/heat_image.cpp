@@ -16,11 +16,6 @@ constexpr Rgb565 hex565(std::uint32_t rgb) {
                           static_cast<std::uint8_t>(rgb & 0xFFU)});
 }
 
-constexpr Rgb565 kBackground565 = hex565(theme::kBackground);
-constexpr Rgb565 kOutdoor565 = hex565(theme::kOutdoorFill);
-constexpr Rgb565 kNoDataA565 = hex565(theme::kNoDataA);
-constexpr Rgb565 kNoDataB565 = hex565(theme::kNoDataB);
-
 // Bilinear table along one axis: pixel p of `pixels` samples cell coordinate
 // (p + 0.5) * cells / pixels - 0.5, i.e. cell centres sit at (c + 0.5) * pixels / cells.
 // Exact rational arithmetic in 64-bit integers, so the table is identical everywhere.
@@ -150,6 +145,13 @@ void HeatRasterizer::render_rows(const Prepared& prepared, const HeatField& fiel
 
   const std::int32_t first = row_begin < 0 ? 0 : row_begin;
   const std::int32_t last = row_end > height_ ? height_ : row_end;
+  // The current theme's colours, read once per call (D-084: it changes only between Screens, with
+  // no rebuild on a worker).
+  const theme::Theme& colours = theme::current();
+  const Rgb565 background565 = hex565(colours.background);
+  const Rgb565 outdoor565 = hex565(colours.outdoor_fill);
+  const Rgb565 no_data_a565 = hex565(colours.no_data_a);
+  const Rgb565 no_data_b565 = hex565(colours.no_data_b);
   for (std::int32_t y = first; y < last; ++y) {
     const auto yi = static_cast<std::size_t>(y);
     const std::int32_t wy = wy_[yi];
@@ -162,11 +164,11 @@ void HeatRasterizer::render_rows(const Prepared& prepared, const HeatField& fiel
       const std::uint8_t room = pixel_room_[idx];
       Rgb565& px = out[idx];
       if (room == kNoRoom) {
-        px = kBackground565;
+        px = background565;
         continue;
       }
       if (room_outdoor_[room] != 0U) {
-        px = kOutdoor565;
+        px = outdoor565;
         continue;
       }
 
@@ -223,7 +225,7 @@ void HeatRasterizer::render_rows(const Prepared& prepared, const HeatField& fiel
         }
       }
       if (sum_w == 0) {
-        px = (((x + y) / theme::kNoDataStripePx) % 2) == 0 ? kNoDataA565 : kNoDataB565;
+        px = (((x + y) / theme::kNoDataStripePx) % 2) == 0 ? no_data_a565 : no_data_b565;
         continue;
       }
       const std::uint32_t half = sum_w / 2;

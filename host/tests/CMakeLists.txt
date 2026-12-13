@@ -2,7 +2,7 @@
 # golden images (host/README.md, "Golden images").
 
 add_executable(hearthmap_host_tests main.cpp json_config_test.cpp top_bar_test.cpp app_test.cpp
-  perf_proxy_test.cpp present_table_test.cpp)
+  perf_proxy_test.cpp present_table_test.cpp theme_switch_test.cpp)
 target_link_libraries(hearthmap_host_tests PRIVATE hearthmap_host hearthmap_doctest)
 target_compile_definitions(hearthmap_host_tests PRIVATE
   HEARTHMAP_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
@@ -98,6 +98,11 @@ set(HEARTHMAP_GOLDEN_CASES
   "takeover-climate|history-climate-week|--tap 220,292|${_rotated_dir}/flat-takeover.json"
   # A takeover opened, then closed by its close control (top right): the map is back as it was.
   "takeover-closed|thirsty-many|--layer soil --tap 580,119 --tap 1224,48|${_rotated_dir}/flat-takeover.json"
+  # The light theme (D-084): the soil layer with its pulses, basil's detail in the sidebar with a
+  # week of history, and the same as a takeover. Every other golden is the dark theme.
+  "light-thirsty-many|thirsty-many|--layer soil --theme light"
+  "light-history-week|history-week|--layer soil --tap 580,119 --theme light"
+  "light-takeover-plant|history-week|--layer soil --tap 580,119 --theme light|${_rotated_dir}/flat-takeover.json"
 )
 
 set(_update_commands)

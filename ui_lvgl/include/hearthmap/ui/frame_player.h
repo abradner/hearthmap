@@ -116,7 +116,11 @@ class PresentTable {
   bool reserve(std::size_t slots, std::size_t batches);
   std::size_t slots() const { return pieces_.size(); }
   /// Gives every buffer back and leaves the table with no slots (it admits nothing), for a
-  /// writer that cannot finish setting up. Before any player is made over it.
+  /// writer that cannot finish setting up. A player may already be made over it (the component
+  /// keeps one across Screens, D-084): its next copy holds nothing, since a copy rewrites every
+  /// slot the player has, those past the table's end as empty (and so after a reserve() of fewer
+  /// slots). So once release() returns, nothing the table pointed at is pushed again, whether or
+  /// not the player ticked since the last revoke.
   void release();
 
   // ---- the writer (LVGL's thread). Reads need no lock: it is the only writer. ----
@@ -165,6 +169,9 @@ class PresentTable {
   BusLock& lock() { return *lock_; }
   /// Changed by every write; read under the lock.
   std::uint32_t generation() const { return generation_; }
+  /// Changed by reserve(), release() and revoke_all(): the player forgets which frame it last
+  /// pushed for every slot, so a piece published after one is new to it even at an old address.
+  std::uint32_t resets() const { return resets_; }
   const BulkBuffer<AnimPiece>& pieces() const { return pieces_; }
   const BulkBuffer<std::uint8_t>& on() const { return on_; }
   const BulkBuffer<AnimBatch>& batches() const { return batches_; }
@@ -197,6 +204,7 @@ class PresentTable {
   std::size_t batch_slot_count_ = 0;
   std::uint32_t generation_ = 0;
   std::uint32_t membership_ = 0;
+  std::uint32_t resets_ = 0;
 };
 
 /// Pushes admitted pieces' frames by the clock. tick() may run on any one thread; everything it
@@ -221,6 +229,9 @@ class FramePlayer {
   FramePlayer& operator=(const FramePlayer&) = delete;
   /// False when the memory port refused the player's copy of the table: tick() does nothing.
   bool ok() const { return ok_; }
+  /// The slots it copies: the table's when it was made. A table set up larger later is read only
+  /// this far (the component then has LVGL draw the frames: present_plan.h).
+  std::size_t slots() const { return pieces_.size(); }
 
   /// Pushes every piece (or batch) whose frame at `now_ms` differs from the one it last pushed.
   void tick(std::uint32_t now_ms);
@@ -236,6 +247,7 @@ class FramePlayer {
   Presenter* presenter_;
   bool ok_ = false;
   std::uint32_t seen_gen_ = 0;
+  std::uint32_t seen_resets_ = 0;
   bool have_ = false;
   BulkBuffer<AnimPiece> pieces_;
   BulkBuffer<std::uint8_t> on_;

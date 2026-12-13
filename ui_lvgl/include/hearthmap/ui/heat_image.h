@@ -3,11 +3,11 @@
 // Colour is resolved once per heat cell by the caller (core's colour scale), never per screen
 // pixel; this file only blends the cell colours up to pixels, inside each room's own outline:
 //
-//   pixel outside every room   -> theme::kBackground
-//   pixel in an outdoor room   -> theme::kOutdoorFill (outdoor rooms get no heat colour)
+//   pixel outside every room   -> theme::current().background (the theme when the rows are drawn)
+//   pixel in an outdoor room   -> theme::current().outdoor_fill (outdoor rooms get no heat colour)
 //   pixel in an indoor room    -> bilinear blend of the neighbouring Value cells of that same
 //                                 room (heat never crosses a wall, D-005), in integer arithmetic
-//   ... with no Value cell     -> the "no data" stripes (theme::kNoDataA / kNoDataB)
+//   ... with no Value cell     -> the "no data" stripes (no_data_a / no_data_b of theme::current())
 //
 // All per-pixel work is integer, so the image is bit-identical on every platform (the golden
 // images depend on it). The rasterizer allocates only in its constructor, and only through the

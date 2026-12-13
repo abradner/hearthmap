@@ -169,6 +169,15 @@ def _check_keywords(schema: Any, where: str = "#") -> None:
             _check_keywords(sub, f"{where}/{key}/{i}")
 
 
+def _ecma_anchors(pattern: str) -> str:
+    """The schema's patterns are ECMA 262, where a trailing `$` means end of input; Python's also
+    matches before a final newline, which would admit "id\\n". Only a trailing `$` is translated
+    (the schema has no other), and an escaped one is left alone."""
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        return pattern[:-1] + r"\Z"
+    return pattern
+
+
 class _Checker:
     def __init__(self, root: dict):
         self.root = root
@@ -215,7 +224,7 @@ class _Checker:
                 yield path, f"must be at least {schema['minLength']} characters"
             if "maxLength" in schema and len(value) > schema["maxLength"]:
                 yield path, f"must be at most {schema['maxLength']} characters"
-            if "pattern" in schema and not re.search(schema["pattern"], value):
+            if "pattern" in schema and not re.search(_ecma_anchors(schema["pattern"]), value):
                 yield path, f"must match {schema['pattern']}"
         if isinstance(value, list):
             if "minItems" in schema and len(value) < schema["minItems"]:
@@ -971,3 +980,30 @@ def sprite_memory_share(value: Any) -> int:
             f"(percent of the PSRAM left past the reserve and the map bake)"
         )
     return value
+
+
+# `theme`: the UI's colour set (ui_lvgl/include/hearthmap/ui/theme.h), chosen at runtime (D-084).
+# dark (the default, as before) and light are fixed; auto follows a Home Assistant entity,
+# `theme_entity` (sun.sun by default): light while it reads above_horizon, dark below, dark until
+# it first answers (components/hearthmap/theme_follow.h).
+THEMES = ("auto", "dark", "light")
+THEME_DEFAULT = "dark"
+THEME_ENTITY_DEFAULT = "sun.sun"
+_ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")  # used with fullmatch: `$` admits a final "\n"
+
+
+def theme_settings(theme: str, entity: str | None) -> tuple[str, str | None]:
+    """`theme` and `theme_entity` as the component takes them: (mode, entity to follow or None).
+
+    The entity applies to auto only (default sun.sun); naming one with dark or light is refused
+    rather than ignored, so a typo in `theme` cannot quietly pin the panel to one theme."""
+    if theme not in THEMES:
+        raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+    if theme != "auto":
+        if entity is not None:
+            raise ValueError(f"theme_entity is followed only with theme: auto (theme is {theme})")
+        return theme, None
+    entity = THEME_ENTITY_DEFAULT if entity is None else entity
+    if not isinstance(entity, str) or not _ENTITY_ID.fullmatch(entity):
+        raise ValueError(f"theme_entity {entity!r} is not an entity id (domain.object_id)")
+    return theme, entity

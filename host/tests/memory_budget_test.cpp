@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include "headless.h"
 #include "hearthmap/ui/frame_player.h"
 #include "hearthmap/ui/memory.h"
+#include "hearthmap/ui/theme.h"
 #include "hearthmap/ui/worker_thread.h"
 #include "scenarios.h"
 
@@ -474,4 +476,67 @@ TEST_CASE("memory: the house's 46 history rings live in the port; their bookkeep
         bulk.in_use - bulk_before, heap_delta, sizeof(HistorySeries));
   }
   ui::set_bulk_memory(nullptr);
+}
+
+// A theme switch (D-084) tears the Screen down before it builds the next one, so the port never
+// holds two themes' Screens: the peak across a switch is at most a fresh build's in the new theme,
+// and the sprites stay inside the budget they are sized against (PulseCounters::need_bytes and
+// budget_bytes, need_at() in the pulse layer). Measured on the panel-shaped house, pulses running.
+TEST_CASE("memory: a theme switch never holds two themes' Screens; its peak is a fresh build's") {
+  using hearthmap::ui::theme::ThemeId;
+  CountingBulk bulk;
+  ui::set_bulk_memory(&bulk);
+  struct RestorePort {
+    ~RestorePort() {
+      (void)ui::theme::select(ThemeId::Dark);
+      ui::set_bulk_memory(nullptr);
+    }
+  } restore_port;
+  const Scenario s = panel_like();
+  SizedPhotos photos;
+  // A fresh light build: what it takes at its peak and holds once built.
+  std::size_t fresh_peak = 0;
+  std::size_t fresh_held = 0;
+  {
+    REQUIRE(ui::theme::select(ThemeId::Light));
+    HeadlessDisplay display(1280, 800);
+    const std::size_t before = bulk.in_use;
+    bulk.peak = bulk.in_use;
+    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory);
+    app.set_layer(Layer::Soil);
+    fresh_peak = bulk.peak - before;
+    fresh_held = bulk.in_use - before;
+    REQUIRE(app.screen().pulse_counters().tile_bytes > 0);
+  }
+  REQUIRE(ui::theme::select(ThemeId::Dark));
+  {
+    HeadlessDisplay display(1280, 800);
+    const std::size_t before = bulk.in_use;
+    App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kPanelPulseMemory);
+    app.set_layer(Layer::Soil);
+    const std::size_t dark_held = bulk.in_use - before;
+    const ui::PulseCounters dark = app.screen().pulse_counters();
+    REQUIRE(dark.tile_bytes > 0);
+    bulk.peak = bulk.in_use;
+    const auto t0 = std::chrono::steady_clock::now();
+    REQUIRE(app.set_theme(ThemeId::Light));
+    const auto t1 = std::chrono::steady_clock::now();
+    const std::size_t switch_peak = bulk.peak - before;
+    const ui::PulseCounters light = app.screen().pulse_counters();
+    // Never the old Screen and the new one at once: holding both would put the peak near
+    // dark_held + the new Screen, far over a fresh build's.
+    CHECK(switch_peak <= fresh_peak);
+    CHECK(bulk.in_use - before == fresh_held);  // and afterwards exactly what a fresh build holds
+    // The sprites, before and after, inside the budget the ladder judges them by.
+    CHECK(dark.tile_bytes <= dark.budget_bytes);
+    CHECK(light.tile_bytes <= light.budget_bytes);
+    CHECK(light.budget_bytes == dark.budget_bytes);
+    std::printf(
+        "theme switch, panel-shaped house: %.1f ms on this host; port peak %zu KiB across it "
+        "(fresh light build %zu KiB; dark held %zu KiB before, light %zu KiB after); sprites %zu "
+        "KiB of a %zu KiB budget\n",
+        std::chrono::duration<double, std::milli>(t1 - t0).count(), switch_peak / 1024U,
+        fresh_peak / 1024U, dark_held / 1024U, (bulk.in_use - before) / 1024U,
+        light.tile_bytes / 1024U, light.budget_bytes / 1024U);
+  }
 }

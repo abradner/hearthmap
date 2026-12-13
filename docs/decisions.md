@@ -259,7 +259,8 @@ P4 has no double-precision FPU, and the heat field is float).
 UI spec. **Default:** neutral rgb(30,35,41), cold rgb(42,120,214), hot rgb(227,73,72), the
 spec's comfort-quiet diverging colours on its #0d1013 background. **Why:** principle 3 (quiet
 when fine): on a dark panel a light grey neutral would make a healthy house the brightest thing on
-the wall. **Would change if:** a light theme is added; it passes its own `Palette`.
+the wall. **Would change if:** a light theme is added; it passes its own `Palette`. (It was: D-084,
+`theme::kLight.heat_palette`, a near-white neutral on the light ground.)
 
 ### D-026 Choices the core implementations made where the contract was silent (provisional)
 
@@ -1890,7 +1891,15 @@ tick (within 8 ms) rather than in the same pass. If the Screen cannot finish set
 (the port refuses a planning buffer after the table was sized) it releases the table, and the
 component starts no player: the main loop keeps the presenter and frames are checked one by one,
 as before (review finding; screen test "a present table the Screen cannot finish setting up is
-released", red before). Turning deferral off sends frames already listed to LVGL rather than
+released", red before). A player already running over the table (kept from an earlier Screen,
+D-084) copies nothing from a released one: each copy rewrites every slot the player holds, those
+past the table's end as empty, and after `reserve()`, `release()` or `revoke_all()` it forgets
+which frame it last pushed in each slot (review of PR 54: before, a copy took only the slots both
+had, so after a release with no tick since the revoke the player kept pushing the destroyed
+Screen's pieces from their freed frames; `frame_player_test.cpp` "after release() the player
+pushes nothing it copied before, ticked between or not", "a table set up smaller...", "a piece
+published after revoke_all() is new to the player...", and "worker: a table revoked and released
+between two of the player's locks pushes nothing", red before: 20 poisoned pushes). Turning deferral off sends frames already listed to LVGL rather than
 leaving them for `show_due_frames()` to admit again (review round 3; screen test "frames listed
 before deferral is turned off are invalidated, never admitted again", red before; nothing in the
 component turns it off after the first frame). Pieces carry display positions taken when the
@@ -2246,3 +2255,94 @@ invalidated, no capture, no set built, sprite and memory-port bytes unchanged; a
 90 checks and admissions once and every push (over 100) the clock's frame. The golden
 `takeover-closed` (opened and closed) equals `thirsty-many` pixel for pixel. Not measured on the
 panel.
+
+### D-084 The theme is chosen at runtime, and a change rebuilds the Screen (provisional)
+
+**Question (issue 45):** the owner approved the light theme on the panel and wants it by day, the
+dark one by night. The trial chose the colour set at build time (`HEARTHMAP_THEME_LIGHT`).
+**Default:** `theme.h`'s colours are fields of one `Theme` struct with two constant instances,
+`kDark` (the approved set, unchanged: every dark golden is byte for byte the same) and `kLight`;
+`theme::current()` is what `ui_lvgl` draws with, `theme::select()` changes it. YAML `theme: dark
+| light | auto`, default `dark` (existing panels unchanged); `auto` follows a Home Assistant
+entity, `theme_entity` (default `sun.sun`), through the same native-API state subscription as the
+sensors: `above_horizon` is light, `below_horizon` dark (`components/hearthmap/theme_follow.h`).
+**A change is a teardown and a rebuild, not a restyle.** The component, on the main loop and
+outside any LVGL callback (`HearthmapComponent::apply_theme_()`, through `rebuild_in_theme()` in
+`components/hearthmap/theme_switch.h`): (1) revokes every piece in the
+present table, so the presenter task pushes nothing from there on (the order `frame_slice_()` uses
+when LVGL pauses; a push in flight finishes under the bus lock first); (2) takes the heat rebuild
+back from the worker (`PanelPipeline::quiesce()`: cancel, then wait at most one unit), since its
+row hook reads the Screen's bake and the rasteriser reads the theme; (3) destroys the Screen,
+whose destructor already cancels and collects its sprite job, revokes its pieces, deletes its
+LVGL timers, display callbacks and tree, and frees every sprite, the bake, the graphs and the
+round photo copies; (4) selects the theme and rebuilds the heat colour tables from its palette,
+forgetting every kept heat image (`PanelPipeline::set_palette()`); (5) builds a new Screen
+against the sprite budget set at boot. UiState (layer, selected pin), readings and history are
+the component's and the pipeline's, so they carry over: an open detail stays open on the same
+pin. Meanwhile the panel shows what it shows at boot: the new background and widgets at once,
+the heat image hidden until the shown layer is drawn again (D-052's reveal), walls and labels as
+objects until the new bake is ready, pulses as their sprites are built. `theme::select()` is
+refused while any Screen exists (Screens count themselves), so no Screen can ever hold colours
+from two themes. Should a switch's `select()` ever be refused (no path reaches that: the steps
+destroy the Screen first), the Screen is rebuilt in the old colours, the refusal is logged once,
+and no switch is tried again until the wanted theme changes (`ThemeSwitchPolicy`), rather than a
+rebuild on every pass. **Why a rebuild:** everything the Screen pre-renders is in theme colours: widget
+styles (about a hundred `lv_obj_set_style_*` calls), the map bake, heat images, sprite captures and
+every frame composed over them, round photo copies, graph rasters, keylines. Restyling in place
+would need a second path through every one of them, kept in step with the build path forever,
+and a missed one is a half-themed tile with no test able to name it; the rebuild reuses the boot
+path, which every golden already checks. It happens twice a day, and costs about a boot's
+screen-and-sprites time. **Before Home Assistant answers**, and so at every boot with `auto`, the
+theme is dark; while it is unreachable, or the entity reads `unavailable` or `unknown`, the last
+theme stays. An answer that arrives while the panel is still booting (no Screen yet) selects the
+theme and sets the pipeline's heat colours there and then (`select_before_screen()`), so the
+first Screen is built in it: a daytime boot no longer builds a dark Screen only to tear it down.
+An answer after the first Screen runs the switch. Rebuilds are at most one per 10 s
+(`kThemeRebuildIntervalMs`, theme_switch.h): a change inside that waits, and whatever theme is
+wanted when it has passed is applied, so a flapping `theme_entity` cannot keep the panel
+rebuilding (a change and its reversal inside it rebuild nothing). Each Screen sets the present
+table up afresh (a table of the same size keeps its buffers; the Screen's own planner buffers are
+new), so a switch can lose it or gain it (`present_plan.h`, after every Screen): lost while the
+player's task owns the presenter, the frames are drawn by LVGL and the task idles over the empty
+table, pushing nothing, the old Screen's pieces included, even with no tick between step 1's
+revoke and the new Screen's release (the player's copy holds no slot past the table's end, D-082;
+`test_cpp.py`'s present-plan case, its player holding a published piece before the switch, on its
+task and inline, red before the fix); gained when the boot's Screen had none, the player and its
+task start then. The player is sized from the table it was made over and kept; a later table
+with more slots (not expected: `present_slots()` comes from the house, the same for every
+Screen) is read only as far as the player holds, a batch naming a slot past that is never pushed
+(`frame_player_test.cpp` "a table that grows past the player's copy...", a heap overflow under
+AddressSanitizer before), and the component has LVGL draw the frames rather than admit pieces the
+player would never push (`present_plan.h`). The last theme lives in RAM only: a reboot forgets it (no flash writes); computing
+the sun from the time and a configured location was not built (one more thing to configure, for
+the minutes before Home Assistant answers). **Memory:** one theme's Screen at a time, by
+construction (destroyed before the next is built). Host, panel-shaped house, soil, pulses running
+(`host/tests/memory_budget_test.cpp`): the memory port's peak across a dark-to-light switch is
+10,017 KiB, no more than a fresh light build's 11,127 KiB; 10,015 KiB held before and after;
+sprites 5,523 KiB of their 8,192 KiB budget either way; the switch itself took 104 ms on the
+host (Screen teardown, build and every sprite prepared). **No pushes during a switch.** The five steps are
+`rebuild_in_theme()`'s; `test_cpp.py` runs them with the real pipeline on a thread worker (a
+rebuild held mid-way), a real present table and a frame player pushing from its own thread,
+against a stand-in Screen that revokes nothing itself: nothing admitted or pushed once step 1
+returns, the row hook back and the job collected before the Screen goes, `select()` taken, the
+new Screen built in the new theme with the boot's budget. Removing or moving any step turns it
+red, and CI runs it under ThreadSanitizer. The real Screen's teardown revokes too
+(`host/tests/theme_switch_test.cpp`, the Screen's half only: `App::set_theme()` has no pipeline,
+no presenter task and no step 1): with its tree visible, the deletion's invalidation alone
+empties the table (the case passes with the pulse layer's revocations deleted); with the
+display's invalidation off, the pulse layer's own revocations alone do. Afterwards the display
+callbacks and LVGL timers are the new Screen's only. **Pixels:** dark to light to dark at runtime ends pixel-identical to a fresh build of each
+(sidebar detail open on basil, soil layer, pulses), and `test_cpp.py` holds the pipeline to a
+fresh light pipeline's image after `set_palette()`, also when it lands mid-boot. Three light
+goldens (`light-*`); every other golden stays dark. `hearthmap-render --theme dark|light`. The
+build-time define, its CMake option, the second compile of `ui_lvgl` and
+`hearthmap-render-light` are gone. **Logic placement:** the state-to-theme mapping is an HA
+state string read in the component, beside `readings_ingest.h`, pure and host-tested; core knows
+no Home Assistant. **Not verified on the panel:** the subscription to a non-sensor entity (the
+API subscribes to any entity id; not seen on the device), the teardown with the real threaded
+worker and presenter task (host-tested with a thread worker and a player on a std::thread against a
+stand-in Screen, and the real Screen's teardown with an inline player only), the
+switch's time and its PSRAM peak on the device. **Would change if:** the rebuild is too slow on
+the panel, or its brief boot-like screen is unwelcome twice a day (then restyle in place, with a
+test that every pre-rendered surface was redone); or a third theme or a dimmer appears (then the
+mapping grows a state table).

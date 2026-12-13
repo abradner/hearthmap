@@ -96,8 +96,8 @@ TEST_CASE("outdoor rooms get the outdoor fill, never heat colour") {
   }
   std::vector<Rgb565> img(r.pixel_count(), 0);
   r.render(b.field, b.colours, img.data());
-  CHECK(at(img, r, 400, 500) == c565(theme::kOutdoorFill));
-  CHECK(at(img, r, 0, 719) == c565(theme::kOutdoorFill));
+  CHECK(at(img, r, 400, 500) == c565(theme::current().outdoor_fill));
+  CHECK(at(img, r, 0, 719) == c565(theme::current().outdoor_fill));
 }
 
 TEST_CASE("an unmeasured room is drawn as no-data stripes") {
@@ -106,8 +106,8 @@ TEST_CASE("an unmeasured room is drawn as no-data stripes") {
   Built b = uniform(c, {c565(0xE34948), 0, 0});
   std::vector<Rgb565> img(r.pixel_count(), 0);
   r.render(b.field, b.colours, img.data());
-  const Rgb565 a = c565(theme::kNoDataA);
-  const Rgb565 bb = c565(theme::kNoDataB);
+  const Rgb565 a = c565(theme::current().no_data_a);
+  const Rgb565 bb = c565(theme::current().no_data_b);
   CHECK(at(img, r, 440, 0) == bb);  // (440 + 0) / 8 = 55, odd: B
   CHECK(at(img, r, 440, 8) == a);   // 56, even: A
   CHECK(at(img, r, 600, 200) != c565(0xE34948));
@@ -121,7 +121,7 @@ TEST_CASE("pixels outside every room are background") {
   Built b = uniform(c, {c565(0xE34948), c565(0x2A78D6)});
   std::vector<Rgb565> img(r.pixel_count(), 1);
   r.render(b.field, b.colours, img.data());
-  CHECK(at(img, r, 100, 600) == c565(theme::kBackground));
+  CHECK(at(img, r, 100, 600) == c565(theme::current().background));
 }
 
 TEST_CASE("values blend between cells of the same room") {
@@ -159,7 +159,7 @@ TEST_CASE("a field of the wrong size draws no data rather than reading out of bo
   std::vector<Rgb565> img(r.pixel_count(), 0);
   r.render(wrong, colours, img.data());
   const Rgb565 px = at(img, r, 100, 100);
-  CHECK((px == c565(theme::kNoDataA) || px == c565(theme::kNoDataB)));
+  CHECK((px == c565(theme::current().no_data_a) || px == c565(theme::current().no_data_b)));
 }
 
 TEST_CASE("colour_cells colours Value cells through the lookup table and nothing else") {
@@ -169,7 +169,7 @@ TEST_CASE("colour_cells colours Value cells through the lookup table and nothing
   f.cells = {HeatCell{CellState::Value, 30.0F}, HeatCell{CellState::NoData, 0.0F},
              HeatCell{CellState::Value, 21.0F}};
   const Band band = default_band(Layer::Temperature);
-  const ColourLut lut = build_colour_lut(band, theme::kHeatPalette);
+  const ColourLut lut = build_colour_lut(band, theme::current().heat_palette);
   std::vector<Rgb565> out;
   colour_cells(f, lut, out);
   REQUIRE(out.size() == 3);

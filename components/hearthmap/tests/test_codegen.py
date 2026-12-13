@@ -528,3 +528,60 @@ def test_sprite_memory_share_bounds(gen):
         gen.sprite_memory_share(80.5)  # whole percent only
     with pytest.raises(ValueError):
         gen.sprite_memory_share(True)
+
+
+def test_theme_settings_auto_follows_an_entity_and_fixed_themes_take_none(gen):
+    """D-084: dark stays the default; auto follows sun.sun unless theme_entity names another;
+    an entity with a fixed theme is refused, not ignored."""
+    assert gen.THEME_DEFAULT == "dark"
+    assert gen.THEMES == ("auto", "dark", "light")
+    assert gen.theme_settings("dark", None) == ("dark", None)
+    assert gen.theme_settings("light", None) == ("light", None)
+    assert gen.theme_settings("auto", None) == ("auto", "sun.sun")
+    assert gen.theme_settings("auto", "binary_sensor.example_daylight") == (
+        "auto", "binary_sensor.example_daylight")
+    for fixed in ("dark", "light"):
+        with pytest.raises(ValueError, match="only with theme: auto"):
+            gen.theme_settings(fixed, "sun.sun")
+    for bad in ("sun", "sun.sun.sun", "Sun.Sun", "sun.", ".sun", "sun sun", ""):
+        with pytest.raises(ValueError, match="not an entity id"):
+            gen.theme_settings("auto", bad)
+    with pytest.raises(ValueError):
+        gen.theme_settings("sepia", None)
+
+
+def test_theme_wiring_names_what_the_component_declares(gen):
+    """The YAML's modes reach the component through ThemeMode's members and two setters; the
+    build flag of the build-time trial is gone everywhere (D-084)."""
+    root = Path(__file__).resolve().parents[3]
+    init = (root / "components/hearthmap/__init__.py").read_text()
+    header = (root / "components/hearthmap/hearthmap_component.h").read_text()
+    follow = (root / "components/hearthmap/theme_follow.h").read_text()
+    assert "gen.theme_settings(config[CONF_THEME], config.get(CONF_THEME_ENTITY))" in init
+    assert "cg.add(var.set_theme_mode(THEME_MODES[theme]))" in init
+    assert "cg.add(var.set_theme_entity(theme_entity))" in init
+    assert "_validate_theme," in init
+    modes = dict(re.findall(r'"(\w+)": ThemeMode\.(\w+)', init))
+    assert set(modes) == set(gen.THEMES)
+    declared = re.search(r"enum class ThemeMode : std::uint8_t \{([^}]*)\}", follow).group(1)
+    assert {m.strip() for m in declared.split(",")} == set(modes.values())
+    assert "void set_theme_mode(ThemeMode mode)" in header
+    assert "void set_theme_entity(const char* entity)" in header
+    for path in ("components/hearthmap/__init__.py", "components/hearthmap/hearthmap_codegen.py",
+                 "ui_lvgl/include/hearthmap/ui/theme.h", "ui_lvgl/CMakeLists.txt"):
+        assert "HEARTHMAP_THEME_LIGHT" not in (root / path).read_text(), path
+
+
+
+@pytest.mark.parametrize("bad", ["sun.sun\n", "sun\n.sun", "\nsun.sun", "sun.sun\n\n"])
+def test_theme_entity_with_a_newline_is_refused(gen, bad):
+    """`$` matches before a final newline, so an anchored match() let "sun.sun\\n" through into
+    the generated C++ string; the id must match whole."""
+    with pytest.raises(ValueError, match="not an entity id"):
+        gen.theme_settings("auto", bad)
+
+
+def test_schema_pattern_with_a_trailing_newline_is_refused(gen, schema, minimal):
+    """The checker's `$` must mean end of string, as it does in the schema's own (ECMA) dialect."""
+    minimal["rooms"][0]["id"] += "\n"
+    assert gen.check_schema(schema, minimal) != []

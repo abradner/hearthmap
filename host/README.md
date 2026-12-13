@@ -17,6 +17,14 @@ delivered through LVGL's input pipeline and applied with core's `apply()` before
 render times and buffer sizes). `now` is the readings fixture's `now`; timestamps are used as
 given.
 
+`--theme dark|light` picks the colour set (dark by default; D-084). The golden images are dark
+except the `light-*` cases; `theme_switch_test.cpp` checks that switching an App's theme at
+runtime (`App::set_theme()`) draws exactly what a fresh build in that theme draws, and that the
+Screen's teardown leaves nothing admitted. That is the Screen's half of a switch only; the panel's
+whole sequence (`components/hearthmap/theme_switch.h`) is tested in
+`components/hearthmap/tests/test_cpp.py`. The owner's
+side-by-side renders from the trial are in `docs/img/light-trial/`.
+
 `hearthmap-render --check --config <json>` only loads the config (the JSON source, then core's
 `validate()`), prints each issue with its JSON path and exits 1 on any error: the step before
 flashing a panel (D-048, `components/hearthmap/README.md`).

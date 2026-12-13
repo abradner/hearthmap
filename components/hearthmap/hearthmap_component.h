@@ -32,6 +32,8 @@
 #include "presenter_task.h"
 #include "sprite_budget.h"
 #include "task_worker.h"
+#include "theme_follow.h"
+#include "theme_switch.h"
 #ifdef USE_TOUCHSCREEN
 #include "esphome/components/touchscreen/touchscreen.h"
 #endif
@@ -93,6 +95,10 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   void set_presenter_task_enabled(bool enabled) { presenter_task_enabled_ = enabled; }
   /// `sprite_memory_share`: percent of the PSRAM left past the reserve and the bake (D-082).
   void set_sprite_memory_share(uint32_t percent) { sprite_memory_share_ = percent; }
+  /// `theme: dark | light | auto` (D-084). With auto, the theme follows `theme_entity`.
+  void set_theme_mode(ThemeMode mode) { theme_follow_ = ThemeFollower(mode); }
+  /// `theme_entity` (auto only): a static string, as the API keeps the pointer.
+  void set_theme_entity(const char* entity) { theme_entity_ = entity; }
 
   /// Every large pixel move goes through this (docs/decisions.md D-054, D-057). Valid after
   /// setup().
@@ -114,6 +120,18 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
 
   void boot_slice_();
   bool start_screen_();
+  /// A Screen over the heat image and the present table, with `pulse_budget` for its sprites
+  /// (the boot's figure, pulse_budget_, every time).
+  std::unique_ptr<hm::ui::Screen> make_screen_(std::size_t pulse_budget);
+  /// Once a pass, booting or not: switches to the theme theme_follow_ wants, as theme_policy_
+  /// decides (D-084).
+  void follow_theme_();
+  /// Tears the Screen down and builds it again in `want` (D-084).
+  void apply_theme_(hm::ui::theme::ThemeId want);
+  void style_status_();
+  /// How the new Screen's pulse frames are shown (present_plan.h): starts the player if the
+  /// Screen has a table and none runs yet, and sets the Screen's frames deferred or not.
+  void attach_present_();
   /// The frame player over the Screen's present table, on its task when it can run (D-082).
   void start_player_();
   void subscribe_();
@@ -160,8 +178,13 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   std::unique_ptr<PresenterTask> presenter_task_;
   bool presenter_task_enabled_ = true;
   uint32_t sprite_memory_share_ = 75;  ///< percent; 75 was the fixed share before D-082's option
-  PresentGate present_gate_;           ///< closed while LVGL is paused (D-082)
+  std::size_t pulse_budget_ = 0;       ///< the sprites' budget, set at boot, kept across themes
+  ThemeFollower theme_follow_;
+  ThemeSwitchPolicy theme_policy_;  ///< when loop() switches (theme_switch.h)
+  const char* theme_entity_ = "sun.sun";
+  PresentGate present_gate_;  ///< closed while LVGL is paused (D-082)
   const char* present_by_ = "main";
+  const char* player_by_ = "main";  ///< who pushes for the player, once start_player_() ran
   hm::ui::FramePlayer::Stats last_player_{};
   uint32_t watchdog_ms_ = 5000;
   bool stall_monitor_ = false;
@@ -184,8 +207,9 @@ class HearthmapComponent : public Component, public hm::ui::EventSink {
   hm::UiState ui_state_;
   std::vector<hm::UiEvent> pending_;
   bool dirty_ = true;
-  bool viewed_ = false;     ///< At least one view model has been shown.
-  bool connected_ = false;  ///< The API connection state the last view was built with.
+  bool force_view_ = false;  ///< a new Screen (theme switch) is shown at the next pass
+  bool viewed_ = false;      ///< At least one view model has been shown.
+  bool connected_ = false;   ///< The API connection state the last view was built with.
   bool first_heat_logged_ = false;
   bool heat_active_ = false;  ///< A heat rebuild is in flight (for the timing log).
   bool dimmed_ = false;       ///< The last Screen update hid the heat image as behind.
