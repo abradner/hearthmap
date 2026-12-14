@@ -437,7 +437,9 @@ many small buffers the link died with nothing in the log (D-063). So:
   cannot afford, or a task FreeRTOS cannot create also run inline (`dump_config` says which, and
   the boot log says why). Every perf window adds a third line, `perf work: worker core <n>|inline, busy
   <ms> ms (<%>), <n> jobs, <n> cancelled, stack free <B> B | sprite sets <n> built, <n> kept, <n>
-  discarded | perf log <us> us` (kept: a recapture that found nothing changed, D-071; perf log:
+  discarded, <n> starved | perf log <us> us` (kept: a recapture that found nothing changed, D-071;
+  starved: units the memory port refused a buffer, at the window's end, freed with what needs
+  them hidden, each asked again every 5 s, D-085; perf log:
   how long the previous window's three lines took to format and log, in the main loop).
 - **Bisecting the blue flash** (D-067), one change per flash: `heap_probe: walk`,
   `hosted_packet_pool: false` (leave esp-hosted's packet pool at its default, off), `ui_storage:

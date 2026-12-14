@@ -1043,6 +1043,19 @@ struct Screen::Impl {
       const lv_point_precise_t c = map_px(pin.position);
       centres.push_back(lv_point_t{static_cast<std::int32_t>(c.x), static_cast<std::int32_t>(c.y)});
     }
+    // Per pin, the layers its ring can pulse on (a binding that feeds an enabled layer, as the
+    // view model decides on_active_layer): each layer's ring tiles are cut by those pins only.
+    std::vector<std::uint8_t> pin_layers;
+    for (const Pin& pin : config.pins) {
+      std::uint8_t m = 0;
+      for (const EntityBinding& b : pin.entities) {
+        const std::optional<Layer> l = layer_of(b.role);
+        if (l && config.layer(*l).enabled && feeds_layer(pin.kind, b.role)) {
+          m = static_cast<std::uint8_t>(m | (1U << index_of(*l)));
+        }
+      }
+      pin_layers.push_back(m);
+    }
     detail::PulseBudget budget;
     if (deps.pulse_memory_bytes != 0) budget.memory_bytes = deps.pulse_memory_bytes;
     budget.micros = deps.micros;
@@ -1051,10 +1064,12 @@ struct Screen::Impl {
     pulses = make_bulk<detail::PulseLayer>(
         w.map, lv_point_t{a.x, a.y}, lv_point_t{a.width, a.height}, room_points, centres, w.pin,
         budget,
-        deps.sprite_composer != nullptr ? *deps.sprite_composer : detail::cpu_sprite_composer());
+        deps.sprite_composer != nullptr ? *deps.sprite_composer : detail::cpu_sprite_composer(),
+        pin_layers);
     w.room_pulse = pulses->room_objects();
     w.pin_pulse = pulses->ring_objects();
     w.outline_pulse = pulses->outline_object();
+    w.ring_pulse = pulses->ring_pieces_object();
     start_table();
 
     // The walls and room labels, baked into the heat image when memory allows (D-055).
@@ -1066,7 +1081,7 @@ struct Screen::Impl {
     std::vector<lv_obj_t*> hide{w.heat_image};
     for (lv_obj_t* p : w.pin) hide.push_back(p);
     hide.push_back(w.outline_pulse);
-    for (lv_obj_t* o : w.pin_pulse) hide.push_back(o);
+    hide.push_back(w.ring_pulse);
     const lv_area_t area{a.x, a.y, a.x + a.width - 1, a.y + a.height - 1};
     bake = make_bulk<detail::MapBake>(w.map, area, std::move(draw), std::move(hide));
     const std::size_t bake_budget =
@@ -2520,6 +2535,8 @@ void Screen::update(const ViewModel& vm, const HeaderText& header, Timestamp now
   impl_->update_heat_dim(status.heat_behind);
   impl_->update_baked(status.heat_baked);
   impl_->update_tabs(vm);
+  // The shown layer's cut of the ring tiles, before any ring of it starts (D-085).
+  if (impl_->pulses) impl_->pulses->set_layer(index_of(vm.active_layer));
   impl_->update_rooms(vm);
   impl_->update_pins(vm);
   // The detail first: an open sidebar takes the HUD's column (update_hud() then does nothing).
@@ -2651,13 +2668,26 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
     if (table != nullptr && impl_->detail_was_open) {
       lv_area_t a;
       lv_obj_get_coords(d.image, &a);
-      if (reaches_into(impl_->w.detail, a)) {
+      bool stop = reaches_into(impl_->w.detail, a);
+      if (!stop) {
+        // A piece of a ring that is still (another of its pieces frozen) stops with it.
+        for (const auto& m : impl_->pulses->freeze_group(d.slot, d.frame, false)) {
+          stop = stop || table->frozen(m.slot);
+        }
+      }
+      if (stop) {
         // The detail touches it: frozen on this frame, drawn once by LVGL so the panel shows
         // exactly what its descriptor holds (the player may have pushed a frame either side of
-        // it), then nothing until the detail closes or something changes over it (D-082).
+        // it), then nothing until the detail closes or something changes over it (D-082). And
+        // every piece of every ring it belongs to with it, on the same moment, so a ring is
+        // animated or still as a whole (D-085: a ring is several pieces now).
         d.dsc->data = reinterpret_cast<const std::uint8_t*>(d.frame);
-        impl_->invalidate_own(d.image);
-        table->freeze(d.slot, a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a));
+        for (const auto& m : impl_->pulses->freeze_group(d.slot, d.frame)) {
+          if (table->frozen(m.slot)) continue;
+          impl_->invalidate_own(m.image);
+          table->freeze(m.slot, m.area.x1, m.area.y1, lv_area_get_width(&m.area),
+                        lv_area_get_height(&m.area));
+        }
         if (tally != nullptr) ++tally->frozen;
         continue;
       }
@@ -2718,6 +2748,15 @@ void Screen::show_due_frames(Presenter& presenter, ShownFrames* tally) {
   if (tally != nullptr) tally->batches = impl_->last_batches;
 }
 
+std::vector<lv_obj_t*> Screen::pulse_ring_pieces(std::size_t pin) const {
+  std::vector<lv_obj_t*> out;
+  if (!impl_->pulses) return out;
+  for (std::size_t i : impl_->pulses->pieces_of_ring(pin)) {
+    out.push_back(impl_->pulses->piece_view(i).image);
+  }
+  return out;
+}
+
 PulseCounters Screen::pulse_counters() const {
   PulseCounters c;
   if (!impl_->pulses) return c;
@@ -2740,6 +2779,14 @@ PulseCounters Screen::pulse_counters() const {
   c.sets_built = s.sets_built;
   c.sets_discarded = s.sets_discarded;
   c.sets_kept = s.sets_kept;
+  c.composed_px = s.composed_px;
+  c.captured_px = s.captured_px;
+  c.ring_units = s.ring_units;
+  c.ring_unit_px = s.ring_unit_px;
+  c.ring_pieces = s.ring_pieces;
+  c.ring_slivers = s.ring_slivers;
+  c.crowded_pieces = s.crowded_pieces;
+  c.starved_units = s.starved_units;
   return c;
 }
 

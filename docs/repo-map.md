@@ -93,9 +93,9 @@ private configuration repository, never from this one (`AGENTS.md` §7).
    need to know. The embedder's `SourceStatus` (offline, re-stamped, heat image behind) is
    plumbing state, not UI state, and core never sees it (D-046).
 
-4. **Pulse frame to the panel (D-058, D-082).** Worker task: composes a tile's frame set ->
-   main loop: adopts it (`PulseLayer::finish_job()`), LVGL's pulse timer lists the tile's pieces
-   due -> `Screen::show_due_frames()`: a piece not yet admitted is checked once
+4. **Pulse frame to the panel (D-058, D-082, D-085).** Worker task: composes a ring piece's or
+   outline cell's frame set -> main loop: adopts it (`PulseLayer::finish_job()`), LVGL's pulse
+   timer lists its pieces due -> `Screen::show_due_frames()`: a piece not yet admitted is checked once
    (`present_check()`) and admitted to the `PresentTable` -> presenter task: `FramePlayer::tick()`
    picks each admitted piece's frame from the clock and pushes it (`DisplayPresenter`,
    `draw_pixels_at`). Three tasks share one display bus and the table. Invariants: one writer
@@ -104,7 +104,10 @@ private configuration repository, never from this one (`AGENTS.md` §7).
    frames are freed, and by any LVGL invalidation touching it; the player re-checks the table's
    generation under the lock before each push. A piece an open detail panel reaches is frozen
    instead of admitted (out of the table, its descriptor held on the frame the panel shows) until
-   it closes or anything changes over it (D-082, "Covered pieces"); a frozen piece's frames are
+   it closes or anything changes over it (D-082, "Covered pieces"), and with it every piece of
+   every shown ring whose tile holds it, and so on through the pieces those rings share, all on
+   one moment (`PulseLayer::freeze_group()`, D-085: a ring is still or animated whole, so the
+   slots are not independent: admitting or thawing one must respect its group); a frozen piece's frames are
    freed only after the same revocation thaws it. Since D-083 no detail reaches the map in normal
    operation (the sidebar lies beside it; a takeover hides it): the rule is a safety net. While
    a takeover is open the table is emptied, the pulse layer suspended and nothing is pushed;
