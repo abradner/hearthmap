@@ -31,6 +31,21 @@ using namespace hearthmap::host::test;
 
 namespace {
 
+/// The ring pieces shown (their images, in ScreenWidgets::ring_pulse) that meet `a`.
+std::size_t shown_ring_pieces_meeting(const ui::ScreenWidgets& w, const lv_area_t& a) {
+  std::size_t n = 0;
+  const std::uint32_t count = lv_obj_get_child_count(w.ring_pulse);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    lv_obj_t* img = lv_obj_get_child(w.ring_pulse, static_cast<std::int32_t>(i));
+    lv_area_t c;
+    lv_obj_get_coords(img, &c);
+    if (!lv_obj_is_hidden(img) && c.x1 <= a.x2 && a.x1 <= c.x2 && c.y1 <= a.y2 && a.y1 <= c.y2) {
+      ++n;
+    }
+  }
+  return n;
+}
+
 /// Writes what it is given into `panel` (screen RGB565, stride 1280): one push per call.
 struct PanelPresenter final : ui::Presenter {
   std::uint16_t* panel = nullptr;
@@ -366,14 +381,8 @@ TEST_CASE(
           ++under_card;
         }
       }
-      for (lv_obj_t* ring : w.pin_pulse) {
-        lv_area_t a;
-        lv_obj_get_coords(ring, &a);
-        if (!lv_obj_is_hidden(ring) && a.x1 <= card.x2 && card.x1 <= a.x2 && a.y1 <= card.y2 &&
-            card.y1 <= a.y2) {
-          ++rings_under_card;
-        }
-      }
+      // Ring pieces drawn under it (shown images; a ring's marker draws nothing, D-085).
+      rings_under_card += shown_ring_pieces_meeting(w, card);
     }
   }
   // The premises: the card was open with pulsing rings under it, and the graph was redrawn.
@@ -504,9 +513,13 @@ struct CardRun {
   std::size_t clear_pieces = 0;     ///< pieces admitted (clear of the overlay) at the end of steady
   double clear_rate = 0;            ///< the frames a second those pieces animate at, all together
   std::size_t frozen_touching = 0;  ///< at the end of steady: frozen pieces the overlay reaches
-  std::size_t frozen_clear = 0;     ///< and frozen pieces it does not (none may be)
-  std::size_t frozen_past_box = 0;  ///< frozen pieces wholly outside the overlay's box
-  std::size_t frozen_after_close = 0;       ///< pieces still frozen at the end
+  /// and frozen pieces it does not, nor any ring they stop with (none may be): a piece stops with
+  /// every ring whose tile holds it, and so on through those rings' pieces (D-085)
+  std::size_t frozen_clear = 0;
+  std::size_t frozen_with_ring = 0;    ///< frozen pieces it does not reach, stopped with their ring
+  std::size_t moving_in_still = 0;     ///< pieces admitted in a ring that has a frozen piece (none)
+  std::size_t frozen_past_box = 0;     ///< frozen pieces it reaches wholly outside its box
+  std::size_t frozen_after_close = 0;  ///< pieces still frozen at the end
   std::uint32_t pushes_where_card_was = 0;  ///< after 3200 ms, pushes meeting the card's area
   std::size_t differing = 0;  ///< pixels differing from LVGL's full render, summed over steps
   std::uint32_t compared = 0;
@@ -631,26 +644,63 @@ CardRun card_over_rings(std::size_t memory, std::size_t batch_px, bool compare,
       }
     }
     if (ph == &r.steady) {
-      for (lv_obj_t* ring : w.pin_pulse) {
-        lv_area_t a;
-        lv_obj_get_coords(ring, &a);
-        if (!lv_obj_is_hidden(ring) && a.x1 <= card_area.x2 && card_area.x1 <= a.x2 &&
-            a.y1 <= card_area.y2 && card_area.y1 <= a.y2) {
-          ++r.rings_under_card;
-        }
-      }
+      // Ring pieces drawn under it (shown images; a ring's marker draws nothing, D-085).
+      r.rings_under_card += shown_ring_pieces_meeting(w, card_area);
       if (t + kTickMs >= 3008) {
-        // The last steady step: the pieces animating clear of the card, and the frames a second
-        // they should be pushed at (a ring's frame time at this rate, or a room outline's).
+        // The last steady step. Which shown rings stop together, decided here from geometry: a
+        // piece lies inside the tile of every ring that holds it, rings holding one piece are
+        // joined, and a group with a piece the card reaches is still (D-085).
+        std::vector<lv_area_t> tiles;
+        for (lv_obj_t* ring : w.pin_pulse) {
+          lv_area_t a;
+          lv_obj_get_coords(ring, &a);
+          if (!lv_obj_is_hidden(ring)) tiles.push_back(a);
+        }
+        std::vector<std::size_t> group(tiles.size());
+        for (std::size_t i = 0; i < group.size(); ++i) group[i] = i;
+        auto find = [&group](std::size_t i) {
+          while (group[i] != i) i = group[i] = group[group[i]];
+          return i;
+        };
+        auto holders = [&tiles](const lv_area_t& a) {
+          std::vector<std::size_t> v;
+          for (std::size_t i = 0; i < tiles.size(); ++i) {
+            const lv_area_t& b = tiles[i];
+            if (a.x1 >= b.x1 && a.x2 <= b.x2 && a.y1 >= b.y1 && a.y2 <= b.y2) v.push_back(i);
+          }
+          return v;
+        };
+        std::vector<bool> still(tiles.size(), false);
+        for (int pass = 0; pass < 2; ++pass) {
+          for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+            ui::PlanRect f;
+            if (!table.watched(slot, &f)) continue;
+            const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
+            const std::vector<std::size_t> h = holders(fa);
+            for (std::size_t i = 1; pass == 0 && i < h.size(); ++i) group[find(h[i])] = find(h[0]);
+            if (pass == 1 && !h.empty() && overlay_touches(w.detail, fa)) still[find(h[0])] = true;
+          }
+        }
+        // The pieces animating clear of the card, and the frames a second they should be pushed
+        // at (a ring's frame time at this rate, or a room outline's).
         for (std::size_t slot = 0; slot < table.slots(); ++slot) {
           ui::PlanRect f;
-          if (table.frozen(slot) && table.watched(slot, &f)) {
-            const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
-            ++(overlay_touches(w.detail, fa) ? r.frozen_touching : r.frozen_clear);
+          if (!table.watched(slot, &f)) continue;
+          const lv_area_t fa{f.x, f.y, f.x + f.w - 1, f.y + f.h - 1};
+          const std::vector<std::size_t> h = holders(fa);
+          const bool in_still = !h.empty() && still[find(h[0])];
+          if (table.published(slot) && in_still) ++r.moving_in_still;
+          if (table.frozen(slot)) {
+            if (overlay_touches(w.detail, fa)) {
+              ++r.frozen_touching;
+            } else {
+              ++(in_still ? r.frozen_with_ring : r.frozen_clear);
+            }
             lv_area_t box;
             lv_obj_get_coords(w.detail, &box);
-            if (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1) {
-              ++r.frozen_past_box;
+            if (overlay_touches(w.detail, fa) &&
+                (fa.y1 > box.y2 || fa.y2 < box.y1 || fa.x1 > box.x2 || fa.x2 < box.x1)) {
+              ++r.frozen_past_box;  // reached by a draw margin only
             }
           }
           if (!table.published(slot)) continue;
@@ -743,9 +793,12 @@ TEST_CASE(
   CHECK(r.steady.restarts == 0);
   CHECK(r.steady.fallbacks == 0);
   CHECK(r.steady.frozen > 100);  // the pieces it touches: frames that cost nothing
-  // Frozen are exactly the pieces it touches: none clear of it.
+  // Frozen are exactly the pieces it touches and the rest of the rings they stop with (a ring is
+  // animated or still as a whole, D-085): none clear of both, none of those rings animating.
   CHECK(r.frozen_touching > 0);
+  CHECK(r.frozen_with_ring > 0);  // the rest of the rings under the card's edge
   CHECK(r.frozen_clear == 0);
+  CHECK(r.moving_in_still == 0);
   // Nothing the overlay reaches is admitted or pushed while it is open, steady or opening.
   CHECK(r.steady.touching_published == 0);
   CHECK(r.steady.touching_pushes == 0);
@@ -804,12 +857,129 @@ TEST_CASE(
     const CardRun r = card_over_rings(kFullRateMemory, 0, compare, true);
     CHECK(r.frozen_past_box > 0);  // pieces reached past the box, frozen
     CHECK(r.frozen_clear == 0);
+    CHECK(r.moving_in_still == 0);
     CHECK(r.steady.touching_published == 0);
     CHECK(r.steady.touching_pushes == 0);
     CHECK(r.steady.renders == 0);
     CHECK(r.steady.checks == 0);
     CHECK(r.frozen_after_close == 0);
     CHECK(r.differing == 0);
+  }
+}
+
+TEST_CASE(
+    "present table: the safety net: a piece thawed alone in a still ring freezes again at the "
+    "ring's moment, and the ring's other pieces keep theirs") {
+  // A frozen ring is several frozen pieces on one moment (D-085). A change over one of them
+  // thaws only it (D-082); its next frame, the detail still open, stops it again with its group.
+  // It must stop at the moment the group already shows: pointing the group at the new frame's
+  // moment would move the other pieces' descriptors without their being redrawn (they are
+  // frozen, so nothing redraws them), so the panel would keep the old moment there while the
+  // thawed piece was drawn at the new one, and the frozen pieces' descriptors would no longer be
+  // what the panel shows (D-082's freeze invariant).
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  ui::NoBusLock lock;
+  ui::PresentTable table(lock);
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, kFullRateMemory, nullptr,
+          &table);
+  app.set_layer(Layer::Soil);
+  app.screen().set_frames_deferred(true);
+  display.set_time_ms(0);
+  display.render();
+  PanelPresenter presenter;
+  presenter.panel = const_cast<std::uint16_t*>(display.framebuffer().data());
+  ui::FramePlayer player(table, presenter);
+  REQUIRE(player.ok());
+  const ui::ScreenWidgets& w = app.screen().widgets();
+  lv_obj_update_layout(display.screen());
+  lv_obj_set_pos(w.detail, 100, 100);  // over the top row (test-only, as card_over_rings())
+  auto slot_of = [&table](lv_obj_t* img) {
+    lv_area_t a;
+    lv_obj_get_coords(img, &a);
+    for (std::size_t slot = 0; slot < table.slots(); ++slot) {
+      ui::PlanRect f;
+      if (table.watched(slot, &f) && f.x == a.x1 && f.y == a.y1 && f.x + f.w - 1 == a.x2 &&
+          f.y + f.h - 1 == a.y2) {
+        return slot;
+      }
+    }
+    return table.slots();
+  };
+  auto data_of = [](lv_obj_t* img) {
+    const auto* dsc = static_cast<const lv_image_dsc_t*>(lv_image_get_src(img));
+    return dsc != nullptr ? dsc->data : nullptr;
+  };
+  auto step = [&](std::uint32_t t) {
+    display.set_time_ms(t);
+    display.run_timers();
+    app.screen().show_due_frames(presenter);
+    player.tick(t);
+    lv_refr_now(display.display());
+  };
+  auto differing = [&display]() {
+    const std::vector<std::uint16_t> ref = lvgl_render(display.display());
+    const std::vector<std::uint16_t>& panel = display.framebuffer();
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < panel.size(); ++i) n += panel[i] != ref[i] ? 1U : 0U;
+    return n;
+  };
+  std::uint32_t t = 0;
+  for (; t <= 1504; t += kTickMs) {
+    if (t == 1008) {
+      display.tap(180, 64 + 120);  // plant 0: its card opens over the top row
+      app.process_events();
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail));
+    }
+    step(t);
+  }
+  REQUIRE(differing() == 0);  // the premise: the panel is LVGL's render with the card open
+  // A shown ring whose every piece is frozen, with at least three pieces: the one the card does
+  // not touch (if any) is the one a change will thaw.
+  std::vector<lv_obj_t*> ring;
+  lv_obj_t* thawed = nullptr;
+  for (std::size_t pin = 0; pin < w.pin_pulse.size() && thawed == nullptr; ++pin) {
+    if (lv_obj_is_hidden(w.pin_pulse[pin])) continue;
+    const std::vector<lv_obj_t*> pieces = app.screen().pulse_ring_pieces(pin);
+    if (pieces.size() < 3) continue;
+    bool all_frozen = true;
+    for (lv_obj_t* img : pieces) all_frozen = all_frozen && table.frozen(slot_of(img));
+    if (!all_frozen) continue;
+    ring = pieces;
+    thawed = pieces.front();
+    for (lv_obj_t* img : pieces) {
+      lv_area_t a;
+      lv_obj_get_coords(img, &a);
+      if (!overlay_touches(w.detail, a)) thawed = img;
+    }
+  }
+  REQUIRE(thawed != nullptr);
+  // What each piece's descriptor holds while the ring is still: one moment, the panel's.
+  std::vector<const std::uint8_t*> held;
+  for (lv_obj_t* img : ring) held.push_back(data_of(img));
+  // Something changed over that piece alone: LVGL repaints it (from its frozen descriptor), and
+  // the invalidation thaws it and nothing else of the ring (the pieces are disjoint).
+  lv_area_t a;
+  lv_obj_get_coords(thawed, &a);
+  lv_obj_invalidate_area(display.screen(), &a);
+  REQUIRE_FALSE(table.frozen(slot_of(thawed)));
+  std::size_t still_frozen = 0;
+  for (lv_obj_t* img : ring) still_frozen += img != thawed && table.frozen(slot_of(img));
+  REQUIRE(still_frozen == ring.size() - 1);
+  // Its next frames come due with the card still open: it stops again, with its ring.
+  std::size_t diff = 0;
+  for (const std::uint32_t end = t + 10 * kTickMs; t <= end; t += kTickMs) {
+    step(t);
+    diff += differing();
+  }
+  REQUIRE(table.frozen(slot_of(thawed)));
+  CHECK(diff == 0);
+  // One moment per ring: every piece holds the frame it held when the ring stopped.
+  for (std::size_t i = 0; i < ring.size(); ++i) {
+    CAPTURE(i);
+    CHECK(table.frozen(slot_of(ring[i])));
+    CHECK(data_of(ring[i]) == held[i]);
   }
 }
 
@@ -1126,18 +1296,21 @@ TEST_CASE("sidebar: a real press and release on another pin is bounded, at /1") 
   REQUIRE(r.switched_to == "pin_11");
   // The ring's own box is a plant's radius plus 6 (56 px square, 3.1 kpx), drawn at the press
   // and cleared at the release; every piece it touches is revoked by that invalidation and
-  // checked and admitted again. Measured (soil, /1, 18 rings in 90 pieces): 79.1 kpx of the map
-  // invalidated, 3 refreshes, 10 checks, 8 admissions, 4 fallbacks, 0 restarts, 0 frozen, the
-  // same in five runs (the run is deterministic). The bounds are those numbers plus a fixed
-  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring.
+  // checked and admitted again. Measured (soil, /1, 18 rings, 111 pieces admitted): 77.1 kpx of
+  // the map invalidated, 3 refreshes, 12 checks, 9 admissions, 6 fallbacks, 0 restarts, 0 frozen,
+  // the same in three runs (the run is deterministic). The bounds are those numbers plus a fixed
+  // margin (1 kpx, one of each count): the cost is the pieces under the ring, not the ring. (With
+  // one frame set per ring tile, D-070's cut, it was 79.1 kpx, 10 checks, 8 admissions and 4
+  // fallbacks in 90 pieces: D-085's fixed cut is finer where the 12 watered plants' tiles cross
+  // the dry ones', so a few more pieces sit under the ring.)
   // The injected run is the control: the same switch with no press draws nothing on the map.
   CHECK(injected.switching.map_invalidated == 0);
   CHECK(r.switching.map_invalidated > 0);  // positive control: the ring is on the map
-  CHECK(r.switching.map_invalidated <= 80200U);
+  CHECK(r.switching.map_invalidated <= 78200U);
   CHECK(r.switching.renders <= 4);
-  CHECK(r.switching.checks <= 11);
-  CHECK(r.switching.admitted <= 9);
-  CHECK(r.switching.fallbacks <= 5);
+  CHECK(r.switching.checks <= 13);
+  CHECK(r.switching.admitted <= 10);
+  CHECK(r.switching.fallbacks <= 7);
   CHECK(r.switching.restarts == 0);
   CHECK(r.switching.frozen == 0);
   CHECK(r.steady.map_invalidated == 0);
@@ -1415,22 +1588,63 @@ TEST_CASE("rate ladder at the panel's scale: 4/3 between /2's need and /1's") {
 }
 
 TEST_CASE(
-    "rate ladder at the panel's scale: tables held only while composed bring /2 into 18 MiB") {
-  // plant_rows(), 18 rings. Each tile's tables (2 bytes a pixel per pulse reaching it) are freed
-  // once its set is built, so the need counts them for one tile in composition, not for every
-  // tile. Measured: /2 needs 17,579 KiB (19,651 KiB while every tile kept its tables, when this
-  // budget gave /4). An 18 MiB budget must now run /2 with every ring animated, and what the
-  // sprites hold once built must be inside it.
+    "rate ladder at the panel's scale: tables held only while composed, frames stored once, "
+    "bring 4/3 into 18 MiB") {
+  // plant_rows(), 18 rings. Each unit's tables (2 bytes a pixel per pulse reaching it) are freed
+  // once its set is built, so the need counts them for one unit in composition (D-053's
+  // amendment: /2 then needed 17,579 KiB, and this budget ran /2), and every ring pixel's frames
+  // are stored once, in the piece of the fixed cut that holds it (D-085: /1, 4/3, /2 need 22,959
+  // / 17,502 / 12,045 KiB). An 18 MiB budget must now run 4/3 with every ring animated, and what
+  // the sprites hold once built must be inside it.
   const Scenario s = plant_rows();
   HeadlessDisplay display(1280, 800);
   SizedPhotos photos;
   App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 18U * 1024U * 1024U);
   app.set_layer(Layer::Soil);
   const ui::PulseCounters c = app.screen().pulse_counters();
-  std::printf("  18 MiB: rate3 %u, %zu rings animated, holding %zu KiB; need /2 %zu KiB\n",
-              c.frame_rate3, c.rings_shown, c.tile_bytes / 1024, c.need_bytes[2] / 1024);
-  CHECK(c.frame_rate3 == 6);
+  std::printf("  18 MiB: rate3 %u, %zu rings animated, holding %zu KiB; need 4/3 %zu KiB\n",
+              c.frame_rate3, c.rings_shown, c.tile_bytes / 1024, c.need_bytes[1] / 1024);
+  CHECK(c.frame_rate3 == 4);
   CHECK(c.rings_shown == 18);
-  CHECK(c.need_bytes[2] <= c.budget_bytes);
-  CHECK(c.tile_bytes <= c.need_bytes[2]);
+  CHECK(c.need_bytes[1] <= c.budget_bytes);
+  CHECK(c.tile_bytes <= c.need_bytes[1]);
+}
+
+TEST_CASE("plant rows: every ring pixel's frames are stored once, at the size of the union") {
+  // D-085: the 18 pulsing rings' tiles overlap in two rows of 8; with a frame set per tile the
+  // overlap was stored once per tile holding it (17,579 KiB at /2, ring units the sum of the
+  // tiles). Now the units holding ring frames are the pieces of a fixed cut, and their pixels are
+  // exactly the union of the pulsing rings' tiles: counted here from the tiles' own markers.
+  const Scenario s = plant_rows();
+  HeadlessDisplay display(1280, 800);
+  SizedPhotos photos;
+  App app(display.screen(), s.config, s.readings, s.now, 0, &photos, 64U * 1024U * 1024U);
+  app.set_layer(Layer::Soil);
+  const ui::PulseCounters c = app.screen().pulse_counters();
+  REQUIRE(c.rings_shown == 18);
+  lv_obj_update_layout(display.screen());
+  std::vector<std::uint8_t> mask(1280U * 800U, 0);
+  std::size_t tiles_px = 0, union_px = 0;
+  for (lv_obj_t* ring : app.screen().widgets().pin_pulse) {
+    if (lv_obj_is_hidden(ring)) continue;
+    lv_area_t a;
+    lv_obj_get_coords(ring, &a);
+    tiles_px += static_cast<std::size_t>(lv_area_get_width(&a)) *
+                static_cast<std::size_t>(lv_area_get_height(&a));
+    for (std::int32_t y = a.y1; y <= a.y2; ++y) {
+      for (std::int32_t x = a.x1; x <= a.x2; ++x) {
+        std::uint8_t& m = mask[static_cast<std::size_t>(y) * 1280U + static_cast<std::size_t>(x)];
+        union_px += m == 0 ? 1U : 0U;
+        m = 1;
+      }
+    }
+  }
+  std::printf(
+      "plant rows, 18 rings: tiles %zu px, union %zu px, ring units %zu (%zu px); need /2 "
+      "%zu bytes\n",
+      tiles_px, union_px, c.ring_units, c.ring_unit_px, c.need_bytes[2]);
+  CHECK(tiles_px > union_px + 50000U);  // the case under test: the tiles overlap a lot
+  CHECK(c.ring_unit_px == union_px);
+  // Pinned: what /2 needs for this house (the per-tile layer needed 18,000,896 bytes).
+  CHECK(c.need_bytes[2] == 12334224U);
 }
