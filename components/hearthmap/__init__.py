@@ -30,6 +30,11 @@ YAML:
       # the UI's colours (D-084): dark | light | auto; default dark. auto follows a Home Assistant
       # entity, light while it reads above_horizon and dark below (dark until it first answers):
       #           theme (dark), theme_entity (sun.sun; auto only)
+      # the soil-rule pilot's feedback button on plant and soil details (D-086), default false;
+      # true creates an event entity ("Plant feedback", one event type per plant or soil pin id)
+      # and a text sensor ("Plant feedback detail", the record of what the panel showed), both
+      # overridable like any ESPHome entity (name, icon, id...):
+      #           feedback (false), feedback_event, feedback_detail
 
 Build-time work lives in hearthmap_codegen.py (pure Python, unit-tested); this file is only the
 ESPHome surface. See README.md for how core and ui_lvgl reach the build.
@@ -42,14 +47,14 @@ import logging
 from pathlib import Path
 
 import esphome.codegen as cg
-from esphome.components import display
+from esphome.components import display, event, text_sensor
 from esphome.components import time as time_
 from esphome.components.touchscreen import Touchscreen
 from esphome.components.lvgl.defines import CONF_LVGL_ID, add_lv_use, get_lv_fonts_used
 from esphome.components.lvgl.lvcode import LvglComponent
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.const import CONF_ID, CONF_TIME_ID, CONF_WATCHDOG_TIMEOUT
+from esphome.const import CONF_ID, CONF_NAME, CONF_TIME_ID, CONF_WATCHDOG_TIMEOUT
 from esphome.core import CORE, coroutine_with_priority
 from esphome.coroutine import CoroPriority
 
@@ -61,12 +66,23 @@ CODEOWNERS = ["@abradner"]
 DEPENDENCIES = ["api", "lvgl", "time"]
 
 
+def _yaml_true(value) -> bool:
+    try:
+        return bool(cv.boolean(value))
+    except cv.Invalid:
+        return False
+
+
 def AUTO_LOAD(config: dict | None) -> list[str]:
     """The history seed reads Home Assistant's action replies as JSON, which ESPHome's API parses
-    with its json component (D-081). A falsy config is a tooling probe for the maximal set."""
+    with its json component (D-081); the feedback button records through an event and a text
+    sensor (D-086). A falsy config is a tooling probe for the maximal set."""
+    out = []
     if not config or config.get(CONF_HISTORY_SEED, True):
-        return ["json"]
-    return []
+        out.append("json")
+    if not config or _yaml_true(config.get(CONF_FEEDBACK, False)):
+        out += ["event", "text_sensor"]
+    return out
 
 
 CONF_CONFIG = "config"
@@ -90,6 +106,9 @@ CONF_PRESENTER_TASK = "presenter_task"
 CONF_SPRITE_MEMORY_SHARE = "sprite_memory_share"
 CONF_THEME = "theme"
 CONF_THEME_ENTITY = "theme_entity"
+CONF_FEEDBACK = "feedback"
+CONF_FEEDBACK_EVENT = "feedback_event"
+CONF_FEEDBACK_DETAIL = "feedback_detail"
 
 # The component lives at <repo>/components/hearthmap; core/, ui_lvgl/ and schema/ are siblings
 # of components/ in the same checkout. ESPHome clones the whole repo (depth 1) for a github://
@@ -173,6 +192,29 @@ def _validate_theme(config: dict) -> dict:
     return config
 
 
+def _validate_feedback(config: dict) -> dict:
+    """D-086: with `feedback: true` the component creates its two entities, named by default; a
+    `feedback_event` or `feedback_detail` block overrides the defaults (name, icon, id, ...).
+    Without it, those blocks are refused rather than silently unused."""
+    if not config[CONF_FEEDBACK]:
+        for key in (CONF_FEEDBACK_EVENT, CONF_FEEDBACK_DETAIL):
+            if key in config:
+                raise cv.Invalid(f"{key} needs feedback: true", [key])
+        return config
+    doc = _load_document(Path(config[CONF_CONFIG]))
+    try:
+        gen.feedback_event_types(doc)
+    except gen.ConfigError as e:
+        raise cv.Invalid(str(e), [CONF_FEEDBACK]) from e
+    if CONF_FEEDBACK_EVENT not in config:
+        config[CONF_FEEDBACK_EVENT] = event.event_schema()({CONF_NAME: gen.FEEDBACK_EVENT_NAME})
+    if CONF_FEEDBACK_DETAIL not in config:
+        config[CONF_FEEDBACK_DETAIL] = text_sensor.text_sensor_schema()(
+            {CONF_NAME: gen.FEEDBACK_DETAIL_NAME}
+        )
+    return config
+
+
 def _validate_present(config: dict) -> dict:
     if config[CONF_PRESENT] and CONF_DISPLAY_ID not in config:
         raise cv.Invalid("present: true needs display_id (the display LVGL draws to)", [CONF_PRESENT])
@@ -243,11 +285,17 @@ CONFIG_SCHEMA = cv.All(
             # theme_entity (sun.sun by default): a full rebuild of the screen at each change.
             cv.Optional(CONF_THEME, default=gen.THEME_DEFAULT): cv.one_of(*gen.THEMES, lower=True),
             cv.Optional(CONF_THEME_ENTITY): cv.entity_id,
+            # The soil-rule pilot's feedback button (D-086): an event entity and a text sensor,
+            # created here, so Home Assistant needs no configuration of its own.
+            cv.Optional(CONF_FEEDBACK, default=False): cv.boolean,
+            cv.Optional(CONF_FEEDBACK_EVENT): event.event_schema(),
+            cv.Optional(CONF_FEEDBACK_DETAIL): text_sensor.text_sensor_schema(),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_document,
     _validate_present,
     _validate_theme,
+    _validate_feedback,
 )
 
 
@@ -396,6 +444,15 @@ async def to_code(config: dict) -> None:
     if theme_entity is not None:
         # A string literal: the API keeps the pointer it subscribes with.
         cg.add(var.set_theme_entity(theme_entity))
+    if config[CONF_FEEDBACK]:
+        # D-086: the feedback button's two entities, through ESPHome's own event and text_sensor
+        # codegen (2026.11.0: new_event() registers it with the API, USE_EVENT and
+        # USE_TEXT_SENSOR follow from the registration); the event's types are the pot pins' ids.
+        types = gen.feedback_event_types(_load_document(Path(config[CONF_CONFIG])))
+        feedback_event = await event.new_event(config[CONF_FEEDBACK_EVENT], event_types=types)
+        feedback_detail = await text_sensor.new_text_sensor(config[CONF_FEEDBACK_DETAIL])
+        cg.add(var.set_feedback(feedback_event, feedback_detail))
+        cg.add_define("HEARTHMAP_FEEDBACK")
     if config[CONF_DIAGNOSTICS]:
         cg.add_define("HEARTHMAP_DIAGNOSTICS")
         if CORE.using_toolchain_esp_idf:

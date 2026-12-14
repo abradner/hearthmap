@@ -52,6 +52,47 @@ Assessment missing_assessment(Role role) {
   return a;
 }
 
+// The pilot soil rule (soil_rule.h, D-086) for pin `index`, whose primary assessment is `a`:
+// nullopt with the Raw rule or for a pin that is not a pot; otherwise the rule's result, and `a`
+// re-judged on the effective moisture when that came from the plateau and the live reading is on
+// the dry side (judge_on_effective()); the result's `effective` and `from_plateau` then say what
+// `a` was judged on. Otherwise `a` is left exactly as assess() made it, and `effective` is the
+// live reading.
+std::optional<SoilRuleResult> soil_judgement(const Config& config, std::size_t index, Assessment& a,
+                                             Timestamp now, const HistorySource& source) {
+  if (config.soil.rule != SoilRule::Plateau || a.role != Role::Moisture) return std::nullopt;
+  const Pin& pin = config.pins[index];
+  if (!pin.calibration) return std::nullopt;
+  const HistoryRing* ring =
+      source.history != nullptr ? source.history->find(index, Role::Moisture) : nullptr;
+  std::optional<double> live;
+  if (a.freshness == Freshness::Fresh && a.value) live = 1.0 - *a.value;
+  const double span = std::fabs(pin.calibration->wet - pin.calibration->dry);
+  SoilRuleResult r =
+      plateau_rule(ring != nullptr ? *ring : HistoryRing{}, live, source.mornings, now, span);
+  // The plateau lifts a dry-side verdict only (judge_on_effective()); otherwise the pot is
+  // judged, and shown, on its live reading.
+  if (r.from_plateau && r.effective && judge_on_effective(config, a, *r.effective)) {
+    r.effective = 1.0 - *a.value;
+  } else {
+    r.from_plateau = false;
+    r.effective = r.live;
+  }
+  // A pot whose history is still arriving (after a reboot, before its seed) is not called dry on
+  // its live reading alone: the verdict is held until the history arrives or the wait ends. A
+  // pot with a usable P is exempt, whether or not E came from it (a P below the live reading
+  // leaves E = live): it was judged with its history, so one already dry at dawn shows dry.
+  // "Dry" is the band's own classification, as hud_candidate() makes it, not `a.severity`: on
+  // a disabled soil layer assess() leaves that Ok, yet the HUD still lists the plant.
+  if (!r.plateau && a.freshness == Freshness::Fresh && a.value && a.band &&
+      *a.value > a.band->comfort_max && classify(*a.band, *a.value) != Severity::Ok &&
+      source.history != nullptr && source.history->pending(index, Role::Moisture)) {
+    a.severity = Severity::Ok;
+    r.held = true;
+  }
+  return r;
+}
+
 Layer shown_layer(const Config& config, Layer requested) {
   return config.layer(requested).enabled ? requested : config.default_layer;
 }
@@ -88,6 +129,7 @@ void build_hud(const Config& config, const std::vector<PinView>& pins, Hud& hud)
   }
   hud.items.reserve(plants);
   for (const auto& pv : pins) {
+    if (pv.soil && pv.soil->held) continue;  // its dry verdict waits for its history (D-086)
     if (auto item = hud_candidate(config, pv.pin_index, pv.primary)) hud.items.push_back(*item);
   }
   // Danger before Warn, then thirst descending, ties in config order (the order collected).
@@ -112,9 +154,11 @@ void build_hud(const Config& config, const std::vector<PinView>& pins, Hud& hud)
 
 // Fills `view` in place, reusing its rows' storage (and each row's unit string, reserved to
 // kOverlayUnitCapacity when the row is created).
-void build_overlay(const Config& config, std::size_t index, const Readings& readings, Timestamp now,
+void build_overlay(const Config& config, const PinView& pv, const Readings& readings, Timestamp now,
                    OverlayView& view) {
+  const std::size_t index = pv.pin_index;
   const Pin& pin = config.pins[index];
+  const Role primary = primary_role(pin.kind);
   view.pin_index = index;
   std::size_t n = 0;
   // Rows in Role enum order, never binding order (D-019).
@@ -127,7 +171,12 @@ void build_overlay(const Config& config, std::size_t index, const Readings& read
       view.rows.back().unit.reserve(kOverlayUnitCapacity);  // a unit arriving later fits
     }
     OverlayRow& row = view.rows[n++];
-    row.assessment = assess(config, pin, role, readings, now).value_or(missing_assessment(role));
+    // The primary row is the pin's own assessment, as judged for its badge (the soil rule's
+    // effective moisture with the Plateau rule; assess() itself otherwise).
+    row.assessment =
+        role == primary
+            ? pv.primary
+            : assess(config, pin, role, readings, now).value_or(missing_assessment(role));
     if (const Reading* r = readings.find(binding->entity_id)) {
       row.unit.assign(r->unit);
       row.last_updated = r->last_updated;
@@ -250,6 +299,7 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event) 
       if (find_pin(config, event.pin_id)) next.selected_pin = event.pin_id;
       break;
     case UiEvent::Type::CloseDetail: next.selected_pin.reset(); break;
+    case UiEvent::Type::Feedback: break;
   }
   return next;
 }
@@ -272,6 +322,9 @@ std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open,
       if (!detail_open) return std::nullopt;
       return UiEvent::close_detail();
     case Touch::Target::DetailBody: return std::nullopt;
+    case Touch::Target::DetailFeedback:
+      if (!detail_open) return std::nullopt;
+      return UiEvent::feedback();
   }
   return std::nullopt;
 }
@@ -308,8 +361,17 @@ HouseSummary house_summary(const Config& config, const Readings& readings, Times
   return HouseSummary{temp.value(), hum.value(), pm.value()};
 }
 
+void show_feedback(const Config& config, const FeedbackButton& button, std::uint32_t now_ms,
+                   ViewModel& vm) {
+  vm.detail_feedback.reset();
+  if (!vm.overlay || vm.overlay->pin_index >= config.pins.size()) return;
+  if (primary_role(config.pins[vm.overlay->pin_index].kind) != Role::Moisture) return;
+  vm.detail_feedback = button.phase(vm.overlay->pin_index, now_ms);
+}
+
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history) {
+  out.detail_feedback.reset();  // the embedder's, after the build (show_feedback())
   out.summary = house_summary(config, readings, now);
   out.active_layer = shown_layer(config, ui_state.active_layer);
   const bool layer_enabled = config.layer(out.active_layer).enabled;
@@ -328,6 +390,7 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
     pv.position = to_canvas(config.canvas.map_area, pin.position);
     const Role primary = primary_role(pin.kind);
     pv.primary = assess(config, pin, primary, readings, now).value_or(missing_assessment(primary));
+    pv.soil = soil_judgement(config, i, pv.primary, now, history);
     pv.active_severity = pv.primary.severity;
     const std::optional<Role> role =
         layer_enabled ? feeding_role(pin, out.active_layer) : std::nullopt;
@@ -363,7 +426,7 @@ void build_view_model(const Config& config, const Readings& readings, Timestamp 
   if (ui_state.selected_pin) overlay_index = find_pin(config, *ui_state.selected_pin);
   if (overlay_index) {
     if (!out.overlay) out.overlay.emplace();
-    build_overlay(config, *overlay_index, readings, now, *out.overlay);
+    build_overlay(config, out.pins[*overlay_index], readings, now, *out.overlay);
   } else {
     out.overlay.reset();
   }
@@ -385,18 +448,34 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 }
 
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out) {
+                  std::vector<HeatSample>& out, const HistorySource& history,
+                  const ViewModel* judged) {
   out.clear();
   if (!config.layer(layer).enabled) return;
-  for (const auto& pin : config.pins) {
+  for (std::size_t index = 0; index < config.pins.size(); ++index) {
+    const Pin& pin = config.pins[index];
     const std::optional<Role> role = feeding_role(pin, layer);
     if (!role) continue;
     const std::optional<std::size_t> room = find_room(config, pin.room_id);
     if (!room || *room > static_cast<std::size_t>(std::numeric_limits<std::int16_t>::max())) {
       continue;
     }
-    const std::optional<Assessment> a = assess(config, pin, *role, readings, now);
+    // The room's soil colour follows E: from the view model just built when it judged this pot
+    // (the rule runs once per refresh), else judged here.
+    const bool reuse = judged != nullptr && *role == Role::Moisture &&
+                       index < judged->pins.size() && judged->pins[index].soil.has_value();
+    std::optional<Assessment> a = reuse ? std::optional<Assessment>(judged->pins[index].primary)
+                                        : assess(config, pin, *role, readings, now);
     if (!a || a->freshness != Freshness::Fresh || !a->value) continue;
+    bool held = false;
+    if (reuse) {
+      held = judged->pins[index].soil->held;
+    } else if (const auto r = soil_judgement(config, index, *a, now, history)) {
+      held = r->held;
+    }
+    // A pot whose dry verdict is held for its history shows ok on its pin, so it contributes no
+    // sample: the room's colour must not read dry from the live thirst it is not judged on.
+    if (held) continue;
     HeatSample s;
     s.position = to_float(pin.position);
     s.room_index = static_cast<std::int16_t>(*room);
@@ -406,9 +485,9 @@ void heat_samples(const Config& config, const Readings& readings, Timestamp now,
 }
 
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,
-                                     Layer layer) {
+                                     Layer layer, const HistorySource& history) {
   std::vector<HeatSample> samples;
-  heat_samples(config, readings, now, layer, samples);
+  heat_samples(config, readings, now, layer, samples, history, nullptr);
   return samples;
 }
 

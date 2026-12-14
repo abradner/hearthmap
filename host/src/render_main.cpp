@@ -3,7 +3,12 @@
 //   hearthmap-render --config <json> --readings <json> --out frame.png
 //                    [--layer temperature|humidity|soil|air] [--tap x,y ...] [--time-ms N]
 //                    [--photos <dir>] [--utc-offset-min N] [--theme dark|light] [--timing]
+//                    [--feedback [--feedback-connected] [--feedback-wait-ms N]]
 //   hearthmap-render --check --config <json>
+//
+// --feedback offers the detail's feedback button (D-086); --feedback-wait-ms moves its clock on
+// after the taps (5000: a press commits), --feedback-connected lets the commit be recorded
+// ("Saved"; without it the host, which has no Home Assistant, shows "Not saved").
 //
 // --theme picks the colour set (dark by default, as the golden images are; D-084).
 //
@@ -15,11 +20,14 @@
 // Order of events: build at LVGL time 0, select --layer, deliver each --tap through LVGL's input
 // pipeline (each one's resulting event is applied before the next tap), then advance the LVGL
 // clock to --time-ms so pulses are drawn at that phase, and render.
+#include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -44,6 +52,7 @@ int usage(const char* msg) {
             << "         [--layer temperature|humidity|soil|air] [--tap x,y ...]\n"
             << "         [--time-ms N] [--photos <dir>] [--utc-offset-min N]\n"
             << "         [--theme dark|light] [--timing]\n"
+            << "         [--feedback [--feedback-connected] [--feedback-wait-ms N]]\n"
             << "       hearthmap-render --check --config <json>\n";
   return 2;
 }
@@ -68,6 +77,15 @@ bool parse_int(const std::string& s, long& out) {
   char* end = nullptr;
   out = std::strtol(s.c_str(), &end, 10);
   return !s.empty() && end != nullptr && *end == '\0';
+}
+
+// Milliseconds for a uint32_t clock: 0 to 2^32 - 1. A larger value would wrap, not wait.
+bool parse_ms(const std::string& s, long long& out) {
+  char* end = nullptr;
+  errno = 0;
+  out = std::strtoll(s.c_str(), &end, 10);
+  return !s.empty() && end != nullptr && *end == '\0' && errno == 0 && out >= 0 &&
+         out <= static_cast<long long>(std::numeric_limits<std::uint32_t>::max());
 }
 
 }  // namespace
@@ -95,10 +113,13 @@ int main(int argc, char** argv) {
   std::optional<Layer> layer;
   hearthmap::ui::theme::ThemeId theme = hearthmap::ui::theme::ThemeId::Dark;
   std::vector<std::pair<int, int>> taps;
-  long time_ms = 0;
+  long long time_ms = 0;
   long utc_offset = 0;
   bool timing = false;
   bool check = false;
+  bool feedback = false;
+  bool feedback_connected = false;
+  long long feedback_wait_ms = 0;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -112,6 +133,14 @@ int main(int argc, char** argv) {
     }
     if (a == "--check") {
       check = true;
+      continue;
+    }
+    if (a == "--feedback") {
+      feedback = true;
+      continue;
+    }
+    if (a == "--feedback-connected") {
+      feedback_connected = true;
       continue;
     }
     const auto v = next();
@@ -145,9 +174,13 @@ int main(int argc, char** argv) {
       }
       taps.emplace_back(static_cast<int>(x), static_cast<int>(y));
     } else if (a == "--time-ms") {
-      if (!parse_int(*v, time_ms) || time_ms < 0) return usage("--time-ms takes N >= 0");
+      if (!parse_ms(*v, time_ms)) return usage("--time-ms takes N from 0 to 4294967295");
     } else if (a == "--utc-offset-min") {
       if (!parse_int(*v, utc_offset)) return usage("--utc-offset-min takes an integer");
+    } else if (a == "--feedback-wait-ms") {
+      if (!parse_ms(*v, feedback_wait_ms)) {
+        return usage("--feedback-wait-ms takes N from 0 to 4294967295");
+      }
     } else {
       return usage(("unknown option " + a).c_str());
     }
@@ -199,6 +232,7 @@ int main(int argc, char** argv) {
                 static_cast<int>(utc_offset), photos.get(), host::kPanelPulseMemory);
   if (!readings.fixture->history.empty()) app.seed_history(readings.fixture->history);
   const auto t1 = std::chrono::steady_clock::now();
+  if (feedback) app.offer_feedback(feedback_connected);
   if (layer) app.set_layer(*layer);
   display.run_timers();
   for (const auto& [x, y] : taps) {
@@ -207,6 +241,7 @@ int main(int argc, char** argv) {
       std::cerr << "hearthmap-render: tap at " << x << "," << y << " produced no event\n";
     }
   }
+  if (feedback_wait_ms > 0) app.advance_feedback(static_cast<std::uint32_t>(feedback_wait_ms));
   // Every pulse tile at the same instant: frames are taken as the panel takes them (deferred, then
   // shown), and the whole-screen render below draws them all. Not deferred, at most 20 tiles a
   // tick would move (LVGL's limit on invalidated areas) and a still frame could mix two instants.

@@ -57,6 +57,13 @@ endforeach()
 string(JSON _takeover SET "${_flat_json}" detail presentation "\"takeover\"")
 file(WRITE "${_rotated_dir}/flat-takeover.json" "${_takeover}\n")
 
+# The example under the plateau soil rule (D-086), in the sidebar and as a takeover: only
+# soil.rule (and for the second detail.presentation) changes.
+string(JSON _plateau SET "${_flat_json}" soil rule "\"plateau\"")
+file(WRITE "${_rotated_dir}/flat-plateau.json" "${_plateau}\n")
+string(JSON _plateau_takeover SET "${_plateau}" detail presentation "\"takeover\"")
+file(WRITE "${_rotated_dir}/flat-plateau-takeover.json" "${_plateau_takeover}\n")
+
 # Each case: name|fixture|extra arguments[|config]; config defaults to the example's.
 set(HEARTHMAP_GOLDEN_CASES
   "all-ok|all-ok|"
@@ -103,6 +110,17 @@ set(HEARTHMAP_GOLDEN_CASES
   "light-thirsty-many|thirsty-many|--layer soil --theme light"
   "light-history-week|history-week|--layer soil --tap 580,119 --theme light"
   "light-takeover-plant|history-week|--layer soil --tap 580,119 --theme light|${_rotated_dir}/flat-takeover.json"
+  # The plateau soil rule (D-086): basil at 15:00 in a sunny window, its afternoon dip at 18 %
+  # and last night at 55 %. Under the raw rule it is thirsty; under the plateau rule it is
+  # judged on last night (happy, its room no longer pulsing) and its detail says both, with
+  # the feedback button offered. Then the button's states: Noted (tapped, 1188,106), Not saved
+  # (5 s later, no Home Assistant) and Saved (5 s later, connected).
+  "plateau-raw|plateau-afternoon|--layer soil --tap 580,119"
+  "plateau-plant|plateau-afternoon|--layer soil --tap 580,119 --feedback|${_rotated_dir}/flat-plateau.json"
+  "plateau-takeover|plateau-afternoon|--layer soil --tap 580,119 --feedback|${_rotated_dir}/flat-plateau-takeover.json"
+  "feedback-noted|plateau-afternoon|--layer soil --tap 580,119 --feedback --tap 1188,106|${_rotated_dir}/flat-plateau.json"
+  "feedback-not-saved|plateau-afternoon|--layer soil --tap 580,119 --feedback --tap 1188,106 --feedback-wait-ms 5000|${_rotated_dir}/flat-plateau.json"
+  "feedback-saved|plateau-afternoon|--layer soil --tap 580,119 --feedback --feedback-connected --tap 1188,106 --feedback-wait-ms 5000|${_rotated_dir}/flat-plateau.json"
 )
 
 set(_update_commands)
@@ -167,6 +185,19 @@ add_test(NAME host.check_refuses_collinear_room
     "-DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/check/collinear-room.json" -DEXPECT_RC=1
     "-DEXPECT_TEXT=error at /rooms/0/polygon"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+# Millisecond options are a uint32_t clock: a value past 2^32 - 1 is refused, not wrapped (to 0,
+# which would leave the feedback button at "Noted" for a 2^32 ms wait). The parse fails before
+# any file is read.
+foreach(_opt feedback-wait-ms time-ms)
+  add_test(NAME host.refuses_${_opt}_past_uint32
+    COMMAND "${CMAKE_COMMAND}" "-DRENDER=$<TARGET_FILE:hearthmap-render>"
+      "-DARGS=--${_opt};4294967296" -DEXPECT_RC=2 "-DEXPECT_TEXT=--${_opt} takes"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+  add_test(NAME host.accepts_${_opt}_uint32_max
+    COMMAND "${CMAKE_COMMAND}" "-DRENDER=$<TARGET_FILE:hearthmap-render>"
+      "-DARGS=--${_opt};4294967295" -DEXPECT_RC=2 "-DEXPECT_TEXT=--config, --readings"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/run_check.cmake")
+endforeach()
 
 # The pulse sprites' measuring tool (D-085). Any config it measures is given at run time; ctest
 # runs only its `frames` mode, on the fictional houses, against whole-screen hashes the per-tile

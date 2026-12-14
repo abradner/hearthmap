@@ -123,6 +123,23 @@ class ConfigSchema(unittest.TestCase):
     def test_detail_unknown_key(self):
         self.assert_invalid(lambda d: d.update(detail={"placement": "sidebar"}))
 
+    # soil.rule (docs/decisions.md D-086).
+    def test_soil_rules_are_allowed(self):  # positive control
+        for value in ("raw", "plateau"):
+            with self.subTest(value=value):
+                doc = copy.deepcopy(EXAMPLE)
+                doc["soil"] = {"rule": value}
+                self.assert_valid(doc)
+
+    def test_soil_rule_unknown(self):
+        self.assert_invalid(lambda d: d.update(soil={"rule": "median"}))
+
+    def test_soil_rule_not_a_string(self):
+        self.assert_invalid(lambda d: d.update(soil={"rule": None}))
+
+    def test_soil_unknown_key(self):
+        self.assert_invalid(lambda d: d.update(soil={"window": "03:00"}))
+
     def test_unknown_layer(self):
         self.assert_invalid(lambda d: d["layers"].update(noise={"warn_above": 60}))
 

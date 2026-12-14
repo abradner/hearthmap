@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -20,6 +21,7 @@
 #include "hearthmap/ui/memory.h"
 #include "hearthmap/ui/theme.h"
 #include "hearthmap_gen/photos.h"
+#include "local_offset.h"
 #include "present_plan.h"
 #include "psram_memory.h"
 #include "readings_ingest.h"
@@ -134,6 +136,11 @@ void HearthmapComponent::setup() {
   // First, before anything of the UI's is allocated: its bulk storage comes from PSRAM through
   // the memory port, never from internal RAM (D-064).
   start_heap_watch();
+#ifdef HEARTHMAP_FEEDBACK
+  // The feedback record's boot id (feedback_record.h): presses from different boots never share
+  // one, whatever their press numbers.
+  this->boot_id_ = random_uint32();
+#endif
   // The theme to boot in (D-084): `theme: light`, or dark (auto starts dark until Home Assistant
   // says where the sun is). No Screen exists yet, so it cannot be refused.
   hm::ui::theme::select(this->theme_follow_.wanted());
@@ -668,7 +675,22 @@ void HearthmapComponent::refresh_view_(uint32_t start_ms, bool connected) {
     // Day ticks fall on local midnights (ESPHome's timezone; 0 without one).
     history.utc_offset_seconds = ESPTime::timezone_offset();
   }
+  // The soil rule's plateau windows (D-086), each night in the offset in force that night: no
+  // windows (so no plateau, and the live reading judged) until the clock is valid.
+  if (this->pipeline_->config().soil.rule == hm::SoilRule::Plateau &&
+      this->clock_->now().is_valid()) {
+    history.mornings = hm::morning_windows(now, [](hm::Timestamp t) -> int32_t {
+      const ESPTime lt = ESPTime::from_epoch_local(static_cast<time_t>(t));
+      return utc_offset_from_local_fields(t, lt.year, lt.month, lt.day_of_month, lt.hour, lt.minute,
+                                          lt.second);
+    });
+  }
   this->pipeline_->update(this->readings_, now, this->ui_state_, start_ms, history);
+#ifdef HEARTHMAP_FEEDBACK
+  // The button is offered on pots' details (D-086); core cleared it in the build.
+  hm::show_feedback(this->pipeline_->config(), this->feedback_, start_ms,
+                    this->pipeline_->embedder_view());
+#endif
   this->connected_ = connected;
   this->dirty_ = false;
   this->force_view_ = false;
@@ -714,11 +736,18 @@ void HearthmapComponent::frame_slice_() {
   // The view model: taps, a change of connection state, new readings and the clock reach the
   // screen within this slice, whatever the heat image is doing (D-047).
   const bool touched = !this->pending_.empty();
+  const bool connected = api::global_api_server->is_connected_with_state_subscription();
   for (const hm::UiEvent& e : this->pending_) {
+#ifdef HEARTHMAP_FEEDBACK
+    // The feedback button (D-086): the FeedbackButton's, not UiState's (apply() ignores it).
+    if (e.type == hm::UiEvent::Type::Feedback) this->feedback_press_(start, connected);
+#endif
     this->ui_state_ = hm::apply(this->pipeline_->config(), this->ui_state_, e);
   }
   this->pending_.clear();
-  const bool connected = api::global_api_server->is_connected_with_state_subscription();
+#ifdef HEARTHMAP_FEEDBACK
+  this->feedback_follow_(start, connected);
+#endif
   diag_note_api(connected);
   const uint32_t since = start - this->last_view_ms_;
   const bool due = !this->viewed_ || this->force_view_ || touched ||
@@ -783,6 +812,88 @@ void HearthmapComponent::frame_slice_() {
   this->handle_publish_();  // reads heat_started_ms_ for its timing line
   if (!this->pipeline_->heat_in_flight()) this->heat_active_ = false;
 }
+
+#ifdef HEARTHMAP_FEEDBACK
+std::optional<std::size_t> HearthmapComponent::selected_index_() const {
+  if (!this->ui_state_.selected_pin) return std::nullopt;
+  const hm::Config& config = this->pipeline_->config();
+  for (std::size_t i = 0; i < config.pins.size(); ++i) {
+    if (config.pins[i].id == *this->ui_state_.selected_pin) return i;
+  }
+  return std::nullopt;
+}
+
+void HearthmapComponent::feedback_press_(uint32_t now_ms, bool connected) {
+  const std::optional<std::size_t> pin = this->selected_index_();
+  if (!pin) return;
+  // The record is what the panel shows now, taken before anything changes (feedback_record.h),
+  // stamped so that every record is unique: the press's number, the local time, the boot.
+  char at[72] = "";  // room for any unsigned fields, so no truncation warning; 19 are used
+  const ESPTime local = this->clock_->now();
+  if (local.is_valid()) {
+    std::snprintf(at, sizeof at, "%04u-%02u-%02uT%02u:%02u:%02u", static_cast<unsigned>(local.year),
+                  static_cast<unsigned>(local.month), static_cast<unsigned>(local.day_of_month),
+                  static_cast<unsigned>(local.hour), static_cast<unsigned>(local.minute),
+                  static_cast<unsigned>(local.second));
+  }
+  const FeedbackStamp stamp{this->feedback_seq_ + 1, at, this->boot_id_};
+  char record[kFeedbackRecordCapacity];
+  const std::size_t len = format_feedback_record(this->pipeline_->config(), this->pipeline_->view(),
+                                                 *pin, stamp, record, sizeof record);
+  if (const std::optional<hm::FeedbackCommit> earlier =
+          this->feedback_.press(*pin, now_ms, connected)) {
+    this->feedback_commit_(*earlier, now_ms);  // another plant's press, cut short
+  }
+  if (this->feedback_.phase(*pin, now_ms) == hm::FeedbackPhase::Noted) {
+    ++this->feedback_seq_;
+    std::memcpy(this->feedback_record_, record, sizeof record);
+    this->feedback_pin_ = *pin;
+    this->feedback_held_ = len > 0;
+  } else if (this->feedback_pin_ == *pin) {
+    this->feedback_held_ = false;  // undone, or a repeat within the debounce
+  }
+}
+
+void HearthmapComponent::feedback_commit_(const hm::FeedbackCommit& commit, uint32_t now_ms) {
+  const bool held = this->feedback_held_ && this->feedback_pin_ == commit.pin;
+  if (held) this->feedback_held_ = false;
+  if (!commit.record) {
+    ESP_LOGW(TAG, "feedback not saved: Home Assistant is not connected");
+    return;
+  }
+  if (!held || this->feedback_event_ == nullptr || this->feedback_detail_ == nullptr) {
+    // Nothing is sent, so the button must not say "Saved".
+    this->feedback_.not_recorded(commit.pin, now_ms);
+    ESP_LOGW(TAG, "feedback not saved: no record for it");
+    return;
+  }
+  // The event's type is the pin's id (the codegen made the pot pins' ids its types). Published
+  // record first, but the API sends the event at once and the text state with its next batch
+  // (batch_delay later), so Home Assistant usually sees the event first: the record carries a
+  // press number, time and boot id so a review pairs the two, not their order (feedback_record.h).
+  this->feedback_detail_->publish_state(this->feedback_record_);
+  this->feedback_event_->trigger(this->pipeline_->config().pins[commit.pin].id.c_str());
+  ESP_LOGI(TAG, "feedback recorded (%s)", this->pipeline_->config().pins[commit.pin].id.c_str());
+}
+
+void HearthmapComponent::feedback_follow_(uint32_t now_ms, bool connected) {
+  if (const std::optional<hm::FeedbackCommit> due = this->feedback_.tick(now_ms, connected)) {
+    this->feedback_commit_(*due, now_ms);
+  }
+  // What the open detail's button should show now: a change (Noted, Saved, back to Wrong?) is
+  // drawn at once rather than at the next refresh.
+  std::optional<hm::FeedbackPhase> phase;
+  if (const std::optional<std::size_t> pin = this->selected_index_()) {
+    if (hm::primary_role(this->pipeline_->config().pins[*pin].kind) == hm::Role::Moisture) {
+      phase = this->feedback_.phase(*pin, now_ms);
+    }
+  }
+  if (phase != this->feedback_shown_) {
+    this->feedback_shown_ = phase;
+    this->force_view_ = true;
+  }
+}
+#endif
 
 void HearthmapComponent::handle_publish_() {
   if (!this->pipeline_->take_published()) return;
@@ -1141,6 +1252,12 @@ void HearthmapComponent::start_history_() {
       static_cast<unsigned>(rings - plants), static_cast<unsigned>(bytes));
 #ifdef HEARTHMAP_HISTORY_SEED  // `history_seed: true`, the default
   this->seeder_ = std::make_unique<HistorySeeder>(this->seed_targets_.size());
+  // The plateau rule (D-086): until a pot's history has arrived, its live reading alone does not
+  // call it dry (core holds that verdict for a pending series); seed_history_step_() ends it.
+  if (config.soil.rule == hm::SoilRule::Plateau && plants > 0) {
+    this->seed_hold_ = SeedHold(true);
+    for (hm::HistorySeries& s : this->history_.series) s.pending = s.role == hm::Role::Moisture;
+  }
 #endif
 }
 
@@ -1161,10 +1278,9 @@ void HearthmapComponent::seed_history_step_() {
   if (!this->seeder_) return;
   const uint32_t now_ms = millis();
   const bool before = this->seeder_->in_round();
+  const bool api_connected = api::global_api_server->is_connected_with_state_subscription();
   // No round without a valid clock: the request's times come from it.
-  this->seeder_->set_connected(api::global_api_server->is_connected_with_state_subscription() &&
-                                   this->clock_->now().is_valid(),
-                               now_ms);
+  this->seeder_->set_connected(api_connected && this->clock_->now().is_valid(), now_ms);
   if (this->seeder_->in_round() && !before) {
     this->seed_ok_ = 0;
     this->seed_buckets_ = 0;
@@ -1202,6 +1318,13 @@ void HearthmapComponent::seed_history_step_() {
                static_cast<unsigned>(this->seed_ok_), static_cast<unsigned>(this->seed_buckets_),
                static_cast<unsigned>(this->seed_empty_), static_cast<unsigned>(this->seed_failed_));
       break;
+  }
+  // The hold on dry verdicts (D-086) ends with the first round, or kSeedHoldMs after the API
+  // first connected: every pot is judged from then on, history or not.
+  if (this->seed_hold_.update(api_connected,
+                              this->seeder_->rounds() > 0 && !this->seeder_->in_round(), now_ms)) {
+    for (hm::HistorySeries& s : this->history_.series) s.pending = false;
+    this->dirty_ = true;
   }
 #endif
 }
@@ -1255,6 +1378,14 @@ void HearthmapComponent::on_seed_reply_(uint32_t call_id, const api::ActionRespo
   const std::optional<std::size_t> target = this->seeder_->on_reply(call_id, millis());
   if (!target) return;
   const char* entity = this->seed_targets_[*target].entity;
+  // Answered, whatever the answer: this series' dry verdict waits no longer (D-086).
+  for (hm::HistorySeries& s : this->history_.series) {
+    if (s.pin == this->seed_targets_[*target].pin && s.role == this->seed_targets_[*target].role &&
+        s.pending) {
+      s.pending = false;
+      this->dirty_ = true;
+    }
+  }
   if (!response.is_success()) {
     ++this->seed_failed_;
     const StringRef& err = response.get_error_message();
@@ -1359,6 +1490,9 @@ void HearthmapComponent::dump_config() {
     ESP_LOGCONFIG(TAG, "  Theme: %s",
                   this->theme_follow_.mode() == ThemeMode::Light ? "light" : "dark");
   }
+#ifdef HEARTHMAP_FEEDBACK
+  ESP_LOGCONFIG(TAG, "  Feedback button: on (an event and a detail text sensor, D-086)");
+#endif
   ESP_LOGCONFIG(TAG, "  Sprite memory share: %u%% of spare PSRAM (D-082)",
                 static_cast<unsigned>(this->sprite_memory_share_));
   ESP_LOGCONFIG(TAG, "  Heap probe: %s (D-067)",

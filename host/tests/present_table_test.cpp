@@ -1028,13 +1028,15 @@ struct SidebarPhase {
 
 struct SidebarRun {
   ui::PulseCounters pulses;
-  SidebarPhase before;     ///< 400 ms to the opening
-  SidebarPhase opening;    ///< 1008 ms (a HUD row tapped) to 1200 ms
-  SidebarPhase steady;     ///< 1200 ms to 2000 ms, the first plant's detail open
-  SidebarPhase switching;  ///< 2000 ms (another pin selected) to 2200 ms
-  SidebarPhase steady2;    ///< 2200 ms to 2800 ms
-  SidebarPhase update;     ///< 2800 ms (the selected plant reports again) to 3008 ms
-  SidebarPhase closing;    ///< 3008 ms (the back pill) to 3600 ms
+  SidebarPhase before;      ///< 400 ms to the opening
+  SidebarPhase opening;     ///< 1008 ms (a HUD row tapped) to 1200 ms
+  SidebarPhase steady;      ///< 1200 ms to 2000 ms, the first plant's detail open
+  SidebarPhase switching;   ///< 2000 ms (another pin selected) to 2200 ms
+  SidebarPhase steady2;     ///< 2200 ms to 2400 ms
+  SidebarPhase pressing;    ///< 2400 ms (the feedback button pressed, D-086) to 2608 ms
+  SidebarPhase committing;  ///< 2608 ms (its undo window passed: Saved) to 2800 ms
+  SidebarPhase update;      ///< 2800 ms (the selected plant reports again) to 3008 ms
+  SidebarPhase closing;     ///< 3008 ms (the back pill) to 3600 ms
   lv_area_t card{};
   lv_area_t map{};
   std::size_t pieces = 0;      ///< admitted pieces at the end of steady
@@ -1047,6 +1049,9 @@ struct SidebarRun {
   std::string switched_to;  ///< the selection after the switch
   std::string seen_after_update;
   bool hud_hidden_while_open = false;
+  std::string feedback_after_press;   ///< the button's words after the press
+  std::string feedback_after_commit;  ///< ...and once committed
+  std::size_t feedback_records = 0;
 };
 
 /// plant_rows(), soil, `memory` for the sprites: nothing open until 1008 ms, when the first
@@ -1056,7 +1061,9 @@ struct SidebarRun {
 /// reports again (the same value, freshly stamped: only the detail's seen time changes; the
 /// Screen is updated with the view model alone, as the panel's view path does, without the heat
 /// rebuild the host App starts on any new readings, which the panel throttles separately,
-/// D-047); at 3008 ms the back pill is tapped; run to 3600 ms.
+/// D-047); at 3008 ms the back pill is tapped; run to 3600 ms. The feedback button is offered
+/// (D-086): at 2400 ms it is tapped (a real press and release through LVGL), at 2608 ms its undo
+/// window is passed and the press committed.
 SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool compare,
                                 bool real_press = false) {
   const Scenario s = plant_rows();
@@ -1067,6 +1074,7 @@ SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool c
   App app(display.screen(), s.config, s.readings, s.now, 0, &photos, memory, nullptr, &table);
   REQUIRE(detail_placement(s.config) == DetailPlacement::Sidebar);
   app.set_layer(Layer::Soil);
+  app.offer_feedback(true);
   app.screen().set_frames_deferred(true);
   display.set_time_ms(0);
   display.render();
@@ -1120,6 +1128,19 @@ SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool c
       REQUIRE(app.process_events() == 1);
       r.switched_to = app.ui_state().selected_pin.value_or("");
     }
+    if (t == 2400) {
+      lv_area_t button;
+      REQUIRE_FALSE(lv_obj_is_hidden(w.detail_feedback));
+      lv_obj_get_coords(w.detail_feedback, &button);
+      display.tap((button.x1 + button.x2) / 2, (button.y1 + button.y2) / 2);
+      REQUIRE(app.process_events() == 1);
+      r.feedback_after_press = lv_label_get_text(w.detail_feedback_label);
+    }
+    if (t == 2608) {
+      app.advance_feedback(kFeedbackUndoMs);
+      r.feedback_after_commit = lv_label_get_text(w.detail_feedback_label);
+      r.feedback_records = app.feedback_records();
+    }
     if (t == 2800) {
       Readings again = s.readings;
       const std::string& id = r.switched_to;
@@ -1128,6 +1149,7 @@ SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool c
       ViewModel vm = app.view_model();
       build_view_model(s.config, again, s.now, app.ui_state(), vm,
                        HistorySource{&app.history(), app.screen().history_columns(), 0});
+      vm.detail_feedback = app.view_model().detail_feedback;  // as the App offers it
       ui::SourceStatus status;
       status.heat_baked = app.screen().bake_ready();  // as the App's own updates say
       // The App's own header, so only what the reading changes is changed.
@@ -1146,7 +1168,9 @@ SidebarRun sidebar_beside_rings(std::size_t memory, std::size_t batch_px, bool c
                        : t < 1200 ? &r.opening
                        : t < 2000 ? &r.steady
                        : t < 2200 ? &r.switching
-                       : t < 2800 ? &r.steady2
+                       : t < 2400 ? &r.steady2
+                       : t < 2608 ? &r.pressing
+                       : t < 2800 ? &r.committing
                        : t < 3008 ? &r.update
                                   : &r.closing;
     ui::Screen::ShownFrames tally;
@@ -1230,6 +1254,8 @@ TEST_CASE("sidebar: open beside pulsing rings, the map costs nothing per frame, 
                                 {"steady", &r.steady},
                                 {"switching", &r.switching},
                                 {"steady2", &r.steady2},
+                                {"pressing", &r.pressing},
+                                {"committing", &r.committing},
                                 {"update", &r.update},
                                 {"closing", &r.closing}}) {
     print_sidebar_phase(name, *p);
@@ -1260,9 +1286,18 @@ TEST_CASE("sidebar: open beside pulsing rings, the map costs nothing per frame, 
     CHECK(pushed > 0.95 * r.rate);
   }
   CHECK(r.frozen_end == 0);
-  // Opening, switching, closing and a reading for the selected plant: bounded, and none of it
-  // on the map. The freeze rule never fires.
-  for (const SidebarPhase* p : {&r.opening, &r.switching, &r.update, &r.closing}) {
+  // The feedback button (D-086): pressed through LVGL, it said Noted; committed, Saved, once.
+  CHECK(r.feedback_after_press == "Noted, undo");
+  CHECK(r.feedback_after_commit == "Saved");
+  CHECK(r.feedback_records == 1);
+  for (const SidebarPhase* p : {&r.pressing, &r.committing}) {
+    CHECK(p->invalidated_px > 0);  // positive control: the button did repaint
+    CHECK(p->outside_card_px == 0);
+  }
+  // Opening, switching, closing, a reading for the selected plant and the feedback button:
+  // bounded, and none of it on the map. The freeze rule never fires.
+  for (const SidebarPhase* p :
+       {&r.opening, &r.switching, &r.pressing, &r.committing, &r.update, &r.closing}) {
     CHECK(p->map_renders == 0);
     CHECK(p->map_invalidated == 0);
     CHECK(p->checks == 0);
@@ -1277,7 +1312,8 @@ TEST_CASE("sidebar: open beside pulsing rings, the map costs nothing per frame, 
   CHECK(r.update.invalidated_px > 0);
   CHECK(r.update.outside_card_px == 0);
   // The transitions repaint inside the column (and the top bar) only, at most the column once.
-  for (const SidebarPhase* p : {&r.opening, &r.switching, &r.update, &r.closing}) {
+  for (const SidebarPhase* p :
+       {&r.opening, &r.switching, &r.pressing, &r.committing, &r.update, &r.closing}) {
     CHECK(p->outside_slot_px == 0);
     CHECK(p->rendered_px <= 360U * 736U);
   }

@@ -222,3 +222,70 @@ TEST_CASE("a warmed-up overlay with a sparkline does not allocate, as it fills o
   CHECK(allocations_during(hist_frame, &ctx) == 0);
   CHECK_FALSE(ctx.vm.overlay_history[0].available);
 }
+
+// The plateau soil rule (D-086) allocates nothing: a warm build and heat samples with it on,
+// over a week of history, the detail open, a pot judged on its plateau, one held while its
+// history is pending, and the samples taken from the view model.
+TEST_CASE("with the plateau soil rule on, a warm build and heat samples do not allocate") {
+  struct Ctx {
+    Config config = flat_config();
+    Readings readings = flat_all_ok();
+    UiState ui{Layer::Soil, std::string("plant_basil")};
+    ViewModel vm;
+    std::vector<HeatSample> samples;
+    std::vector<HistoryCode> storage;
+    History history;
+    Timestamp now = kFlatNow;
+    HistorySource source() const {
+      HistorySource s{&history, 592, 0};
+      s.mornings = morning_windows_fixed(now, 0);
+      return s;
+    }
+  } ctx;
+  ctx.config.soil.rule = SoilRule::Plateau;
+  const std::size_t basil = pin_index(ctx.config, "plant_basil");
+  const std::size_t lavender = pin_index(ctx.config, "plant_lavender");
+  ctx.config.pins[basil].calibration = Calibration{0.0, 100.0, std::nullopt, std::nullopt};
+  ctx.config.pins[lavender].calibration = Calibration{0.0, 100.0, std::nullopt, std::nullopt};
+  history_series(ctx.config, ctx.history.series);
+  const std::size_t each = HistoryRing::storage_size(kDefaultHistoryBuckets);
+  ctx.storage.resize(ctx.history.series.size() * each);
+  for (std::size_t i = 0; i < ctx.history.series.size(); ++i) {
+    HistorySeries& s = ctx.history.series[i];
+    s.ring = HistoryRing(ctx.storage.data() + i * each, kDefaultHistoryBuckets,
+                         kDefaultHistoryBucketSeconds,
+                         history_encoding(s.role, ctx.config.temperature_unit));
+    if (s.role != Role::Moisture) continue;
+    for (Timestamp t = kFlatNow - 7 * 86400; t < kFlatNow; t += 1800) s.ring.observe(t, 0.5);
+    s.pending = s.pin == lavender;
+  }
+  // Both dry live (10 %), both with a 50 % plateau: judged on it (lavender's pending flag
+  // matters only when there is no plateau, below).
+  ctx.readings.by_entity["sensor.example_basil_moisture"] = value_reading(10.0, kFlatNow, "%");
+  ctx.readings.by_entity["sensor.example_lavender_moisture"] = value_reading(10.0, kFlatNow, "%");
+  auto frame = [](void* c) {
+    auto* x = static_cast<Ctx*>(c);
+    build_view_model(x->config, x->readings, x->now, x->ui, x->vm, x->source());
+    heat_samples(x->config, x->readings, x->now, Layer::Soil, x->samples, x->source(), &x->vm);
+  };
+  frame(&ctx);  // warm up (opening the detail may allocate)
+  REQUIRE(ctx.vm.pins[basil].soil);
+  REQUIRE(ctx.vm.pins[basil].soil->from_plateau);
+  CHECK(allocations_during(frame, &ctx) == 0);
+  // The rule's own heat path, without the view model, allocates nothing either.
+  auto bare = [](void* c) {
+    auto* x = static_cast<Ctx*>(c);
+    heat_samples(x->config, x->readings, x->now, Layer::Soil, x->samples, x->source());
+  };
+  CHECK(allocations_during(bare, &ctx) == 0);
+  // A pot held for its pending history (no plateau: the windows unknown) allocates nothing.
+  auto held = [](void* c) {
+    auto* x = static_cast<Ctx*>(c);
+    build_view_model(x->config, x->readings, x->now, x->ui, x->vm,
+                     HistorySource{&x->history, 592, 0});
+  };
+  held(&ctx);
+  REQUIRE(ctx.vm.pins[lavender].soil);
+  REQUIRE(ctx.vm.pins[lavender].soil->held);
+  CHECK(allocations_during(held, &ctx) == 0);
+}

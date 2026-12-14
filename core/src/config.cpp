@@ -546,6 +546,12 @@ void check_scalars(const Config& config, Issues& out) {
       break;
     default: out.error("/detail/presentation", "presentation must be auto, sidebar or takeover");
   }
+  // D-086: the soil judgement rule. As above, only a value no enumerator names reaches here.
+  switch (config.soil.rule) {
+    case SoilRule::Raw:
+    case SoilRule::Plateau: break;
+    default: out.error("/soil/rule", "rule must be raw or plateau");
+  }
 }
 
 }  // namespace

@@ -18,11 +18,13 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/feedback.h"
 #include "hearthmap/geometry.h"
 #include "hearthmap/heat_field.h"
 #include "hearthmap/history.h"
 #include "hearthmap/readings.h"
 #include "hearthmap/severity.h"
+#include "hearthmap/soil_rule.h"
 
 namespace hearthmap {
 
@@ -52,6 +54,9 @@ struct UiEvent {
     SelectLayer,  ///< A layer tab was tapped; `layer`.
     TapHudItem,   ///< A HUD row was tapped; `pin_id`.
     CloseDetail,  ///< The detail's own close control (the sidebar's back pill, the takeover's ×).
+    /// The detail's feedback button (D-086), for the selected pin. Not a UiState change: apply()
+    /// leaves the state as it is; the embedder hands it to its FeedbackButton.
+    Feedback,
   };
 
   Type type = Type::CloseDetail;
@@ -65,6 +70,7 @@ struct UiEvent {
     return UiEvent{Type::TapHudItem, {}, {}, std::move(id)};
   }
   static UiEvent close_detail() { return UiEvent{}; }
+  static UiEvent feedback() { return UiEvent{Type::Feedback, {}, {}, {}}; }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -98,6 +104,7 @@ HitResult hit_test(const Config& config, CanvasPoint point,
 ///   selection stays as it is.
 /// - TapHudItem: selected_pin = pin_id when it names a pin in config, else unchanged.
 /// - CloseDetail: selected_pin = nullopt.
+/// - Feedback: unchanged (the embedder's FeedbackButton takes it, D-086).
 UiState apply(const Config& config, const UiState& state, const UiEvent& event);
 
 // ---------------------------------------------------------------------------------------------
@@ -108,11 +115,12 @@ UiState apply(const Config& config, const UiState& state, const UiEvent& event);
 /// which event (if any) that touch becomes is route_touch()'s decision, not the widget's.
 struct Touch {
   enum class Target : std::uint8_t {
-    Map,          ///< The map; `point` in canvas pixels.
-    LayerTab,     ///< A layer tab; `layer`.
-    HudRow,       ///< A thirsty-plant row; `pin_id`.
-    DetailClose,  ///< The detail's close control: the sidebar's back pill, the takeover's ×.
-    DetailBody,   ///< Anywhere else on the detail panel.
+    Map,             ///< The map; `point` in canvas pixels.
+    LayerTab,        ///< A layer tab; `layer`.
+    HudRow,          ///< A thirsty-plant row; `pin_id`.
+    DetailClose,     ///< The detail's close control: the sidebar's back pill, the takeover's ×.
+    DetailBody,      ///< Anywhere else on the detail panel.
+    DetailFeedback,  ///< The detail's feedback button (shown only when the embedder offers it).
   };
   Target target = Target::Map;
   CanvasPoint point;
@@ -124,6 +132,7 @@ struct Touch {
   static Touch hud_row(std::string id) { return Touch{Target::HudRow, {}, {}, std::move(id)}; }
   static Touch detail_close() { return Touch{Target::DetailClose, {}, {}, {}}; }
   static Touch detail_body() { return Touch{Target::DetailBody, {}, {}, {}}; }
+  static Touch detail_feedback() { return Touch{Target::DetailFeedback, {}, {}, {}}; }
 };
 
 /// The event a touch sends, or nullopt for none. `detail_open`: the detail of a selected pin is
@@ -136,6 +145,8 @@ struct Touch {
 ///   DetailClose -> CloseDetail; DetailBody -> none.
 /// - Open as a Takeover, which is modal (the map is not visible): DetailClose -> CloseDetail;
 ///   everything else -> none.
+/// - DetailFeedback, in either placement: Feedback while the detail is open, none otherwise (it
+///   is on the detail, so the takeover's modality does not hide it).
 std::optional<UiEvent> route_touch(DetailPlacement placement, bool detail_open, const Touch& touch);
 
 // ---------------------------------------------------------------------------------------------
@@ -156,6 +167,12 @@ struct PinView {
   std::optional<double> active_value;
   /// Severity for the active layer's binding when on_active_layer, else primary.severity.
   Severity active_severity = Severity::Stale;
+  /// With config.soil.rule Plateau, for a plant or soil pin: what the pilot rule found
+  /// (soil_rule.h, D-086), and `primary` is already judged on its effective moisture (value =
+  /// 1 - effective, severity re-classified), so the badge, the ring, the room's pulse, the HUD and
+  /// the detail all follow it. Stale readings stay stale. nullopt with the Raw rule, and for
+  /// every other kind.
+  std::optional<SoilRuleResult> soil;
 };
 
 struct RoomView {
@@ -248,6 +265,10 @@ struct ViewModel {
   /// "No history yet". Kept here rather than in OverlayView so the columns' storage outlives
   /// clearing the selection (see the allocation contract below).
   std::array<HistoryView, 2> overlay_history;
+  /// The detail's feedback button (D-086): what it shows, or nullopt for no button. Never filled
+  /// by build_view_model(), which clears it: the embedder offers the button by calling
+  /// show_feedback() after each build, so forgetting to shows no button rather than a stale one.
+  std::optional<FeedbackPhase> detail_feedback;
 };
 
 /// Everything the screen shows for (config, readings, now, ui_state), written into `out`,
@@ -260,11 +281,19 @@ struct ViewModel {
 /// unit is reserved to kOverlayUnitCapacity then); clearing it releases its rows. If
 /// ui_state.active_layer is disabled, the view model uses config.default_layer instead
 /// (ViewModel::active_layer says which). `history` fills ViewModel::overlay_history
-/// (history_view() at `now`). Both graphs' columns are reserved to history.columns on the first
-/// build into `out` that has a HistorySource and kept, so the contract above holds with it from
-/// then on, through selections made and cleared and histories appearing and ageing out.
+/// (history_view() at `now`), and with config.soil.rule Plateau feeds the soil rule
+/// (PinView::soil): its moisture rings and `mornings`; the rule allocates nothing. Both graphs'
+/// columns are reserved to history.columns on the first build into `out` that has a HistorySource
+/// and kept, so the contract above holds with it from then on, through selections made and cleared
+/// and histories appearing and ageing out.
 void build_view_model(const Config& config, const Readings& readings, Timestamp now,
                       const UiState& ui_state, ViewModel& out, const HistorySource& history = {});
+
+/// Offers the detail's feedback button (D-086): with the detail open on a plant or soil pin,
+/// vm.detail_feedback = button.phase(that pin, now_ms); otherwise nullopt (climate pins have no
+/// button). Call after build_view_model(), only when the embedder can take presses.
+void show_feedback(const Config& config, const FeedbackButton& button, std::uint32_t now_ms,
+                   ViewModel& vm);
 
 /// Returning form of build_view_model(); allocates.
 ViewModel build_view_model(const Config& config, const Readings& readings, Timestamp now,
@@ -272,15 +301,23 @@ ViewModel build_view_model(const Config& config, const Readings& readings, Times
 
 /// Heat samples for `layer`, written into `out` (cleared first, storage reused): one per
 /// binding that feeds `layer` (feeds_layer()) and is Fresh, at the pin's position and room,
-/// with the assessed value as float (thirst for the soil layer). Empty when `layer` is
-/// disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so the
-/// outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate()
-/// makes that impossible in a usable config).
+/// except a pot whose moisture verdict is held (SoilRuleResult::held: a dry verdict waiting for
+/// its history under the plateau rule), which contributes no sample, whether its judgement is
+/// reused from `judged` or made here. The value is the assessed value as float (thirst for the
+/// soil layer; with config.soil.rule Plateau, the thirst of the effective moisture, from
+/// `history` as in build_view_model()). Empty when
+/// `layer` is disabled. Pins in outdoor rooms are included; compute_heat_field() ignores them, so
+/// the outdoor rule lives in one place. Pins whose room id is unknown are skipped (validate() makes
+/// that impossible in a usable config). `judged`: the view model build_view_model() has just
+/// built from the same config, readings, now and history; a pot the soil rule judged there
+/// (PinView::soil) takes its judged assessment from it rather than running the rule again, so
+/// the rule runs once per pot per refresh. Without it, the rule runs here.
 void heat_samples(const Config& config, const Readings& readings, Timestamp now, Layer layer,
-                  std::vector<HeatSample>& out);
+                  std::vector<HeatSample>& out, const HistorySource& history = {},
+                  const ViewModel* judged = nullptr);
 
 /// Returning form of heat_samples(); allocates.
 std::vector<HeatSample> heat_samples(const Config& config, const Readings& readings, Timestamp now,
-                                     Layer layer);
+                                     Layer layer, const HistorySource& history = {});
 
 }  // namespace hearthmap

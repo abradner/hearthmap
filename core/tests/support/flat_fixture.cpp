@@ -156,6 +156,7 @@ Config flat_config() {
   c.stale_after = 10800;
   c.hud.max_items = 4;
   c.detail.presentation = DetailPresentation::Auto;
+  c.soil.rule = SoilRule::Raw;
   c.heat = HeatConfig{48, 40, 2.0};
   return c;
 }

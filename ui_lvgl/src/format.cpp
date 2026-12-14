@@ -108,6 +108,47 @@ std::string thirst_verdict(const Assessment& moisture) {
   return pct;
 }
 
+SoilNote soil_note(const SoilRuleResult& soil) {
+  SoilNote out{};
+  if (!soil.effective || !soil.live) return out;
+  if (soil.held) {
+    std::snprintf(out.data(), out.size(), "history loading");
+    return out;
+  }
+  const int now = moisture_percent(1.0 - *soil.live);
+  if (soil.from_plateau && soil.plateau) {
+    const int night = moisture_percent(1.0 - *soil.plateau);
+    if (soil.watered_today) {
+      std::snprintf(out.data(), out.size(), "now %d%%, night %d%%, watered", now, night);
+    } else {
+      std::snprintf(out.data(), out.size(), "now %d%%, last night %d%%", now, night);
+    }
+    return out;
+  }
+  if (soil.watered_today) std::snprintf(out.data(), out.size(), "watered today");
+  return out;
+}
+
+const char* feedback_label(FeedbackPhase phase) {
+  switch (phase) {
+    case FeedbackPhase::Idle: return "Wrong?";
+    case FeedbackPhase::Noted: return "Noted, undo";
+    case FeedbackPhase::Saved: return "Saved";
+    case FeedbackPhase::NotSaved: return "Not saved";
+  }
+  return "Wrong?";
+}
+
+std::uint32_t feedback_colour(FeedbackPhase phase) {
+  switch (phase) {
+    case FeedbackPhase::Idle: return theme::current().text_secondary;
+    case FeedbackPhase::Noted: return theme::current().text_primary;
+    case FeedbackPhase::Saved: return theme::current().ok;
+    case FeedbackPhase::NotSaved: return theme::current().danger;
+  }
+  return theme::current().text_secondary;
+}
+
 std::string summary_text(const HouseSummary& summary) {
   std::string out = "House";
   char buf[64];

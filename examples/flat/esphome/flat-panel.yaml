@@ -75,3 +75,8 @@ hearthmap:
   # overlay's sparkline is full after a flash (D-081). It needs "Allow the device to perform
   # Home Assistant actions" on in the device's options in Home Assistant; without it the panel
   # fills the history from live readings only. `history_seed: false` turns the request off.
+  # The soil-rule pilot's feedback button on plant and soil details (D-086): a press the owner
+  # leaves standing for 5 s (or until they press another plant's) is recorded in Home Assistant
+  # through two entities this creates, an event "Plant feedback" (its type the pin id) and a text
+  # sensor "Plant feedback detail" (what the panel showed). Off by default; on here so CI's `esphome config` checks the entities.
+  feedback: true

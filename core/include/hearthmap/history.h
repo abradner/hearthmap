@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "hearthmap/config.h"
+#include "hearthmap/mornings.h"
 #include "hearthmap/readings.h"
 
 namespace hearthmap {
@@ -150,6 +151,10 @@ struct HistorySeries {
   std::size_t pin = 0;  ///< into Config::pins
   Role role = Role::Moisture;
   HistoryRing ring;
+  /// Its past is still on its way (the panel: from boot until this series' seed has answered,
+  /// the first seeding round has ended, or the wait for it has timed out; D-086). The soil rule
+  /// then holds a dry-side verdict reached on the live reading alone. False where nothing seeds.
+  bool pending = false;
 };
 
 /// Every series of a config, in history_series() order. The embedder fills `series` with
@@ -159,6 +164,8 @@ struct History {
 
   /// The attached ring for (pin, role), else nullptr.
   const HistoryRing* find(std::size_t pin, Role role) const;
+  /// Whether the (pin, role) series is pending (HistorySeries::pending); false when there is none.
+  bool pending(std::size_t pin, Role role) const;
   HistoryRing* find(std::size_t pin, Role role);
 };
 
@@ -196,10 +203,14 @@ std::size_t seed_history(const Config& config, std::size_t pin_index, Role role,
 /// What build_view_model() needs to fill ViewModel::overlay_history: the series, how many
 /// columns the UI's graphs have (ui_lvgl's Screen::history_columns()), and the offset of local
 /// time from UTC, for the day ticks. No series or 0 columns: the overlay has no history.
+/// `mornings`: last night's plateau windows for the soil rule (soil_rule.h, D-086), computed by
+/// the embedder with its time zone (morning_windows()); count 0 (the default, and on the panel
+/// before its clock is valid) gives the rule no plateau, so it judges on the live reading.
 struct HistorySource {
   const History* history = nullptr;
   std::size_t columns = 0;
   std::int32_t utc_offset_seconds = 0;
+  MorningWindows mornings{};
 };
 
 /// Graph columns where no sample falls: below every quantity's range (temperature reaches

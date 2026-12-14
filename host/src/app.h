@@ -61,6 +61,15 @@ class App final : public ui::EventSink {
   void seed_history(const FixtureHistory& history);
 
   void set_layer(Layer layer);
+  /// Offers the detail's feedback button (D-086), as the panel does with `feedback: true`.
+  /// `can_record`: whether a commit can be recorded (the panel: Home Assistant connected; the
+  /// host records nothing, so false shows "Not saved", true "Saved"). The button's clock starts
+  /// at 0 and moves only by advance_feedback().
+  void offer_feedback(bool can_record);
+  /// Moves the button's clock on by `ms` and commits what is due, then refreshes.
+  void advance_feedback(std::uint32_t ms);
+  /// Commits the host would have recorded (the panel fires its event for each).
+  std::size_t feedback_records() const { return feedback_records_; }
   /// Rebuilds everything in `id`'s colours, as the panel does when its theme follows the sun
   /// (docs/decisions.md D-084): the Screen is destroyed (its sprites, bake, graphs and widgets
   /// with it), theme::select() runs, the heat colour tables are rebuilt from the new palette, and
@@ -78,10 +87,13 @@ class App final : public ui::EventSink {
   const ui::Screen& screen() const { return *screen_; }
   ui::Screen& screen() { return *screen_; }
   std::size_t heat_image_bytes() const { return heat_pixels_.size() * sizeof(Rgb565); }
+  /// The heat image as last rendered (row-major, the canvas's size).
+  const ui::BulkVector<Rgb565>& heat_pixels() const { return heat_pixels_; }
   std::size_t rasterizer_bytes() const { return raster_.working_bytes(); }
 
  private:
   void render_heat(Layer layer);
+  HistorySource history_source() const;
   void build_luts();
   void build_screen();
 
@@ -107,6 +119,11 @@ class App final : public ui::EventSink {
   std::optional<Layer> heat_layer_;
   bool heat_baked_ = false;
   std::vector<UiEvent> pending_;
+  FeedbackButton feedback_;
+  bool feedback_offered_ = false;
+  bool feedback_can_record_ = false;
+  std::uint32_t feedback_ms_ = 0;
+  std::size_t feedback_records_ = 0;
   lv_obj_t* parent_;
   ui::ScreenDeps deps_;
   std::unique_ptr<ui::Screen> screen_;

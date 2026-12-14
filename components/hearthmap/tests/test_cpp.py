@@ -2158,6 +2158,28 @@ int main() {
   HistorySeeder none(0, t);
   none.set_connected(true, 0);
   CHECK(none.step(15000).kind == K::Done);
+  // SeedHold (D-086): held from boot; ends when the first round is over, or kSeedHoldMs after the
+  // API first connected, whichever comes first; reports the end once; never holds again.
+  {
+    SeedHold off(false);
+    CHECK(!off.holding() && !off.update(true, false, 0));
+    SeedHold h(true);
+    CHECK(h.holding());
+    CHECK(!h.update(false, false, 0xFFFFF000u));  // not connected: no clock runs
+    CHECK(!h.update(false, false, 0xFFFFF000u + kSeedHoldMs * 2));
+    CHECK(h.holding());
+    CHECK(!h.update(true, false, 0xFFFFFF00u));  // connected: the wait starts (and wraps)
+    CHECK(!h.update(false, false, 0xFFFFFF00u + kSeedHoldMs - 1));  // a disconnect stops nothing
+    CHECK(h.holding());
+    CHECK(h.update(true, false, 0xFFFFFF00u + kSeedHoldMs));
+    CHECK(!h.holding());
+    CHECK(!h.update(true, false, 0xFFFFFF00u + kSeedHoldMs + 1));  // once
+    SeedHold r(true);
+    CHECK(!r.update(true, false, 1000));
+    CHECK(r.update(true, true, 5000));  // the first round is over
+    CHECK(!r.holding());
+    CHECK(!r.update(true, false, 6000));
+  }
   std::printf("seed checks done, %d failures\n", failures);
   return failures == 0 ? 0 : 1;
 }
@@ -2557,6 +2579,190 @@ def test_theme_follows_the_sun_entity(tmp_path):
     (tmp_path / "follow_test.cpp").write_text(THEME_FOLLOW_TEST)
     out = _build_and_run(tmp_path, [str(tmp_path / "follow_test.cpp")],
                          [COMPONENT, REPO / "core/include", REPO / "ui_lvgl/include"])
+    assert "0 failures" in out, out
+
+
+LOCAL_OFFSET_TEST = r"""
+#include <cstdio>
+#include <ctime>
+#include "hearthmap/mornings.h"
+#include "local_offset.h"
+using namespace esphome::hearthmap_panel;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+// The fields a zone gives at instant t (what ESPTime::from_epoch_local() fills on the panel),
+// computed here with the C library's UTC breakdown of t + offset.
+static int offset_via_fields(long long t, int offset) {
+  std::time_t shifted = static_cast<std::time_t>(t + offset);
+  std::tm f{};
+  gmtime_r(&shifted, &f);
+  return utc_offset_from_local_fields(t, f.tm_year + 1900, f.tm_mon + 1, f.tm_mday, f.tm_hour,
+                                      f.tm_min, f.tm_sec);
+}
+int main() {
+  CHECK(days_from_civil(1970, 1, 1) == 0);
+  CHECK(days_from_civil(2000, 3, 1) == 11017);
+  CHECK(days_from_civil(2026, 1, 15) == 20468);
+  CHECK(days_from_civil(1969, 12, 31) == -1);
+  // Every offset a real zone uses, across a leap day and a year end, comes back exactly.
+  for (long long t : {1768435200LL, 1772236800LL, 1798675199LL, 951782400LL}) {
+    for (int off : {0, 3600, -18000, 19800, 20700, 36000, 39600, 46800, 50400, -43200}) {
+      CHECK(offset_via_fields(t, off) == off);
+    }
+  }
+  // Out-of-range fields give 0, never a guess.
+  CHECK(utc_offset_from_local_fields(0, 1970, 13, 1, 0, 0, 0) == 0);
+  CHECK(utc_offset_from_local_fields(0, 1970, 1, 1, 24, 0, 0) == 0);
+  CHECK(utc_offset_from_local_fields(0, 1971, 1, 1, 0, 0, 0) == 0);  // a year away: broken
+  // Through core's morning_windows(): a zone at +10 h puts last night's 03:00 at 17:00 UTC.
+  const long long now = 1768435200LL + 22 * 3600;  // 08:00 local on the 16th
+  const hearthmap::MorningWindows m = hearthmap::morning_windows(
+      now, [](hearthmap::Timestamp t) { return offset_via_fields(t, 36000); });
+  CHECK(m.count == 2);
+  CHECK(m.windows[0].start == 1768435200LL + 17 * 3600);
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_local_offset_from_the_zone_fields(tmp_path):
+    """D-086: the panel's time zone reaches core's morning windows as an offset computed from the
+    local fields ESPHome gives for an instant; every real offset round-trips, nonsense gives 0."""
+    (tmp_path / "offset_test.cpp").write_text(LOCAL_OFFSET_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "offset_test.cpp")],
+                         [COMPONENT, REPO / "core/include"])
+    assert "0 failures" in out, out
+
+
+FEEDBACK_RECORD_TEST = r"""
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "feedback_record.h"
+#include "hearthmap/view_model.h"
+using namespace hearthmap;
+using esphome::hearthmap_panel::FeedbackStamp;
+using esphome::hearthmap_panel::format_feedback_record;
+using esphome::hearthmap_panel::kFeedbackRecordCapacity;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+static const std::string kLongId = "p" + std::string(47, 'x');  // the schema's longest id: 48
+constexpr Timestamp kNow = 1768489200;  // 2026-01-15T15:00:00Z
+int main() {
+  Config c;
+  c.rooms.push_back(Room{"kitchen", "Kitchen", {{0, 0}, {1, 0}, {1, 1}}, false});
+  Pin pot;
+  pot.id = kLongId;
+  pot.name = "Pot";
+  pot.kind = PinKind::Plant;
+  pot.room_id = "kitchen";
+  pot.position = {0.5, 0.5};
+  pot.entities.push_back({Role::Moisture, "sensor.example_pot"});
+  pot.calibration = Calibration{0.0, 100.0, std::nullopt, std::nullopt};
+  c.pins.push_back(pot);
+  Pin clim;
+  clim.id = "clim";
+  clim.name = "Clim";
+  clim.kind = PinKind::Temperature;
+  clim.room_id = "kitchen";
+  clim.position = {0.4, 0.4};
+  clim.entities.push_back({Role::Temperature, "sensor.example_t"});
+  c.pins.push_back(clim);
+  // A week of 55 % in the ring, then 18 % live: last night's plateau is 55 %.
+  std::vector<HistoryCode> storage(HistoryRing::storage_size(kDefaultHistoryBuckets));
+  History h;
+  history_series(c, h.series);
+  h.series[0].ring = HistoryRing(storage.data(), kDefaultHistoryBuckets, kDefaultHistoryBucketSeconds);
+  for (Timestamp t = kNow - 3 * 86400; t < kNow - kNow % 1800; t += 1800) h.series[0].ring.observe(t, 0.55);
+  h.series[0].ring.observe(kNow, 0.18);
+  Readings r;
+  r.by_entity["sensor.example_pot"] = Reading{ReadingState::Value, 18.0, "%", kNow};
+  r.by_entity["sensor.example_t"] = Reading{ReadingState::Value, 21.0, "C", kNow};
+  HistorySource src;
+  src.history = &h;
+  src.mornings = morning_windows_fixed(kNow, 0);
+  UiState ui{Layer::Soil, kLongId};
+  char out[kFeedbackRecordCapacity];
+  // Press 7 since boot 0x0badf00d, at 15:00:00 local.
+  FeedbackStamp stamp{7, "2026-01-15T15:00:00", 0x0badf00dU};
+  const std::string head = "pin=" + kLongId + ";seq=7;at=2026-01-15T15:00:00;boot=0badf00d";
+  auto record = [&](SoilRule rule, std::size_t pin) {
+    c.soil.rule = rule;
+    ViewModel vm;
+    build_view_model(c, r, kNow, ui, vm, src);
+    const std::size_t n = format_feedback_record(c, vm, pin, stamp, out, sizeof out);
+    CHECK(n == std::strlen(out));
+    return std::string(out);
+  };
+  const std::string plateau = record(SoilRule::Plateau, 0);
+  std::printf("%s (%zu)\n", plateau.c_str(), plateau.size());
+  CHECK(plateau == head +
+                       ";rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  CHECK(plateau.size() < 255);  // Home Assistant's state limit, with the longest id
+  CHECK(record(SoilRule::Raw, 0) ==
+        head + ";rule=raw;verdict=soon;e=18;now=18;p=-;happy_min=40;soon=30;dry=10;watered=0");
+  r.by_entity["sensor.example_pot"].value = 4.0;
+  CHECK(record(SoilRule::Raw, 0).find(";verdict=now;e=4;") != std::string::npos);
+  // History still arriving after a reboot (no plateau yet): the dry verdict is held, and says so.
+  r.by_entity["sensor.example_pot"].value = 18.0;
+  h.series[0].pending = true;
+  src.mornings = MorningWindows{};
+  CHECK(record(SoilRule::Plateau, 0).find(";verdict=held;e=18;now=18;p=-;") != std::string::npos);
+  h.series[0].pending = false;
+  CHECK(record(SoilRule::Plateau, 0).find(";verdict=soon;e=18;now=18;p=-;") != std::string::npos);
+  src.mornings = morning_windows_fixed(kNow, 0);
+  r.by_entity["sensor.example_pot"].state = ReadingState::Unavailable;
+  CHECK(record(SoilRule::Plateau, 0) ==
+        head + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  // Too old (the value still there, raw): stale all the same, nothing of the value shown.
+  r.by_entity["sensor.example_pot"] = Reading{ReadingState::Value, 18.0, "%", kNow - 4 * 3600};
+  CHECK(record(SoilRule::Plateau, 0) ==
+        head + ";rule=plateau-1;verdict=stale;e=-;now=-;p=55;happy_min=40;soon=30;dry=10;watered=0");
+  CHECK(record(SoilRule::Raw, 0).find(";verdict=stale;e=-;now=-;p=-;") != std::string::npos);
+  r.by_entity["sensor.example_pot"].last_updated = kNow;
+  // The widest record any pin can make stays well under the limit: every field at its widest.
+  c.layers[index_of(Layer::Soil)].enabled = false;
+  r.by_entity["sensor.example_pot"].state = ReadingState::Value;
+  r.by_entity["sensor.example_pot"].value = 100.0;
+  const std::string widest = record(SoilRule::Plateau, 0);
+  CHECK(widest.find(";verdict=unjudged;e=100;now=100;") != std::string::npos);
+  stamp = FeedbackStamp{4294967295U, "2026-01-15T15:00:00", 0xffffffffU};  // every stamp at its widest
+  const std::string widest_stamped = record(SoilRule::Plateau, 0);
+  std::printf("widest %zu\n", widest_stamped.size());
+  CHECK(widest_stamped.find(";seq=4294967295;at=2026-01-15T15:00:00;boot=ffffffff;") != std::string::npos);
+  CHECK(widest_stamped.size() < 220);
+  // Two presses with the same readings differ in seq (Home Assistant records a text state only when
+  // it changes), and a clock not yet valid writes "-", never a made-up time.
+  stamp = FeedbackStamp{8, nullptr, 0x0badf00dU};
+  const std::string later = record(SoilRule::Plateau, 0);
+  CHECK(later.find(";seq=8;at=-;boot=0badf00d;") != std::string::npos);
+  CHECK(later != widest_stamped);
+  stamp = FeedbackStamp{9, "", 1};
+  CHECK(record(SoilRule::Plateau, 0).find(";seq=9;at=-;boot=00000001;") != std::string::npos);
+  stamp = FeedbackStamp{9, "2026-01-15T15:00:00 and then some", 1};  // never longer than a time
+  CHECK(record(SoilRule::Plateau, 0).find(";at=2026-01-15T15:00:00;boot=") != std::string::npos);
+  // A climate pin records nothing; a buffer too small for the record gives nothing partial.
+  CHECK(record(SoilRule::Plateau, 1).empty());
+  ViewModel vm;
+  build_view_model(c, r, kNow, ui, vm, src);
+  char small[40];
+  CHECK(format_feedback_record(c, vm, 0, stamp, small, sizeof small) == 0 && small[0] == '\0');
+  std::printf("%d failures\n", failures);
+  return failures;
+}
+"""
+
+
+def test_feedback_record_format_and_bound(tmp_path):
+    """D-086: the record a committed press sends to the detail text sensor, exactly, for the
+    plateau and raw rules and a stale reading, and under Home Assistant's 255 characters with the
+    schema's longest pin id; climate pins and short buffers give nothing."""
+    core = _core_sources()
+    (tmp_path / "record_test.cpp").write_text(FEEDBACK_RECORD_TEST)
+    out = _build_and_run(tmp_path, [str(tmp_path / "record_test.cpp"), *core],
+                         [COMPONENT, REPO / "core/include"])
     assert "0 failures" in out, out
 
 

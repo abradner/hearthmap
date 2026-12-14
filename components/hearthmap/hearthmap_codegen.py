@@ -56,6 +56,32 @@ KINDS = {
 }
 # detail.presentation's schema strings and core's DetailPresentation enumerators (D-083).
 DETAIL_PRESENTATIONS = {"auto": "Auto", "sidebar": "Sidebar", "takeover": "Takeover"}
+# soil.rule's schema strings and core's SoilRule enumerators (D-086).
+SOIL_RULES = {"raw": "Raw", "plateau": "Plateau"}
+
+# The feedback event's types are the pot pins' ids (D-086). ESPHome 2026.11.0's native API sends
+# an event's type as its index in a uint8_t, 255 meaning "none" (event.h,
+# get_last_event_type_index(); api_deferred_batch.h, AUX_DATA_UNUSED): indices 0..254, so an
+# event can have at most 255 types. A 256th wraps the size to 0 and every index reads "none".
+MAX_FEEDBACK_EVENT_TYPES = 255
+FEEDBACK_EVENT_NAME = "Plant feedback"
+FEEDBACK_DETAIL_NAME = "Plant feedback detail"
+
+
+def feedback_event_types(document: dict) -> list[str]:
+    """The feedback event's types (D-086): the id of every plant and soil pin (the pins whose
+    detail shows the button), in config order. ConfigError when there is none, or more than the
+    native API can index."""
+    ids = [p["id"] for p in document.get("pins", []) if p.get("kind") in ("plant", "soil")]
+    if not ids:
+        raise ConfigError("/pins", "feedback: true needs at least one plant or soil pin")
+    if len(ids) > MAX_FEEDBACK_EVENT_TYPES:
+        raise ConfigError(
+            "/pins",
+            f"feedback: {len(ids)} plant and soil pins, but an ESPHome event can carry at most "
+            f"{MAX_FEEDBACK_EVENT_TYPES} event types"
+        )
+    return ids
 
 LAYERS = (
     ("temperature", "Temperature"),
@@ -300,6 +326,7 @@ def schema_defaults(schema: dict) -> dict[str, Any]:
         "layers.default": default(defs["layers"]["properties"]["default"]),
         "hud.max_items": default(defs["hud"]["properties"]["max_items"]),
         "detail.presentation": default(defs["detail"]["properties"]["presentation"]),
+        "soil.rule": default(defs["soil"]["properties"]["rule"]),
         "heat.grid_cols": default(defs["heat"]["properties"]["grid_cols"]),
         "heat.grid_rows": default(defs["heat"]["properties"]["grid_rows"]),
         "heat.idw_power": default(defs["heat"]["properties"]["idw_power"]),
@@ -588,6 +615,8 @@ def emit_config_source(document: dict, schema: dict, source_name: str) -> Genera
     # sidebar fits (D-083), so that rule does not live here.
     presentation = document.get("detail", {}).get("presentation", d["detail.presentation"])
     w(f"  c.detail.presentation = DetailPresentation::{DETAIL_PRESENTATIONS[presentation]};")
+    rule = document.get("soil", {}).get("rule", d["soil.rule"])
+    w(f"  c.soil.rule = SoilRule::{SOIL_RULES[rule]};")
     w("}")
     w("")
     w("using BuildFn = void (*)(Config &);")

@@ -47,6 +47,7 @@ SCHEMA_DEFAULTS = {
     "/$defs/layers/properties/default": "default_layer",
     "/$defs/hud/properties/max_items": "hud_max_items",
     "/$defs/detail/properties/presentation": "detail_presentation",
+    "/$defs/soil/properties/rule": "soil_rule",
     "/$defs/heat/properties/grid_cols": "grid_cols",
     "/$defs/heat/properties/grid_rows": "grid_rows",
     "/$defs/heat/properties/idw_power": "idw_power",
@@ -142,6 +143,7 @@ def parse_readme_scalars(readme: str) -> dict[str, object]:
         raise ValueError("README's detail row does not state the sidebar's width and height")
     out["detail_sidebar_width"] = int(m.group(1))
     out["detail_sidebar_min_height"] = int(n.group(1))
+    out["soil_rule"] = _default_in(_row(readme, "soil"), "rule").strip('"')
     heat = _row(readme, "heat")
     out["grid_cols"] = int(_default_in(heat, "grid_cols"))
     out["grid_rows"] = int(_default_in(heat, "grid_rows"))
@@ -290,6 +292,10 @@ def self_test(dump: dict, readme: str, schema: dict) -> int:
         "README detail presentation": (
             dump, readme_with("default `auto`", "default `takeover`"), schema),
         "core detail presentation": (dump_with(["detail_presentation"], "sidebar"), readme, schema),
+        "README soil rule": (dump, readme_with("default `raw`", "default `plateau`"), schema),
+        "core soil rule": (dump_with(["soil_rule"], "plateau"), readme, schema),
+        "schema soil rule": (dump, readme, schema_with(
+            ["$defs", "soil", "properties", "rule", "default"], "plateau")),
         "README sidebar height": (
             dump, readme_with("at least 692 px tall", "at least 680 px tall"), schema),
         "README sidebar width": (

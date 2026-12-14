@@ -17,6 +17,11 @@ int align_down(int v) {
   return v / kAlign * kAlign;
 }
 
+// The moisture block's height: the bar and legend, and the soil rule's note when shown.
+int thirst_h(const DetailShape& shape) {
+  return kDetailThirstH + (shape.soil_note ? kDetailThirstNoteH : 0);
+}
+
 // The graphs from `y` (card coordinates) down to `bottom`, the images at `image_x`, `image_w`
 // wide. `title_gap`: from a graph's title line to its image; `range_own_line`: the main graph's
 // low and high get a line of their own under its title (the sidebar's 312 px are too narrow for
@@ -87,6 +92,10 @@ DetailLayout sidebar(int canvas_w, int canvas_h, const DetailShape& shape) {
   constexpr int kPad = 16;
   const int inner = w - 2 * kPad;  // 312
   l.close = DetailBox{10, 10, w - 20, 48};
+  if (shape.feedback) {
+    l.close.w -= kDetailFeedbackW + 8;
+    l.feedback = DetailBox{l.close.right() + 8, l.close.y, kDetailFeedbackW, kDetailFeedbackH};
+  }
   constexpr int kDiscR = 48;
   l.disc = DetailBox{kPad, 72, 2 * kDiscR, 2 * kDiscR};
   const int tx = kPad + 2 * kDiscR + 16;
@@ -96,8 +105,8 @@ DetailLayout sidebar(int canvas_w, int canvas_h, const DetailShape& shape) {
   l.seen = DetailBox{tx, 142, w - tx - kPad, kDetailLineH};
   int y = l.disc.bottom() + 14;  // 182
   if (shape.pot) {
-    l.thirst = DetailBox{kPad, y, inner, kDetailThirstH};
-    y += kDetailThirstH + 12;
+    l.thirst = DetailBox{kPad, y, inner, thirst_h(shape)};
+    y += l.thirst.h + 12;
   }
   l.stat_columns = 1;
   l.stat_row_h = 30;
@@ -135,11 +144,17 @@ DetailLayout wide(int canvas_w, int canvas_h, const DetailShape& shape) {
   l.title_px = 34;
   l.title = DetailBox{tx, 52, l.close.x - 24 - tx, 40};
   l.room = DetailBox{tx, 100, l.close.x - 24 - tx, kDetailLineH};
+  if (shape.feedback) {
+    l.feedback = DetailBox{l.close.x - 16 - kDetailFeedbackWideW,
+                           l.close.y + (l.close.h - kDetailFeedbackH) / 2, kDetailFeedbackWideW,
+                           kDetailFeedbackH};
+    l.title.w = l.feedback.x - 24 - tx;
+  }
   int y = l.disc.bottom() + 32;  // 200
   const int top = y;
   if (shape.pot) {
-    l.thirst = DetailBox{kLeftX, y, kLeftW, kDetailThirstH};
-    y += kDetailThirstH + 28;
+    l.thirst = DetailBox{kLeftX, y, kLeftW, thirst_h(shape)};
+    y += l.thirst.h + 28;
   }
   l.stat_columns = 1;
   l.stat_row_h = 40;
@@ -175,11 +190,18 @@ DetailLayout compact(int canvas_w, int canvas_h, const DetailShape& shape) {
   l.title_px = 30;
   l.title = DetailBox{tx, 14, l.close.x - 10 - tx, 36};
   l.room = DetailBox{tx, 52, l.close.x - 10 - tx, kDetailLineH};
+  if (shape.feedback) {
+    l.feedback =
+        DetailBox{l.close.x - 8 - kDetailFeedbackW, l.close.y + (l.close.h - kDetailFeedbackH) / 2,
+                  kDetailFeedbackW, kDetailFeedbackH};
+    l.title.w = l.feedback.x - 10 - tx;
+    l.room.w = l.title.w;
+  }
   const int inner = canvas_w - 2 * kPad;
   int y = std::max(l.disc.bottom(), l.close.bottom()) + 12;  // 96
   if (shape.pot) {
-    l.thirst = DetailBox{kPad, y, inner, kDetailThirstH};
-    y += kDetailThirstH + 10;
+    l.thirst = DetailBox{kPad, y, inner, thirst_h(shape)};
+    y += l.thirst.h + 10;
   }
   l.stat_columns = 3;
   l.stat_row_h = 56;
@@ -216,6 +238,7 @@ DetailLayout layout_detail(DetailPlacement placement, int canvas_w, int canvas_h
     l = compact(canvas_w, canvas_h, shape);
   }
   if (!shape.pot) l.thirst = DetailBox{};
+  if (!shape.feedback) l.feedback = DetailBox{};
   if (!shape.second) {
     l.b_title = DetailBox{};
     l.b_range = DetailBox{};

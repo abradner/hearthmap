@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "hearthmap/colour_scale.h"
@@ -173,4 +174,45 @@ TEST_CASE("the dark theme holds no pure grey, so none is left unchecked") {
   // fixed. There is none: every dark surface is a tinted blue-grey, not R = G = B.
   bool neutral = false;
   CHECK(greys_in(theme::kDark, &neutral) == 0);
+}
+
+TEST_CASE("the soil rule's note: live and last night when E came from the plateau (D-086)") {
+  auto note = [](const SoilRuleResult& x) { return std::string(soil_note(x).data()); };
+  SoilRuleResult r;
+  CHECK(note(r).empty());  // stale: nothing
+  r.live = 0.14;
+  r.effective = 0.14;
+  CHECK(note(r).empty());  // judged on the live reading: nothing to add
+  r.plateau = 0.31;
+  r.effective = 0.31;
+  r.from_plateau = true;
+  CHECK(note(r) == "now 14%, last night 31%");
+  r.watered_today = true;
+  CHECK(note(r) == "now 14%, night 31%, watered");
+  r.from_plateau = false;
+  r.effective = 0.14;
+  CHECK(note(r) == "watered today");
+  r.live = 1.0;  // the widest: 100% and 100%, watered
+  r.plateau = 1.0;
+  r.from_plateau = true;
+  CHECK(note(r) == "now 100%, night 100%, watered");
+  r.from_plateau = false;
+  r.live = 0.14;
+  r.plateau = 0.31;
+  r.watered_today = false;
+  r.held = true;  // history still arriving after a reboot: the dry verdict is held
+  CHECK(note(r) == "history loading");
+  r.held = false;
+  r.live.reset();
+  r.effective.reset();
+  CHECK(note(r).empty());  // stale, even with a watering
+}
+
+TEST_CASE("the feedback button's words and colours (D-086)") {
+  CHECK(std::string(feedback_label(FeedbackPhase::Idle)) == "Wrong?");
+  CHECK(std::string(feedback_label(FeedbackPhase::Noted)) == "Noted, undo");
+  CHECK(std::string(feedback_label(FeedbackPhase::Saved)) == "Saved");
+  CHECK(std::string(feedback_label(FeedbackPhase::NotSaved)) == "Not saved");
+  CHECK(feedback_colour(FeedbackPhase::NotSaved) == theme::current().danger);
+  CHECK(feedback_colour(FeedbackPhase::Saved) == theme::current().ok);
 }

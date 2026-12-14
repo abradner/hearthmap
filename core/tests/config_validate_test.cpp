@@ -433,6 +433,23 @@ TEST_CASE("scalars: stale_after, grid, idw_power, hud") {
   CHECK(validate(h).empty());
 }
 
+TEST_CASE("soil.rule: raw and plateau are valid; a value no enumerator names is an error") {
+  Config c = flat_config();
+  CHECK(c.soil.rule == SoilRule::Raw);
+  c.soil.rule = SoilRule::Plateau;
+  CHECK(validate(c).empty());
+  c.soil.rule = static_cast<SoilRule>(7);
+  check_only_error(c, "/soil/rule");
+  // The stepped validator reports it too, at the same place (the remaining scalars' step).
+  ConfigValidator v(c);
+  while (!v.step()) {
+  }
+  const auto stepped = v.take_issues();
+  CHECK(stepped.size() == 1);
+  CHECK(has_error(stepped, "/soil/rule"));
+  CHECK(Config{}.soil.rule == SoilRule::Raw);  // the schema's default
+}
+
 TEST_CASE("warning: a pin outside its room's polygon; still usable") {
   Config c = flat_config();
   c.pins[1].position = MapPoint{0.1, 0.9};  // kitchen pin moved onto the balcony

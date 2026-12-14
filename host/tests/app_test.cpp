@@ -117,6 +117,33 @@ TEST_CASE("a fixture's history reaches the overlay's sparkline through core's se
   CHECK(lv_obj_is_hidden(app2.screen().widgets().overlay_sparkline));
 }
 
+TEST_CASE("seeding history redraws the heat image: under the plateau rule it follows history") {
+  // D-086: the soil layer's samples come from the soil rule, which reads history, so a seed must
+  // redraw the image even though the layer shown has not changed.
+  const std::string dir = std::string(HEARTHMAP_EXAMPLES_DIR) + "/flat/";
+  Config config = *JsonConfigSource(slurp(dir + "config.json")).load().config;
+  config.soil.rule = SoilRule::Plateau;
+  config.default_layer = Layer::Soil;
+  const ReadingsFixture fx =
+      *parse_readings(slurp(dir + "readings/plateau-afternoon.json")).fixture;
+  REQUIRE_FALSE(fx.history.empty());
+  auto pixels = [](const App& app) {
+    return std::vector<Rgb565>(app.heat_pixels().begin(), app.heat_pixels().end());
+  };
+  HeadlessDisplay d1(1280, 800);
+  App seeded(d1.screen(), config, fx.readings, fx.now, 0, nullptr);
+  const std::vector<Rgb565> live_only = pixels(seeded);
+  seeded.seed_history(fx.history);
+  // The reference: the same seed, then the image redrawn by a layer change away and back.
+  HeadlessDisplay d2(1280, 800);
+  App redrawn(d2.screen(), config, fx.readings, fx.now, 0, nullptr);
+  redrawn.seed_history(fx.history);
+  redrawn.set_layer(Layer::Temperature);
+  redrawn.set_layer(Layer::Soil);
+  REQUIRE(pixels(redrawn) != live_only);  // positive control: the seed changes the soil colour
+  CHECK(pixels(seeded) == pixels(redrawn));
+}
+
 TEST_CASE("the host samples history once per minute of its clock, as the panel does") {
   // The panel observes once a minute however often it redraws; extra refreshes at the same
   // time (taps, tab changes) must not weight a reading again.

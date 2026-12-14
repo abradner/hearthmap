@@ -4,6 +4,8 @@
 // these functions only turn answers into words and colours, and each is unit-tested.
 #pragma once
 
+#include <array>
+
 #include <cstdint>
 #include <string>
 
@@ -49,5 +51,26 @@ std::string format_seen(Seconds age);
 /// warn or danger on the wet side (thirst below the band's comfort_min): "too wet"; ok:
 /// "happy"; not fresh: "no data" without a percentage.
 std::string thirst_verdict(const Assessment& moisture);
+
+/// The plateau soil rule's note under the moisture block (D-086), from PinView::soil. When E
+/// came from last night's plateau: "now 14%, last night 31%" (the live reading, then the
+/// plateau). A watering today: "watered today", or with the plateau "now 14%, night 31%,
+/// watered" (shorter, so it fits the sidebar's 312 px). A dry verdict held while the pot's
+/// history is still arriving (SoilRuleResult::held): "history loading". Otherwise, and for a
+/// stale reading, "".
+/// Percentages as moisture_percent() rounds them. Only ASCII: the built-in font has nothing else.
+/// Written into a fixed buffer, NUL-terminated: no allocation on a view update (the longest note,
+/// "now 100%, night 100%, watered", is 29 characters).
+inline constexpr std::size_t kSoilNoteCapacity = 40;
+using SoilNote = std::array<char, kSoilNoteCapacity>;
+SoilNote soil_note(const SoilRuleResult& soil);
+
+/// The feedback button's words (D-086): "Wrong?" (the recommendation for this plant was
+/// noticeably wrong), "Noted, undo", "Saved", "Not saved".
+const char* feedback_label(FeedbackPhase phase);
+
+/// The feedback button's text colour: secondary text at rest, primary while Noted, the ok colour
+/// once saved, the danger colour when it could not be saved.
+std::uint32_t feedback_colour(FeedbackPhase phase);
 
 }  // namespace hearthmap::ui

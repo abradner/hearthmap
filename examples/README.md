@@ -123,6 +123,13 @@ to 31% raw with a daily ripple; only the last three days, with a 5-hour and a 9-
 below the band, a watering back to 47% four and a half days in, and a second dry-down. They are
 written by `flat/readings/make_history_fixtures.py`.
 
+**`plateau-afternoon`** (soil layer; the soil rule's pilot, D-086): `all-ok`'s readings six hours
+later (now 15:00 UTC, every reading confirmed five minutes before) and a week of history for
+basil in a sunny window: 30 raw (55 %) every night, down to 8 raw (15 %) at 14:00 and back by
+18:00; basil reads 9.7 raw (18 %) now. With `soil.rule` `raw` basil is "water soon" (thirst
+0.82) and the kitchen pulses; with `plateau` it is judged on last night's 55 %: happy, no pulse,
+not in the HUD. Same generator.
+
 **`history-climate-week`, `-gaps`, `-flat`, `-single`**: `all-ok`'s readings plus a history for
 the living room's climate pin (temperature and humidity, current readings set to the newest
 bucket), for the climate graph goldens: a week of heating cycles (20 to 22.5 °C, humidity moving

@@ -68,6 +68,8 @@ export const PANEL_MAP_AREA: Readonly<CanvasRect> = { x: 0, y: 64, width: 920, h
 
 /** The schema's default detail.presentation (docs/decisions.md D-083). */
 export const DEFAULT_DETAIL_PRESENTATION = "auto" as const;
+/** The schema's default soil.rule (docs/decisions.md D-086). */
+export const DEFAULT_SOIL_RULE = "raw" as const;
 /** The sidebar's column, px: core's kDetailSidebarWidth (config.h), pinned by test/defaults.test.ts. */
 export const DETAIL_SIDEBAR_WIDTH = 360;
 /** The shortest canvas the sidebar's card fits, px: core's kDetailSidebarMinHeight (config.h), pinned by test/defaults.test.ts. */

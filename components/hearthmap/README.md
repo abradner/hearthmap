@@ -37,6 +37,10 @@ hearthmap:
   # history_seed: true      false: never ask Home Assistant for plants' past week (D-081)
   # theme: dark             light, or auto: light while theme_entity is above the horizon (D-084)
   # theme_entity: sun.sun   with auto: the entity followed (states above_horizon / below_horizon)
+  # feedback: false         true: the soil-rule pilot's feedback button, recorded through an
+  #                         event and a text sensor this creates (D-086)
+  # feedback_event: {...}   with feedback: overrides for the event (name, icon, id...)
+  # feedback_detail: {...}  with feedback: overrides for the text sensor
 ```
 
 A full example device is `examples/flat/esphome/flat-panel.yaml`.
@@ -129,6 +133,40 @@ config is proven to be refused, and the example proven to load.
   ```yaml
   hearthmap:
     theme: auto          # follows sun.sun
+  ```
+- **Soil rule** (D-086): with the config's `soil.rule: plateau` each plant and soil pin is judged
+  on the higher of its reading and last night's plateau (03:00 to 06:30 in the panel's time zone,
+  taken from the `time_id` source's zone for each night, so a daylight-saving night gets its own
+  offset). Nothing is judged on a plateau until the clock is valid. After a boot, until a pot's
+  history has arrived from Home Assistant (its seed reply, the end of the first seeding round, or
+  3 minutes after the API connects, whichever is first), its live reading alone does not call it
+  dry: the detail shows the reading with "history loading", and the HUD and the room's pulse
+  leave it out (D-086).
+- **Feedback button** (D-086): `feedback: true` puts a "Wrong?" button on plant and soil details
+  and creates two entities, no Home Assistant configuration needed: an event, "Plant feedback",
+  whose event types are the plant and soil pins' ids (from the config, at build time; ESPHome's
+  API indexes them in a byte with 255 meaning none, so at most 255), and a text sensor, "Plant
+  feedback detail". A press shows "Noted, undo" for 5 s (a second tap undoes it; a press on
+  another plant's button ends the 5 s at once); then, if Home Assistant is
+  connected, the text sensor is set to the record of what the panel showed at the press
+  (`feedback_record.h`: pin, press number, local time, boot id, rule version, verdict, E, live,
+  plateau, thresholds, watered today; under 255 characters) and the event fires with the pin's id,
+  and the button says "Saved". The press number counts presses that reached "Noted" since boot:
+  a press that sends nothing keeps its number (undone, Home Assistant disconnected when the 5 s
+  ended, or its record could not be formed); the undo tap and a debounced press use none, so a
+  gap in `seq` is not always an undo;
+  otherwise it says "Not saved" and nothing is sent. A second saved press for the same plant
+  within 5 minutes is not sent again (the debounce remembers the last 16 plants saved; past that,
+  the oldest is forgotten and could be sent again sooner). The event is the button's product event: one per press
+  recorded, no other logging of it beyond `feedback recorded (<pin id>)` at INFO. Home Assistant
+  usually receives the event about 100 ms before the text sensor's record (ESPHome's API sends
+  events at once and states in its next batch): pair an event with the same pin's record that
+  arrives within a few seconds of it; the press number makes every record a new state.
+  For the owner's panel:
+
+  ```yaml
+  hearthmap:
+    feedback: true
   ```
 - **Time**: until the `time_id` source is valid the screen says "Waiting for time" and nothing is
   judged, rather than marking every sensor stale.

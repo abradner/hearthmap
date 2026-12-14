@@ -83,6 +83,8 @@ int main() {
   if (c.detail.presentation == hearthmap::DetailPresentation::Sidebar) presentation = "sidebar";
   if (c.detail.presentation == hearthmap::DetailPresentation::Takeover) presentation = "takeover";
   std::printf("  \"detail_presentation\": \"%s\",\n", presentation);
+  std::printf("  \"soil_rule\": \"%s\",\n",
+              c.soil.rule == hearthmap::SoilRule::Plateau ? "plateau" : "raw");
   std::printf("  \"detail_sidebar_width\": %d,\n",
               static_cast<int>(hearthmap::kDetailSidebarWidth));
   std::printf("  \"detail_sidebar_min_height\": %d,\n",

@@ -93,8 +93,16 @@ bool App::set_theme(ui::theme::ThemeId id, const std::function<void()>& torn_dow
   return selected;
 }
 
+HistorySource App::history_source() const {
+  HistorySource s{&history_, screen_ ? screen_->history_columns() : 0, utc_offset_minutes_ * 60};
+  // The soil rule's plateau windows (D-086): the host's time zone is a fixed offset.
+  s.mornings = morning_windows_fixed(now_, utc_offset_minutes_ * 60);
+  return s;
+}
+
 void App::render_heat(Layer layer) {
-  heat_samples(config_, readings_, now_, layer, samples_);
+  // vm_ was built just before, from the same inputs: the soil rule's judgement is reused.
+  heat_samples(config_, readings_, now_, layer, samples_, history_source(), &vm_);
   compute_heat_field(config_, mask_, samples_, field_);
   ui::colour_cells(field_, luts_[index_of(layer)], cell_colours_);
   raster_.render(field_, cell_colours_, heat_pixels_.data());
@@ -114,8 +122,8 @@ void App::refresh() {
   } else {
     advance_history(history_, now_);
   }
-  build_view_model(config_, readings_, now_, state_, vm_,
-                   HistorySource{&history_, screen_->history_columns(), utc_offset_minutes_ * 60});
+  build_view_model(config_, readings_, now_, state_, vm_, history_source());
+  if (feedback_offered_) show_feedback(config_, feedback_, feedback_ms_, vm_);
   if (heat_layer_ != vm_.active_layer) render_heat(vm_.active_layer);
   ui::HeaderText header{clock_text(now_, utc_offset_minutes_), ui::summary_text(vm_.summary)};
   ui::SourceStatus status;
@@ -129,7 +137,18 @@ void App::refresh() {
 std::size_t App::process_events() {
   std::vector<UiEvent> events;
   events.swap(pending_);
-  for (const UiEvent& e : events) state_ = apply(config_, state_, e);
+  for (const UiEvent& e : events) {
+    if (e.type == UiEvent::Type::Feedback && state_.selected_pin) {
+      // The button on the selected pin's detail (D-086): the FeedbackButton's, not UiState's.
+      for (std::size_t i = 0; i < config_.pins.size(); ++i) {
+        if (config_.pins[i].id != *state_.selected_pin) continue;
+        const std::optional<FeedbackCommit> c =
+            feedback_.press(i, feedback_ms_, feedback_can_record_);
+        if (c && c->record) ++feedback_records_;
+      }
+    }
+    state_ = apply(config_, state_, e);
+  }
   if (!events.empty()) refresh();
   return events.size();
 }
@@ -152,11 +171,25 @@ void App::seed_history(const FixtureHistory& history) {
       }
     }
   }
+  heat_layer_.reset();  // the soil rule reads history, so the image may change: rebuild it
   refresh();
 }
 
 void App::set_layer(Layer layer) {
   state_ = apply(config_, state_, UiEvent::select_layer(layer));
+  refresh();
+}
+
+void App::offer_feedback(bool can_record) {
+  feedback_offered_ = true;
+  feedback_can_record_ = can_record;
+  refresh();
+}
+
+void App::advance_feedback(std::uint32_t ms) {
+  feedback_ms_ += ms;
+  const std::optional<FeedbackCommit> c = feedback_.tick(feedback_ms_, feedback_can_record_);
+  if (c && c->record) ++feedback_records_;
   refresh();
 }
 

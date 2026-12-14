@@ -2698,3 +2698,156 @@ left out). **Not verified on the panel:** memory, push and compose times there, 
 render_area() crops on the device's draw path exactly as on the host (the host's hashes say so
 for the host). **Would change if:** the panel shows the finer cut's pushes costing more than the
 memory buys (then cut per layer), or step 2 lands (the frame format changes behind the piece).
+
+### D-086 A two-week pilot of a "really dry?" soil rule, with one feedback button (provisional)
+
+**Question (issue 48):** probes in pots that
+get sun read low every afternoon, when the topsoil round them dries, and recover overnight with
+no water, so the panel calls them thirsty every sunny afternoon. **The owner's decision
+(2026-12-13): a two-week pilot of one rule, plus one button to record when the panel's
+recommendation for a plant was noticeably wrong; no heat guard, no prediction.** The rule and its
+recommended constants come from an offline study over real history (not in this repo): far
+fewer afternoon false-dry flags, at the cost of noticing a real dry-out up to a day late (up to about 30 hours when the latest
+morning has fewer than four buckets and the rule falls back to the morning before, within its 30 h
+limit).
+(1) **Config:** `soil.rule: raw | plateau` (schema `$defs/soil`, `config.h` `SoilConfig`), default
+`raw`, so every existing config is unchanged; `validate()`, the defaults check, the host parser,
+the codegen, the editor (a select, round-tripped) and the example (`raw`, written out) move
+together. (2) **The rule** (`core/include/hearthmap/soil_rule.h`, pure): P is the median of the
+pot's history buckets starting 03:00 to 06:30 local time (at least 4 non-empty, completed
+buckets, 2 h; the study's statement said 3, which at 30-minute buckets is only 1.5 h), valid
+from 06:30, used up to 30 h after; the newer of the two latest nights, else the older one within
+its 30 h. **E = max(live, P)** whenever a P is usable, and the live reading
+otherwise: nothing else feeds it. Changed in review round 1 (PR 56): the first version used the
+live reading whenever a watering had been detected after P's window began, and a review probe
+showed how that misfires: a gap in history during the afternoon recovery (a Home Assistant
+disconnect, or any reboot or OTA, since seeding leaves the current and last hour empty), or a
+fast recovery after hours at the bottom, put the first bucket back 10 points above the bottom of
+the dip, which read as a watering, and E fell back to the live reading: a pot whose P was 55 %
+was called dry at 28 %. A real watering raises the live reading, so max(live, P) follows it at
+once; the branch only ever mattered when the detection was false, and then it produced a false
+"dry". **A watering is a display flag only** ("watered today" in the detail, `watered` in the
+record): a bucket since local midnight (the one in progress included) at least 10 sensor points
+above the highest of the 6 buckets (3 h) before it, all 6 holding a value (a reading returning
+from a gap is not compared with what survived before it), and whose next bucket, once it exists and holds a
+value, is still at least 5 points above that highest (a spike that falls back is not water). So
+"watered today" can show during the rising bucket, before a following bucket exists; the check applies
+only once that bucket holds a value, and the flag is withdrawn then if the rise did not persist. The
+study's confirm-or-forget step (a watering the next P did not raise by 3 points was forgotten) is
+gone: the review found it almost never applied, and with the flag for display only nothing
+depends on it. A fast recovery with no water can still set the flag; it cannot make the pot read
+dry. The version string stays `plateau-1`: it was never flashed or recorded outside tests.
+**Constants and the study** (corrected in review round 1; the first version said "every constant
+is the study's"): the study measured on hourly means; its recommended panel rule was stated on
+30-minute buckets, and these constants are those recommended values translated to the panel's
+30-minute buckets, not verified at that resolution: that is one of the things the pilot tests.
+Every constant is named, and the version is `kSoilRuleVersion` = `plateau-1`. **Units:** history
+buckets hold the calibrated fraction (1 - thirst, clamped to 0..1, D-081), not raw values; the
+study's points are raw sensor points, the unit `dry` and `wet` are written in, so the rule works
+in fractions and converts each threshold with the pin's span, points / |wet - dry|. A reading
+beyond the calibrated span is clamped before storage, so a jump that starts below `dry` or ends
+above `wet` counts only its part inside the span. **Time:** core takes no clock and no zone; the
+embedder passes the two latest nights' windows and today's local midnight as UTC instants
+(`mornings.h`, `MorningWindows`), computed by `morning_windows(now, offset_at)` from the
+embedder's zone as a callable, so each night uses the offset in force that night: a
+daylight-saving change inside the window makes it an hour longer or shorter, and the night
+before keeps its own offset. On the panel the zone is ESPHome's (`ESPTime::from_epoch_local()`'s
+fields turned into an offset, `components/hearthmap/local_offset.h`, host-tested); the host
+uses a fixed offset. No windows (the panel's clock not valid yet): no P, the live reading is
+judged. A stale reading stays stale (E is not computed). **After a reboot** (added in review
+round 1): until a pot's history has arrived, every pot used to be judged on its live reading, so
+a reboot at 15:00 had sunny pots show thirsty, fill the HUD and pulse, then clear one by one as
+the seed came in, and a press in that minute recorded the live reading. Now, under the plateau
+rule with seeding on, every moisture series starts *pending* (`HistorySeries::pending`, set by
+the component, so core stays pure); while it is, a dry verdict reached on the live reading alone
+is held (`SoilRuleResult::held`: severity Ok, no pulse, no HUD row; the reading is still shown,
+in a neutral colour without "happy", with the note "history loading"; the record says
+`verdict=held`; a held pot contributes no soil sample to its room's colour, so it does not itself colour the
+room dry; another dry pot in the same room still can). The wet side is never held, and neither is a pot judged with a usable P (one
+exists whether or not E came from it): a pot already dry at dawn shows dry. A series stops pending when its own seed reply
+arrives (whatever it says), when the first seeding round is over, or 3 minutes after the API
+first connected (`SeedHold`, `kSeedHoldMs`, host-tested), whichever is first; it never pends
+again. **The hold also ends without history:** a refused or empty seed reply, the first round
+ending with the pot still unanswered, and the 3-minute timeout each end it, and after that a dry
+verdict comes from the live reading alone, as under the raw rule. The hold exists only when history seeding is on (`history_seed: true`, the default) under the
+plateau rule: with `history_seed: false`, or with no moisture series, nothing is ever pending, and a
+dry live reading is judged immediately after boot. (3) **Where it applies:**
+`build_view_model()` re-judges each pot's primary assessment on E (`PinView::soil` carries the
+rule's result), **on the dry side only** (`judge_on_effective()`): only when the live reading is
+drier than the happy range, and then never wetter than the happy range's wet end. A pot whose
+live reading is in range or too wet is judged, and shown, on that reading: the rule is about
+afternoons that read falsely dry, and a too-wet night must not call a pot in range "too wet" all
+afternoon (review round 1 found exactly that: last night 95 % above `happy_max` 90 %, live 80 %,
+judged too wet, the room pulsing, the record `verdict=wet`). So the badge, the ring, the room's pulse, the HUD and its order, the detail's
+moisture row and verdict all follow it; `heat_samples()` takes the same `HistorySource`, so the
+room's soil colour does too; given the view model just built it reuses each pot's judgement
+rather than running the rule again (review round 1), so the rule runs once per pot per refresh:
+about 0.3 µs a pot on the host (Apple silicon, -O2, a full week's ring at 06:29, the longest
+scan), 10 µs for 33 pots. Not measured on the panel. Rejected: changing `assess()` (it has no history, and every other
+caller would need one), or a second "effective" field the UI would have to choose between (a
+claim made twice can disagree). (4) **The detail** (`detail_layout.h`, `DetailShape::soil_note`):
+with the rule on, a pot's moisture block gets a line under its legend: "now 18%, last night 55%"
+when E came from the plateau, "watered today" after a watering, both "now N%, night M%,
+watered" (to fit 312 px), "history loading" while a dry verdict is held after a boot; the main
+value and verdict are E's (formatted into a fixed buffer, `SoilNote`, no allocation per update).
+(5) **The button**
+(`core/include/hearthmap/feedback.h`, `FeedbackButton`, pure, an injected millisecond clock):
+"Wrong?"; a press shows "Noted, undo" for 5 s, a second tap undoes it; then the press is
+committed: recorded and "Saved" when the embedder can record (Home Assistant connected), "Not
+saved" otherwise, never pretending: also when connected but nothing was sent (the record did not
+format, or an entity is missing; `FeedbackButton::not_recorded()`, review round 1), which also
+leaves the plant out of the debounce. A press on a plant saved under 5 minutes ago is not recorded
+again ("Saved"), while it is among the last 16 plants saved (`kFeedbackRemembered`; past that the
+oldest is forgotten, review round 2); a press on another plant commits the pending one at once. The button is offered
+under the raw rule too, on purpose: the record says `rule=raw`, so presses under the raw rule are
+the pilot's baseline. Plant and soil pins only (`show_feedback()`; the view model carries `detail_feedback`, cleared by every build, so an
+embedder that does not offer it shows no button). Touch routing: `Touch::detail_feedback` sends
+`UiEvent::Feedback` while the detail is open, in either placement; `apply()` ignores it. Placed
+beside the sidebar's back pill (the pill gives up 156 px and reads "Thirsty"), or left of the
+takeover's close control (the title, and in the compact form the room line, give way); 20 px
+text, a 48 px target. Layout tested for every shape with and without the note and the button,
+down to the sidebar's 692 px and a 480 x 480 takeover. **Measured on the host** (the D-083
+sidebar test, the button now pressed through LVGL and committed): 0 map refreshes, 0 px of the
+map invalidated, 0 checks, admissions, restarts or frozen pieces; the press 1 refresh of 7.1 kpx,
+the commit 1 of 4.4 kpx, all inside the card. Not measured on the panel. (6) **Recording**
+(`feedback: true`, default false): the component creates through ESPHome 2026.11.0's own codegen
+(`event.new_event(..., event_types=...)`, `text_sensor.new_text_sensor()`, both domains
+auto-loaded) an event entity "Plant feedback" whose event types are the plant and soil pins' ids
+(from the config at build time; the native API sends an event's type as a byte index with 255
+meaning none, so indices 0 to 254: at most 255, refused at config time beyond that; corrected
+in review round 2 from 254, one short) and a text sensor "Plant
+feedback detail". On a committed press it sets the text sensor to a record of what the panel
+showed at the press, then fires the event with the pin's id: `pin=...;seq=3;at=2026-12-14T15:04:05;
+boot=5e1f02a7;rule=plateau-1;verdict=ok;e=55;now=18;p=55;happy_min=40;soon=30;dry=10;watered=0`
+(`components/hearthmap/feedback_record.h`; moisture in percent of the calibrated span, "-" when
+absent; under 220 characters with the schema's longest id, Home Assistant's limit being 255).
+**Order and pairing** (corrected in review round 1; the first version's comment claimed the
+record arrived first): in ESPHome 2026.11.0 the API sends an EventResponse at once
+(`api_connection.h`, `should_send_immediately_()`) while a text sensor state waits in the
+deferred batch (`batch_delay`, 100 ms by default), so Home Assistant usually sees the event
+about 100 ms *before* the record (if the event cannot be written at once it is queued behind the
+record instead). Forcing the order cheaply was considered and rejected: delaying the event past
+`batch_delay` (a timeout, or a later loop pass) depends on the configured delay and on the socket
+being writable, so it would be a timing hope, not a guarantee. Instead the record is built to be
+paired: `seq` (presses that reached "Noted" since boot: a press that sends nothing keeps its number: undone,
+Home Assistant disconnected when the 5 s ended, or its record could not be formed; the undo tap and a
+debounced press take none, so a gap in `seq` is not always an undo), `at` (the panel's local time of the press, "-" before
+its clock is valid) and `boot` (a random id drawn at boot) make every record unique, which also
+matters because Home Assistant records a text state only when it changes (a repeat press with
+unchanged readings would otherwise leave an event with no new row). The review pairs an event
+with the text row of the same pin that arrives within a few seconds of it, either side. No Home Assistant configuration is
+needed; `feedback_event:` and `feedback_detail:` override the entities like any ESPHome entity.
+Chosen over YAML-declared entities referenced by id (more configuration on the owner's side, and
+the event types would have to be typed by hand from the pin ids) because creating them from an
+external component is what ESPHome's own platforms do. The event is the button's product event;
+nothing else is logged but `feedback recorded (<pin id>)`. **Verified:** the ESPHome 2026.11.0
+source of `event`, `text_sensor`, the entity helpers, the id pass and the API's event message;
+everything above on the host. **Not verified:** any of it on the panel, `esphome config` and a
+firmware compile with `feedback: true` (CI's esphome-config job validates the example, which now
+turns it on; the glue in `hearthmap_component.cpp` is compiled only by a firmware build), the
+event and text sensor reaching Home Assistant through the native API (and the order above, read
+from the source, not observed), that the `boot` id, drawn from `random_uint32()` in `setup()`,
+differs between two boots (to be checked on the panel), and the panel's time zone giving the right windows across a real daylight-saving
+change. **Would change if:** the pilot's review (offline, from Home Assistant's history) prefers
+another rule or constants (a new version string); the owner wants a heat guard or a prediction
+(issue 48's later steps); or the records need to outlive the recorder's retention.

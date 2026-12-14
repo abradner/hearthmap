@@ -280,12 +280,16 @@ struct OverlayLook {
   int happy_lo = -1;      // moisture percent; -1: no happy range
   int happy_hi = -1;
   std::vector<StatLook> stats;
+  bool soil_rule = false;  ///< a pot under the plateau soil rule: the note's line (D-086)
+  SoilNote soil_note{};
+  int feedback = -1;  ///< FeedbackPhase while the button is offered; -1: no button
   bool operator==(const OverlayLook& o) const {
     return open == o.open && pin == o.pin && title == o.title && room == o.room && seen == o.seen &&
            thirsty == o.thirsty && pot == o.pot && stale == o.stale &&
            ring_permille == o.ring_permille && status_colour == o.status_colour &&
            verdict == o.verdict && bar_permille == o.bar_permille && happy_lo == o.happy_lo &&
-           happy_hi == o.happy_hi && stats == o.stats;
+           happy_hi == o.happy_hi && stats == o.stats && soil_rule == o.soil_rule &&
+           soil_note == o.soil_note && feedback == o.feedback;
   }
 };
 
@@ -599,6 +603,9 @@ struct Screen::Impl {
 
   static void on_detail_close_click(lv_event_t* e) { self(e)->touched(Touch::detail_close()); }
   static void on_detail_body_click(lv_event_t* e) { self(e)->touched(Touch::detail_body()); }
+  static void on_detail_feedback_click(lv_event_t* e) {
+    self(e)->touched(Touch::detail_feedback());
+  }
 
   // ---- construction ---------------------------------------------------------------------------
 
@@ -1397,6 +1404,25 @@ struct Screen::Impl {
                      (layout.close.h - lv_font_get_line_height(f.px22)) / 2);
     }
 
+    // The feedback button (D-086): built hidden, placed and shown by place_detail() when the
+    // view model offers it.
+    w.detail_feedback = make_box(card);
+    lv_obj_set_style_radius(w.detail_feedback, kDetailFeedbackH / 2, 0);
+    lv_obj_set_style_bg_color(w.detail_feedback, hex(theme::current().tab_inactive), 0);
+    lv_obj_set_style_bg_color(w.detail_feedback, hex(theme::current().card_stroke),
+                              LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(w.detail_feedback, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(w.detail_feedback, 2, 0);
+    lv_obj_set_style_border_color(w.detail_feedback, hex(theme::current().card_stroke), 0);
+    lv_obj_set_style_border_opa(w.detail_feedback, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(w.detail_feedback, true);
+    lv_obj_add_event_cb(w.detail_feedback, on_detail_feedback_click, LV_EVENT_CLICKED, this);
+    w.detail_feedback_label =
+        make_label(w.detail_feedback, f.px20, theme::current().text_secondary);
+    lv_label_set_text_static(w.detail_feedback_label, feedback_label(FeedbackPhase::Idle));
+    lv_obj_center(w.detail_feedback_label);
+    lv_obj_set_hidden(w.detail_feedback, true);
+
     // Header: the disc (or a plain sensor's dot face), the title, the room and the seen time.
     const int r = layout.disc.w / 2;
     overlay_disc = make_disc(card, r, r >= 48 ? 7 : 6);
@@ -1453,6 +1479,10 @@ struct Screen::Impl {
     lv_obj_t* wet = make_label(w.overlay_thirst, f.px20, theme::current().text_secondary);
     lv_label_set_text(wet, "wet");
     lv_obj_align(wet, LV_ALIGN_TOP_RIGHT, 0, kDetailThirstLegendY);
+    // The plateau soil rule's note (D-086), a line under the legend; shown by place_detail().
+    w.overlay_soil_note = make_label(w.overlay_thirst, f.px20, theme::current().text_secondary);
+    lv_obj_set_pos(w.overlay_soil_note, 0, kDetailThirstNoteY);
+    lv_obj_set_hidden(w.overlay_soil_note, true);
 
     // The readings: up to six, placed by place_detail().
     overlay_stats = make_box(card);
@@ -1474,7 +1504,12 @@ struct Screen::Impl {
     int max_b = 0;
     // Every shape a pin can have (overlay_of()): a pot shows three readings and one graph; any
     // other pin up to kMaxStats readings and one graph or two.
-    std::vector<DetailShape> shapes{DetailShape{true, 3, false}};
+    std::vector<DetailShape> shapes;
+    for (const bool note : {false, true}) {
+      for (const bool feedback : {false, true}) {
+        shapes.push_back(DetailShape{true, 3, false, note, feedback});
+      }
+    }
     // (validate() makes every pin bind its primary role: at least one reading.)
     for (int stats = 1; stats <= static_cast<int>(kMaxStats); ++stats) {
       for (const bool second : {false, true}) shapes.push_back(DetailShape{false, stats, second});
@@ -1556,11 +1591,29 @@ struct Screen::Impl {
     placed_shape = shape;
     layout = layout_for(config, shape);
     const Fonts& f = deps.fonts;
+    // The header gives the feedback button its room (D-086): the back pill shortens (and its
+    // label with it), or the takeover's title (and the compact room line) does.
+    lv_obj_set_hidden(w.detail_feedback, !layout.feedback.shown());
+    if (layout.feedback.shown()) {
+      lv_obj_set_pos(w.detail_feedback, layout.feedback.x, layout.feedback.y);
+      lv_obj_set_size(w.detail_feedback, layout.feedback.w, layout.feedback.h);
+    }
+    if (layout.form == DetailForm::Sidebar) {
+      lv_obj_set_size(w.detail_close, layout.close.w, layout.close.h);
+      lv_label_set_text_static(detail_label,
+                               layout.feedback.shown() ? "Thirsty" : "Thirsty plants");
+      lv_obj_set_x(w.detail_count, layout.close.w - 20 - 60);
+    }
+    const lv_font_t* title_font = layout.title_px >= 34 ? f.px34 : f.px30;
+    single_line(w.overlay_title, layout.title.w, title_font);
+    single_line(w.overlay_subtitle, layout.room.w, f.px20);
     if (layout.thirst.shown()) {
       lv_obj_set_pos(w.overlay_thirst, layout.thirst.x, layout.thirst.y);
       lv_obj_set_size(w.overlay_thirst, layout.thirst.w, layout.thirst.h);
       lv_obj_set_size(thirst_track, layout.thirst.w, kDetailThirstBarH);
+      single_line(w.overlay_soil_note, layout.thirst.w, f.px20);
     }
+    lv_obj_set_hidden(w.overlay_soil_note, !shape.soil_note);
     lv_obj_set_pos(overlay_stats, layout.stats.x, layout.stats.y);
     lv_obj_set_size(overlay_stats, layout.stats.w,
                     std::max(layout.stats.h, layout.stat_row_h * static_cast<int>(kMaxStats)));
@@ -2225,6 +2278,20 @@ struct Screen::Impl {
       for (Role r : {Role::Temperature, Role::Humidity, Role::Battery}) {
         o.stats.push_back(stat_of(find_row(ov, r), r, pin.kind));
       }
+      // The plateau soil rule (D-086): the verdict above is already judged on E; the note says
+      // what E came from.
+      o.soil_rule = config.soil.rule == SoilRule::Plateau;
+      if (o.soil_rule && ov.pin_index < vm.pins.size() && vm.pins[ov.pin_index].soil) {
+        const SoilRuleResult& soil = *vm.pins[ov.pin_index].soil;
+        o.soil_note = soil_note(soil);
+        // A dry verdict held for the pot's history (after a reboot): the percentage alone, in a
+        // neutral colour, never "happy" (as with a disabled layer, D-020).
+        if (soil.held && fresh && config.layer(Layer::Soil).enabled) {
+          o.verdict = std::to_string(moisture_percent(*prow->assessment.value)) + "%";
+          o.status_colour = theme::current().text_secondary;
+        }
+      }
+      if (vm.detail_feedback) o.feedback = static_cast<int>(*vm.detail_feedback);
     } else {
       for (const auto& row : ov.rows) {
         if (o.stats.size() >= kMaxStats) break;
@@ -2318,8 +2385,8 @@ struct Screen::Impl {
     // The rows' places follow the pin's shape, which the second graph is part of: placed before
     // anything is written, and whether or not anything else changed.
     if (o.open) {
-      place_detail(
-          DetailShape{o.pot, static_cast<int>(o.stats.size()), vm.overlay_history[1].kept});
+      place_detail(DetailShape{o.pot, static_cast<int>(o.stats.size()), vm.overlay_history[1].kept,
+                               o.soil_rule, o.feedback >= 0});
     }
     if (overlay_look.has_value() && *overlay_look == o) return;
     const OverlayLook* prev = overlay_look.has_value() ? &*overlay_look : nullptr;
@@ -2415,6 +2482,17 @@ struct Screen::Impl {
       } else if (all || prev->stale != o.stale) {
         lv_obj_set_style_bg_color(
             overlay_dot, hex(o.stale ? theme::current().stale : theme::current().text_primary), 0);
+        count();
+      }
+      if (o.soil_rule && (all || prev->soil_note != o.soil_note)) {
+        lv_label_set_text(w.overlay_soil_note, o.soil_note.data());
+        count();
+      }
+      if (o.feedback >= 0 && (all || prev->feedback != o.feedback)) {
+        const auto phase = static_cast<FeedbackPhase>(o.feedback);
+        lv_label_set_text_static(w.detail_feedback_label, feedback_label(phase));
+        lv_obj_set_style_text_color(w.detail_feedback_label, hex(feedback_colour(phase)), 0);
+        lv_obj_center(w.detail_feedback_label);
         count();
       }
       for (std::size_t i = 0; i < kMaxStats; ++i) {

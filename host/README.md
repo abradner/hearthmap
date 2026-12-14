@@ -17,6 +17,10 @@ delivered through LVGL's input pipeline and applied with core's `apply()` before
 render times and buffer sizes). `now` is the readings fixture's `now`; timestamps are used as
 given.
 
+`--feedback` offers the detail's feedback button (D-086); `--feedback-wait-ms N` moves the
+button's clock on after the taps (5000 commits a press), and `--feedback-connected` lets the
+commit be recorded ("Saved"; otherwise "Not saved").
+
 `--theme dark|light` picks the colour set (dark by default; D-084). The golden images are dark
 except the `light-*` cases; `theme_switch_test.cpp` checks that switching an App's theme at
 runtime (`App::set_theme()`) draws exactly what a fresh build in that theme draws, and that the
@@ -62,6 +66,9 @@ The default build needs no SDL and opens no window. There is no SDL target yet.
 | `history-then-none` | history-week | `--tap 580,119 --tap 1100,106 --tap 220,292` (basil's graph, closed by the sidebar's back pill, then the living-room pin with no history: none of basil's labels left behind) |
 | `history-climate-week-humidity` | history-climate-week | `--layer humidity --tap 220,292` (the same pin on the humidity layer: humidity large, temperature small) |
 | `takeover-plant`, `takeover-climate` | history-week, history-climate-week | as `history-week` and `history-climate-week`, on the example with `detail.presentation` `takeover` (written at configure time): the detail over the whole canvas, its 728 px plots spreading 336 columns (D-083) |
+| `plateau-raw` | plateau-afternoon | `--layer soil --tap 580,119`: basil at 15:00 in its afternoon dip, judged on the live reading (raw rule): thirsty, the kitchen pulsing |
+| `plateau-plant`, `plateau-takeover` | plateau-afternoon | the same on the example with `soil.rule` `plateau` (written at configure time; the second also a takeover) and `--feedback`: basil judged on last night's 55 % (happy, the kitchen quiet), the note "now 18%, last night 55%", and the feedback button "Wrong?" (D-086) |
+| `feedback-noted`, `feedback-not-saved`, `feedback-saved` | plateau-afternoon | `plateau-plant` with the button tapped (`--tap 1188,106`): "Noted, undo"; then `--feedback-wait-ms 5000`: "Not saved" (the host has no Home Assistant), or with `--feedback-connected` "Saved" |
 | `takeover-closed` | thirsty-many | `--layer soil --tap 580,119 --tap 1224,48` on the takeover config: opened, then closed by its cross; equal to `thirsty-many` |
 
 The rotated cases render configs CMake writes at configure time from `examples/flat/config.json`

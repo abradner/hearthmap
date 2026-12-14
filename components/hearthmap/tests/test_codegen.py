@@ -90,6 +90,46 @@ def test_detail_presentation_is_emitted_as_written_and_defaults_from_the_schema(
     assert "c.detail.presentation = DetailPresentation::Takeover;" in src
 
 
+def test_soil_rule_is_emitted_as_written_and_defaults_from_the_schema(gen, schema, minimal):  # D-086
+    import copy
+
+    src = gen.emit_config_source(minimal, schema, "m.json").source
+    assert "c.soil.rule = SoilRule::Raw;" in src
+    for value, enumerator in (("plateau", "Plateau"), ("raw", "Raw")):
+        doc = copy.deepcopy(minimal)
+        doc["soil"] = {"rule": value}
+        src = gen.emit_config_source(doc, schema, "m.json").source
+        assert f"c.soil.rule = SoilRule::{enumerator};" in src
+    s = copy.deepcopy(schema)
+    s["$defs"]["soil"]["properties"]["rule"]["default"] = "plateau"
+    src = gen.emit_config_source(minimal, s, "m.json").source
+    assert "c.soil.rule = SoilRule::Plateau;" in src
+
+
+def test_feedback_event_types_are_the_pot_pins_ids(gen, example):  # D-086
+    import copy
+
+    import pytest
+
+    types = gen.feedback_event_types(example)
+    pots = [p["id"] for p in example["pins"] if p["kind"] in ("plant", "soil")]
+    assert types == pots and types  # every plant and soil pin, in config order
+    assert "soil_planter" in types and not any(t.startswith("clim_") for t in types)
+    none = copy.deepcopy(example)
+    none["pins"] = [p for p in none["pins"] if p["kind"] not in ("plant", "soil")]
+    with pytest.raises(gen.ConfigError, match="at least one plant or soil pin"):
+        gen.feedback_event_types(none)
+    many = copy.deepcopy(example)
+    pot = next(p for p in many["pins"] if p["kind"] == "plant")
+    # ESPHome 2026.11.0 indexes the types in a uint8_t with 255 as "none": indices 0..254, so 255
+    # types; a 256th makes the size wrap to 0 in get_last_event_type_index().
+    many["pins"] = [dict(pot, id=f"p{i}") for i in range(255)]
+    assert len(gen.feedback_event_types(many)) == 255  # the most the native API can index
+    many["pins"].append(dict(pot, id="one_more"))
+    with pytest.raises(gen.ConfigError, match="at most 255"):
+        gen.feedback_event_types(many)
+
+
 def test_explicit_values_win_over_defaults(gen, schema, example):
     src = gen.emit_config_source(example, schema, "e.json").source
     assert "c.canvas.map_area = CanvasRect{40, 76, 864, 720};" in src
@@ -571,6 +611,33 @@ def test_theme_wiring_names_what_the_component_declares(gen):
                  "ui_lvgl/include/hearthmap/ui/theme.h", "ui_lvgl/CMakeLists.txt"):
         assert "HEARTHMAP_THEME_LIGHT" not in (root / path).read_text(), path
 
+
+
+def test_feedback_wiring_names_what_the_component_declares(gen):
+    """D-086: `feedback: true` creates the event (types: the pot pins' ids) and the detail text
+    sensor through ESPHome's own codegen, hands both to the component's setter, and defines the
+    flag the component's code is compiled under; both domains are auto-loaded. Structural only:
+    ESPHome is not installed here, and the glue is compiled only by a firmware build."""
+    root = Path(__file__).resolve().parents[3]
+    init = (root / "components/hearthmap/__init__.py").read_text()
+    header = (root / "components/hearthmap/hearthmap_component.h").read_text()
+    source = (root / "components/hearthmap/hearthmap_component.cpp").read_text()
+    assert "from esphome.components import display, event, text_sensor" in init
+    assert 'out += ["event", "text_sensor"]' in init
+    assert "_validate_feedback," in init
+    assert "await event.new_event(config[CONF_FEEDBACK_EVENT], event_types=types)" in init
+    assert "await text_sensor.new_text_sensor(config[CONF_FEEDBACK_DETAIL])" in init
+    assert "cg.add(var.set_feedback(feedback_event, feedback_detail))" in init
+    assert 'cg.add_define("HEARTHMAP_FEEDBACK")' in init
+    assert "void set_feedback(event::Event* event, text_sensor::TextSensor* detail)" in header
+    assert '#include "esphome/components/event/event.h"' in header
+    assert '#include "esphome/components/text_sensor/text_sensor.h"' in header
+    # The record, then the event, whose type is the pin id.
+    publish = source.index("this->feedback_detail_->publish_state(this->feedback_record_);")
+    trigger = source.index("this->feedback_event_->trigger(")
+    assert publish < trigger
+    assert gen.FEEDBACK_EVENT_NAME == "Plant feedback"
+    assert gen.FEEDBACK_DETAIL_NAME == "Plant feedback detail"
 
 
 @pytest.mark.parametrize("bad", ["sun.sun\n", "sun\n.sun", "\nsun.sun", "sun.sun\n\n"])

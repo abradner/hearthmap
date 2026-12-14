@@ -269,4 +269,39 @@ class HistorySeeder {
   std::size_t outstanding_count_ = 0;
 };
 
+/// The longest a pot's dry verdict waits for its history after boot, counted from the API's
+/// first connection (D-086).
+inline constexpr std::uint32_t kSeedHoldMs = 3U * 60U * 1000U;
+
+/// Whether pots' dry verdicts are still held for their history after boot (D-086,
+/// HistorySeries::pending): held from boot when `holding` (the plateau rule with seeding on),
+/// until the first seeding round is over (answered, timed out, exhausted, stopped or cut by a
+/// disconnect) or kSeedHoldMs after the API first connected, whichever comes first. A series'
+/// own reply ends its hold earlier (the component clears that series' flag). It never holds
+/// again: a later reconnect's seed fills gaps, and the pots have been judged meanwhile.
+class SeedHold {
+ public:
+  explicit SeedHold(bool holding = false) : holding_(holding) {}
+  /// Every loop: `connected`, the API's state; `round_over`, the first round has ended. True on
+  /// the one pass the hold ends.
+  bool update(bool connected, bool round_over, std::uint32_t now_ms) {
+    if (!holding_) return false;
+    if (connected && !started_) {
+      started_ = true;
+      since_ms_ = now_ms;
+    }
+    if (round_over || (started_ && static_cast<std::uint32_t>(now_ms - since_ms_) >= kSeedHoldMs)) {
+      holding_ = false;
+      return true;
+    }
+    return false;
+  }
+  bool holding() const { return holding_; }
+
+ private:
+  bool holding_;
+  bool started_ = false;
+  std::uint32_t since_ms_ = 0;
+};
+
 }  // namespace esphome::hearthmap_panel
