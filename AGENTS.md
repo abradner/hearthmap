@@ -597,14 +597,17 @@ projects; adjust only with reason, and record the reason (see §10).
 
 ### Context & compaction
 
-- When the operator signals they are near the context limit and about to compact, use
-  `.claude/skills/park-context` rather than improvising a summary. Compaction keeps a paraphrase
-  and discards the transcript, so the park writes only what compaction destroys — intent, rejected
-  alternatives, what was actually verified versus assumed, what was mid-flight when the turn was
-  cut — and never the diff, which is reconstructible.
-- Do not finish work, commit, or push while parking. Parking is triggered by interrupting a live
-  turn, so the tree may hold a partial edit nobody intended; record it as observed and stop.
-- Resuming from a handoff uses `.claude/skills/resume-context`. The handoff is a claim, not a
+- When the context is filling, or the operator says they are about to compact, use the user-level
+  `park-context` skill rather than improvising a summary. Compaction keeps a paraphrase and
+  discards the transcript, so the park writes only what compaction destroys — intent, rejected
+  alternatives, what was actually verified versus assumed, what was mid-flight — and never the
+  diff, which is reconstructible.
+- Parking is not stopping: write the handoff, then carry on within the go-ahead you already have.
+  The harness compacts by itself. Stop only when the operator interrupted to have you park, or the
+  next step is their decision. A merge, a flash or a deletion needs its own go-ahead, parked or not.
+  (This repo's own copies of `park-context` and `resume-context` said "stop"; they were removed on
+  2026-12-15 so the user-level skills apply.)
+- Resuming from a handoff uses the user-level `resume-context` skill. The handoff is a claim, not a
   verdict (see Review feedback above) — the session that wrote it is gone and cannot be asked what
   it meant. Verify its state claims against the repo and report drift before building on them.
 - Durable lessons never live in a handoff. They land in §9 / §6.1, or in `docs/decisions.md` / a GitHub
@@ -746,7 +749,8 @@ or, where the plan was silent, chosen as the reversible option and marked provis
 
 - `single-pr`, `batch-review` (the build plan ships as a multi-PR batch), `independent-commit-review`
   (required by both), `stack-integration-check` (required by `batch-review`), `park-context` /
-  `resume-context` (a pair), `docs/pr-review-machinery.md` (read by the PR skills),
+  `resume-context` (a pair; removed 2026-12-15 in favour of the user-level skills, which keep
+  working after a park instead of stopping), `docs/pr-review-machinery.md` (read by the PR skills),
   `docs/repo-map.md` (this repo has real edges: Home Assistant's API, a browser holding a token,
   OTA firmware built from this code).
 
